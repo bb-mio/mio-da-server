@@ -522,26 +522,35 @@ async function main() {
   // lesson, store it as PENDING, and post a Keep/Edit/Discard card to the DA channel.
   // Best-effort + non-blocking — a distiller miss never affects the correction's re-run.
   const LESSON_CARD_CHANNEL = process.env.LESSONS_CHANNEL || process.env.SLACK_TICKET_CHANNEL;
-  async function proposeLesson({ client, original, correction, author, source, source_thread }) {
+  // The card posts IN-THREAD in the channel where the correction happened (threaded
+  // under source_thread), so it stays with its conversation. When a statusTs is given
+  // (the "Distilling…" placeholder), the card replaces it in place. Returns the lesson
+  // id, or null when nothing was proposed. cardChannel falls back to LESSON_CARD_CHANNEL.
+  async function proposeLesson({ client, channel, statusTs, original, correction, author, source, source_thread }) {
+    const cardChannel = channel || LESSON_CARD_CHANNEL;
+    const notify = async (text) => { try { if (statusTs && cardChannel) await client.chat.update({ channel: cardChannel, ts: statusTs, text }); } catch {} };
     try {
       const d = await lessons.distill(original || "", correction || "");
-      if (!d) return; // distiller failed / usage limit — stay silent
+      if (!d) { await notify("📚 Couldn't turn that into a lesson right now (model unavailable) — try again later."); return null; }
       let lesson, tags, scope;
       if (d.skip) {
         // Auto-captured corrections that don't generalize are dropped; an explicit
         // "remember:" is the human asking directly, so keep it near-verbatim.
-        if (source !== "remember") return;
+        if (source !== "remember") return null;
         lesson = String(correction).replace(/\s+/g, " ").trim().slice(0, 240); tags = ""; scope = "both";
       } else { lesson = d.lesson; tags = (d.tags || []).join(","); scope = d.scope; }
       const { id, dup } = store.addLesson({ author, source, scope, tags, lesson, source_thread });
-      if (!id) return;
-      if (dup) { log(`lesson reinforced #${id} via ${source}`); return; } // already known — no new card
+      if (!id) return null;
+      if (dup) { await notify(`📚 Already have that lesson — reinforced it.`); log(`lesson reinforced #${id} via ${source}`); return null; }
       const row = store.getLesson(id);
-      if (LESSON_CARD_CHANNEL && client) {
-        await client.chat.postMessage({ channel: LESSON_CARD_CHANNEL, text: `📚 New lesson proposed: ${lesson}`, blocks: lessons.proposalBlocks(row) });
+      const blocks = lessons.proposalBlocks(row);
+      if (cardChannel && client) {
+        if (statusTs) await client.chat.update({ channel: cardChannel, ts: statusTs, text: `📚 New lesson proposed: ${lesson}`, blocks });
+        else await client.chat.postMessage({ channel: cardChannel, thread_ts: source_thread || undefined, text: `📚 New lesson proposed: ${lesson}`, blocks });
       }
       log(`lesson proposed #${id} (${scope}) via ${source}: ${lesson.slice(0, 80)}`);
-    } catch (e) { log("proposeLesson error: " + e.message); }
+      return id;
+    } catch (e) { log("proposeLesson error: " + e.message); await notify("📚 Couldn't save that as a lesson (error)."); return null; }
   }
   // SLA alerting is on only when an owner-email -> Slack-id mapping is configured.
   // Community reply/mention watcher. COMMUNITY_WATCH maps community audience
@@ -804,8 +813,8 @@ async function main() {
             const text = effectiveAsk.replace(/^\s*remember[:,]\s*/i, "").trim();
             if (!text) { try { await client.chat.postMessage({ channel, thread_ts: rootTs, text: "Remember what? Try `@DA remember: <the lesson>`." }); } catch {} return; }
             if (statusTs) { try { await client.chat.update({ channel, ts: statusTs, text: "📚 Distilling that into a lesson…" }); } catch {} }
-            proposeLesson({ client, original: "", correction: text, author: event.user, source: "remember", source_thread: rootTs })
-              .then(() => { try { client.chat.postMessage({ channel, thread_ts: rootTs, text: `📚 Proposed as a lesson — approve it with *Keep* in <#${LESSON_CARD_CHANNEL}>.` }); } catch {} });
+            // Card replaces the status message in this thread; Keep-gate lives right here.
+            proposeLesson({ client, channel, statusTs, original: "", correction: text, author: event.user, source: "remember", source_thread: rootTs });
             return;
           }
 
@@ -1077,7 +1086,7 @@ async function main() {
           enqueueAsk({ prompt: ctx ? `${prompt}\n\n${label} (weigh this heavily): ${ctx}` : prompt, channel, thread_ts: key, mode, resume: resume || undefined, log, usageId });
           // Lessons loop: the added context is a correction — try to distill it into a
           // standing lesson (human-gated). Fire-and-forget; never blocks the re-run.
-          if (ctx) proposeLesson({ client, original: prompt, correction: ctx, author: body.user.name, source: "add_ctx", source_thread: key });
+          if (ctx) proposeLesson({ client, channel, original: prompt, correction: ctx, author: body.user.name, source: "add_ctx", source_thread: key });
         } catch (e) { log("va_add_ctx_submit error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
 
