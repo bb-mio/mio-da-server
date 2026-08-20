@@ -1,0 +1,11 @@
+{
+  "name": "mio-da-dashboard",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Read-only local usage dashboard for the Mio DA Slack bot. Reads ../data/state.db; binds 127.0.0.1 only.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "comment": "No dependencies: uses Node's built-in http and the parent server's better-sqlite3 (resolved from ../node_modules)."
+}

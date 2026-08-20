@@ -1,0 +1,23 @@
+# secrets & env
+.env
+.env.*
+secrets
+secrets/
+*.pem
+*.key
+*credential*
+*cookie*
+*token*
+# customer data & captured content
+data/
+.captures/
+*.png
+# runtime
+node_modules/
+*.log
+# backups & scratch
+*.bak
+*.bak-*
+*_tmp.js
+reg-preview.out
+*.out

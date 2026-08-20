@@ -1,0 +1,312 @@
+// Minimal HubSpot ticket reader (Node port of HubSpotReader's Python client).
+// Reads recent tickets via the CRM search API. Read-only — never writes.
+
+const SEARCH_API = "https://api.hubapi.com/crm/v3/objects/tickets/search";
+const PIPELINES_API = "https://api.hubapi.com/crm/v3/pipelines/tickets";
+const PROPERTIES = ["subject", "content", "hs_pipeline", "hs_pipeline_stage", "hs_ticket_priority", "createdate", "source_type", "hubspot_owner_id", "closed_date", "hs_last_message_received_at"];
+// HubSpot record URL: /contacts/{portalId}/record/0-5/{ticketId} (0-5 = ticket object).
+const PORTAL_ID = process.env.HUBSPOT_PORTAL_ID || "23365482";
+
+function ticketUrl(id) {
+  return `https://app.hubspot.com/contacts/${PORTAL_ID}/record/0-5/${id}`;
+}
+
+function normalize(r) {
+  const p = r.properties || {};
+  return {
+    id: r.id,
+    subject: p.subject || "",
+    body: p.content || "",
+    createdAt: p.createdate || null,
+    priority: p.hs_ticket_priority || null,
+    pipelineId: p.hs_pipeline || null,
+    stageId: p.hs_pipeline_stage || null,
+    sourceType: p.source_type || null,
+    ownerId: p.hubspot_owner_id || null,
+    closedAt: p.closed_date || null,
+    lastCustomerResponseAt: p.hs_last_message_received_at || null,
+    url: ticketUrl(r.id),
+  };
+}
+
+// pipelines = { labels: {pipelineId: label}, stages: {pipelineId: {stageId: label}} }
+function resolveNames(ticket, pipelines) {
+  ticket.pipelineName = (pipelines.labels || {})[ticket.pipelineId] || null;
+  ticket.stageName = ((pipelines.stages || {})[ticket.pipelineId] || {})[ticket.stageId] || null;
+  return ticket;
+}
+
+function createHubspotClient({ token } = {}) {
+  token = token || process.env.HUBSPOT_TOKEN;
+  let pipelinesCache = null; // { labels, stages }
+
+  async function ensurePipelines(axios) {
+    if (pipelinesCache) return pipelinesCache;
+    const resp = await axios.get(PIPELINES_API, {
+      headers: { Authorization: `Bearer ${token}` }, timeout: 15000,
+    });
+    const labels = {}, stages = {};
+    for (const p of resp.data.results || []) {
+      labels[p.id] = p.label;
+      stages[p.id] = {};
+      for (const s of p.stages || []) stages[p.id][s.id] = s.label;
+    }
+    pipelinesCache = { labels, stages };
+    return pipelinesCache;
+  }
+
+  // Enrich tickets with the associated contact's name + email (the sender).
+  // Two batched calls (associations, then contacts) per chunk of 100 — best
+  // effort: on any failure the sender fields are simply left null.
+  async function attachSenders(tickets, axios) {
+    const auth = { headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, timeout: 15000 };
+    for (let i = 0; i < tickets.length; i += 100) {
+      const chunk = tickets.slice(i, i + 100).filter((t) => t.id);
+      if (!chunk.length) continue;
+      try {
+        const ar = await axios.post(
+          "https://api.hubapi.com/crm/v4/associations/tickets/contacts/batch/read",
+          { inputs: chunk.map((t) => ({ id: String(t.id) })) }, auth
+        );
+        const ticketToContact = {}; const contactIds = new Set();
+        for (const r of ar.data.results || []) {
+          const cid = r.to && r.to[0] && r.to[0].toObjectId;
+          if (cid != null) { ticketToContact[r.from.id] = String(cid); contactIds.add(String(cid)); }
+        }
+        if (!contactIds.size) continue;
+        const cr = await axios.post(
+          "https://api.hubapi.com/crm/v3/objects/contacts/batch/read",
+          { properties: ["email", "firstname", "lastname"], inputs: [...contactIds].map((id) => ({ id })) }, auth
+        );
+        const byId = {};
+        for (const c of cr.data.results || []) byId[c.id] = c.properties || {};
+        for (const t of chunk) {
+          const p = byId[ticketToContact[t.id]];
+          if (!p) continue;
+          t.senderEmail = p.email || null;
+          t.senderName = [p.firstname, p.lastname].filter(Boolean).join(" ") || null;
+        }
+      } catch { /* leave sender null on any error */ }
+    }
+    return tickets;
+  }
+
+  async function fetchRecentTickets(limit = 20) {
+    if (!token) throw new Error("HUBSPOT_TOKEN not set");
+    const axios = require("axios");
+    const pipelines = await ensurePipelines(axios).catch(() => ({ labels: {}, stages: {} }));
+    const resp = await axios.post(
+      SEARCH_API,
+      {
+        sorts: [{ propertyName: "createdate", direction: "DESCENDING" }],
+        properties: PROPERTIES,
+        limit,
+      },
+      { headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, timeout: 15000 }
+    );
+    return attachSenders((resp.data.results || []).map((r) => resolveNames(normalize(r), pipelines)), axios);
+  }
+
+  // All tickets created at/after `sinceIso`, oldest-first, paginated. Guarantees
+  // no gap misses: on resume after downtime, this backfills everything since the
+  // watermark regardless of volume. `cap` bounds a runaway first-run backfill.
+  async function fetchTicketsSince(sinceIso, { cap = 300 } = {}) {
+    if (!token) throw new Error("HUBSPOT_TOKEN not set");
+    const axios = require("axios");
+    const pipelines = await ensurePipelines(axios).catch(() => ({ labels: {}, stages: {} }));
+    const sinceMs = String(Date.parse(sinceIso));
+    const out = [];
+    let after;
+    do {
+      const resp = await axios.post(
+        SEARCH_API,
+        {
+          filterGroups: [{ filters: [{ propertyName: "createdate", operator: "GTE", value: sinceMs }] }],
+          sorts: [{ propertyName: "createdate", direction: "ASCENDING" }],
+          properties: PROPERTIES,
+          limit: 100,
+          after,
+        },
+        { headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, timeout: 15000 }
+      );
+      for (const r of resp.data.results || []) out.push(resolveNames(normalize(r), pipelines));
+      after = resp.data.paging && resp.data.paging.next && resp.data.paging.next.after;
+    } while (after && out.length < cap);
+    return attachSenders(out, axios);
+  }
+
+  async function fetchTicket(id) {
+    if (!token) throw new Error("HUBSPOT_TOKEN not set");
+    const axios = require("axios");
+    const pipelines = await ensurePipelines(axios).catch(() => ({ labels: {}, stages: {} }));
+    const resp = await axios.get(
+      `https://api.hubapi.com/crm/v3/objects/tickets/${id}?properties=${PROPERTIES.join(",")}`,
+      { headers: { Authorization: `Bearer ${token}` }, timeout: 15000 }
+    );
+    const [ticket] = await attachSenders([resolveNames(normalize(resp.data), pipelines)], axios);
+    return ticket;
+  }
+
+  // Email-based tickets keep the conversation in associated EMAIL engagements,
+  // not the ticket body. Returns the thread (chronological): {from, direction, subject, text}.
+  async function getTicketEmails(id, limit = 6) {
+    if (!token) throw new Error("HUBSPOT_TOKEN not set");
+    const axios = require("axios");
+    const auth = { headers: { Authorization: `Bearer ${token}` }, timeout: 15000 };
+    const assoc = await axios.get(`https://api.hubapi.com/crm/v4/objects/tickets/${id}/associations/emails`, auth);
+    let ids = (assoc.data.results || []).map((r) => r.toObjectId).filter(Boolean);
+    if (!ids.length) return [];
+    ids = ids.slice(-limit); // ids grow over time → last N are the most recent
+    const batch = await axios.post(
+      "https://api.hubapi.com/crm/v3/objects/emails/batch/read",
+      { properties: ["hs_email_subject", "hs_email_text", "hs_email_from_email", "hs_email_direction", "hs_timestamp"], inputs: ids.map((i) => ({ id: String(i) })) },
+      { headers: { ...auth.headers, "Content-Type": "application/json" }, timeout: 15000 }
+    );
+    return (batch.data.results || [])
+      .map((e) => {
+        const p = e.properties || {};
+        return { from: p.hs_email_from_email || "", direction: p.hs_email_direction || "", subject: p.hs_email_subject || "", text: p.hs_email_text || "", ts: Number(p.hs_timestamp) || 0 };
+      })
+      .sort((a, b) => a.ts - b.ts);
+  }
+
+  // owner_id -> email, fetched once and cached (owners rarely change mid-run).
+  let ownersCache = null;
+  async function fetchOwners(axios) {
+    if (ownersCache) return ownersCache;
+    const map = {};
+    try {
+      let after;
+      do {
+        const resp = await axios.get("https://api.hubapi.com/crm/v3/owners", {
+          headers: { Authorization: `Bearer ${token}` }, params: { limit: 100, after }, timeout: 15000,
+        });
+        for (const o of resp.data.results || []) if (o.id && o.email) map[String(o.id)] = o.email;
+        after = resp.data.paging && resp.data.paging.next && resp.data.paging.next.after;
+      } while (after);
+      ownersCache = map;
+    } catch { return map; }
+    return ownersCache;
+  }
+
+  // Every currently-open ticket (closed_date not set), oldest-first, with owner
+  // email resolved. Used by the SLA pass — the open backlog is the real working
+  // set. `cap` bounds a pathological backlog.
+  async function fetchOpenTickets({ cap = 500 } = {}) {
+    if (!token) throw new Error("HUBSPOT_TOKEN not set");
+    const axios = require("axios");
+    const pipelines = await ensurePipelines(axios).catch(() => ({ labels: {}, stages: {} }));
+    const owners = await fetchOwners(axios);
+    const out = [];
+    let after;
+    do {
+      const resp = await axios.post(
+        SEARCH_API,
+        {
+          filterGroups: [{ filters: [{ propertyName: "closed_date", operator: "NOT_HAS_PROPERTY" }] }],
+          sorts: [{ propertyName: "createdate", direction: "ASCENDING" }],
+          properties: PROPERTIES,
+          limit: 100,
+          after,
+        },
+        { headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, timeout: 15000 }
+      );
+      for (const r of resp.data.results || []) {
+        const t = resolveNames(normalize(r), pipelines);
+        t.ownerEmail = t.ownerId ? owners[String(t.ownerId)] || null : null;
+        out.push(t);
+      }
+      after = resp.data.paging && resp.data.paging.next && resp.data.paging.next.after;
+    } while (after && out.length < cap);
+    return out;
+  }
+
+  // ACV for a ticket's associated company (drives the SLA tier). Only worth
+  // calling for high-priority tickets, where tier changes the deadline. Cached
+  // per ticket for the process lifetime. Returns null when unknown.
+  const acvCache = new Map();
+  async function fetchTierAcv(ticketId) {
+    if (acvCache.has(ticketId)) return acvCache.get(ticketId);
+    const axios = require("axios");
+    const auth = { headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, timeout: 15000 };
+    let acv = null;
+    try {
+      const ar = await axios.post(
+        "https://api.hubapi.com/crm/v4/associations/tickets/companies/batch/read",
+        { inputs: [{ id: String(ticketId) }] }, auth
+      );
+      const to = ar.data.results && ar.data.results[0] && ar.data.results[0].to;
+      const companyId = to && to[0] && (to[0].toObjectId != null ? String(to[0].toObjectId) : null);
+      if (companyId) {
+        const cr = await axios.post(
+          "https://api.hubapi.com/crm/v3/objects/companies/batch/read",
+          { properties: ["name", "annualrevenue", "hs_annual_revenue"], inputs: [{ id: companyId }] }, auth
+        );
+        const props = (cr.data.results && cr.data.results[0] && cr.data.results[0].properties) || {};
+        const raw = props.annualrevenue || props.hs_annual_revenue || "";
+        const n = parseFloat(raw);
+        acv = Number.isFinite(n) ? n : null;
+      }
+    } catch { acv = null; }
+    acvCache.set(ticketId, acv);
+    return acv;
+  }
+
+  // Full investigation context for one ticket (mirrors /engineer Step 0.5): the
+  // customer's own email, the email thread text, and DOWNLOADED attachments AND
+  // inline screenshots (signed-url resolved). Returns paths the DA can Read.
+  // This is what turns "no id / no screenshot supplied" into a real answer — the
+  // ticket almost always contains the customer email + hub URL + the broken screen.
+  async function fetchTicketExtras(id, { downloadDir } = {}) {
+    const axios = require("axios");
+    const fs = require("fs"); const path = require("path");
+    const auth = { headers: { Authorization: `Bearer ${token}` }, timeout: 20000 };
+    const out = { senderEmail: "", thread: [], screenshots: [], attachments: [] };
+    // 1. customer email (ticket -> contacts)
+    try {
+      const a = await axios.get(`https://api.hubapi.com/crm/v4/objects/tickets/${id}/associations/contacts`, auth);
+      const cid = ((a.data.results || [])[0] || {}).toObjectId;
+      if (cid) {
+        const c = await axios.get(`https://api.hubapi.com/crm/v3/objects/contacts/${cid}?properties=email`, auth);
+        out.senderEmail = (c.data.properties || {}).email || "";
+      }
+    } catch {}
+    // 2. email thread (text) + collect attachment + inline-image file ids
+    const fileIds = new Set();
+    try {
+      const assoc = await axios.get(`https://api.hubapi.com/crm/v4/objects/tickets/${id}/associations/emails`, auth);
+      const ids = (assoc.data.results || []).map((r) => r.toObjectId).filter(Boolean).slice(-6);
+      if (ids.length) {
+        const batch = await axios.post("https://api.hubapi.com/crm/v3/objects/emails/batch/read",
+          { properties: ["hs_email_text", "hs_email_html", "hs_email_from_email", "hs_email_direction", "hs_timestamp", "hs_attachment_ids"], inputs: ids.map((i) => ({ id: String(i) })) },
+          { headers: { ...auth.headers, "Content-Type": "application/json" }, timeout: 20000 });
+        for (const e of (batch.data.results || []).sort((x, y) => Number(x.properties?.hs_timestamp || 0) - Number(y.properties?.hs_timestamp || 0))) {
+          const p = e.properties || {};
+          out.thread.push({ from: p.hs_email_from_email || "", direction: p.hs_email_direction || "", text: (p.hs_email_text || "").slice(0, 4000) });
+          for (const fid of (p.hs_attachment_ids || "").split(";")) if (fid.trim()) fileIds.add(fid.trim());
+          for (const m of (p.hs_email_html || "").matchAll(/filemanager\/api\/v\d+\/files\/(\d+)\/signed-url/g)) fileIds.add(m[1]);
+        }
+      }
+    } catch {}
+    // 3. resolve signed URL + download each file — images go to `screenshots` (the DA Reads them)
+    if (downloadDir && fileIds.size) {
+      for (const fid of fileIds) {
+        try {
+          const s = await axios.get(`https://api.hubapi.com/files/v3/files/${fid}/signed-url`, auth);
+          const url = (s.data || {}).url; if (!url) continue;
+          const ext = ((s.data || {}).extension || "").toLowerCase();
+          const isImg = /^(png|jpe?g|gif|webp)$/.test(ext) || /image/i.test((s.data || {}).type || "");
+          const dest = path.join(downloadDir, `hs-${id}-${fid}.${ext || (isImg ? "png" : "bin")}`);
+          const bin = await axios.get(url, { responseType: "arraybuffer", timeout: 30000 });
+          fs.writeFileSync(dest, Buffer.from(bin.data));
+          if (isImg) out.screenshots.push(dest); else out.attachments.push({ path: dest, name: (s.data || {}).name || `file-${fid}` });
+        } catch {}
+      }
+    }
+    return out;
+  }
+
+  return { fetchRecentTickets, fetchTicketsSince, fetchTicket, getTicketEmails, fetchTicketExtras, fetchOpenTickets, fetchOwners, fetchTierAcv };
+}
+
+module.exports = { createHubspotClient, normalize, resolveNames };

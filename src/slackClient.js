@@ -1,0 +1,86 @@
+// Thin Slack adapter matching the interface handleCommunityEvent expects:
+//   post({ text, thread_ts }) -> { ts }
+// dryRun logs what it would send instead of calling Slack.
+
+const { WebClient } = require("@slack/web-api");
+
+function createSlackClient({ token, channel, dryRun = false, log = console.log } = {}) {
+  token = token || process.env.SLACK_BOT_TOKEN;
+  channel = channel || process.env.SLACK_CHANNEL || "#mio-da";
+  // Post as the app's own identity (name "Membership.io Digital Assistant" + its uploaded icon).
+  // We deliberately do NOT override username/icon_emoji: customizing them forces
+  // the app icon off (a robot emoji) AND makes Slack append an "Added by …"
+  // footer. Only override if these env vars are explicitly set.
+  const username = process.env.SLACK_USERNAME || null;
+  const icon = process.env.SLACK_ICON_EMOJI || null;
+  const web = dryRun ? null : new WebClient(token);
+  let dryTs = 0;
+
+  // Native markdown block renders **bold**, lists, and headers properly.
+  const blocksFor = (markdown) => (markdown ? [{ type: "markdown", text: markdown }] : undefined);
+  // chat.update requires the channel ID (not the "#name"); capture it from the
+  // first postMessage response, which returns the resolved channel id.
+  let resolvedChannel = null;
+
+  return {
+    // asUser: { username, icon_url } — a PER-MESSAGE identity override, used by
+    // the community mirror so each card posts under the member who wrote it.
+    // Needs chat:write.customize on the token; without it Slack ignores/rejects
+    // the fields. It overrides the env-level username/icon_emoji for this call.
+    async post({ text, thread_ts, markdown, blocks, attachments, asUser }) {
+      if (dryRun) {
+        const ts = `dry-${++dryTs}.0000`;
+        const where = thread_ts ? `reply→${thread_ts}` : "root";
+        log(`[dry-run] ${where}${asUser ? ` as ${asUser.username}` : ""}: ${String(markdown || text).replace(/\s+/g, " ").slice(0, 140)}`);
+        return { ts };
+      }
+      const r = await web.chat.postMessage({
+        channel, thread_ts,
+        ...(asUser && asUser.username ? { username: asUser.username } : (username ? { username } : {})),
+        ...(asUser && asUser.icon_url ? { icon_url: asUser.icon_url } : (icon ? { icon_emoji: icon } : {})),
+        // When an attachment is present it carries the colored bar + all blocks,
+        // and its `fallback` covers notifications — so we omit top-level text to
+        // avoid rendering a duplicate summary above the card.
+        text: text || (attachments ? undefined : "Membership.io Digital Assistant"),
+        blocks: attachments ? undefined : (blocks || blocksFor(markdown)),
+        attachments,
+      });
+      resolvedChannel = r.channel;
+      return { ts: r.ts, channel: r.channel };
+    },
+
+    async update({ ts, text, markdown }) {
+      if (dryRun) { log(`[dry-run] update ${ts}: ${String(markdown || text).replace(/\s+/g, " ").slice(0, 120)}`); return; }
+      await web.chat.update({ channel: resolvedChannel || channel, ts, text: text || "Membership.io Digital Assistant", blocks: blocksFor(markdown) });
+    },
+
+    async uploadImage({ path: filePath, thread_ts, title, comment }) {
+      if (dryRun) { log(`[dry-run] upload ${filePath}${thread_ts ? " -> " + thread_ts : ""}`); return; }
+      const fs = require("fs");
+      await web.files.uploadV2({
+        channel_id: resolvedChannel || channel,
+        thread_ts,
+        file: fs.createReadStream(filePath),
+        filename: require("path").basename(filePath),
+        title,
+        initial_comment: comment,
+      });
+    },
+
+    async react({ thread_ts, emoji }) {
+      if (dryRun) {
+        log(`[dry-run] react :${emoji}: on ${thread_ts}`);
+        return;
+      }
+      try {
+        await web.reactions.add({ channel, timestamp: thread_ts, name: emoji });
+      } catch (e) {
+        const err = e.data ? e.data.error : e.message;
+        if (err === "already_reacted") return; // idempotent, fine
+        log(`[warn] reaction failed (${err}) — needs 'reactions:write' scope?`);
+      }
+    },
+  };
+}
+
+module.exports = { createSlackClient };

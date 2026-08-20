@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.mioda.dashboard</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/node</string>
+    <string>/Users/brandon/mio-da-server/dashboard/server.js</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/Users/brandon/mio-da-server/dashboard</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>DASH_HOST</key>
+    <string>100.80.206.78</string>
+    <key>DASH_PORT</key>
+    <string>8795</string>
+    <key>DASH_USER</key>
+    <string>brandon</string>
+    <key>DASH_PASS</key>
+    <string>fba1db1f3eb9a96599ade239</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/Users/brandon/mio-da-server/dashboard/dashboard.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/brandon/mio-da-server/dashboard/dashboard.log</string>
+</dict>
+</plist>

@@ -1,0 +1,269 @@
+// Standalone worker for a free-form /mio-da ask. Runs claude in its own process
+// (so the heavy stream never starves the server loop). Posts a live status
+// message + the answer into the channel/thread; if the bot can't post there
+// (a DM it isn't in / a channel it isn't a member of), it falls back to the
+// slash command's response_url so the answer still lands where it was asked.
+//   node askWorker.js <channel> <thread_ts> <prompt> [response_url]
+require("./env");
+
+const { createSlackClient } = require("./slackClient");
+const { runMioVaAsk, offersDraft, humanizeReply } = require("./mioVaRunner");
+const { slackifyLinks } = require("./format");
+const usage = require("./usage");
+
+// index.js opens the usage row and hands us its id, because only this process
+// knows how the run actually ended (and whether the backup LLM had to step in).
+const usageId = Number(process.env.MIODA_USAGE_ID || 0) || null;
+const usageStart = Date.now();
+
+const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a);
+
+(async () => {
+  const channel = process.argv[2];
+  const thread_ts = process.argv[3] || null;
+  const prompt = process.argv[4] || "";
+  const responseUrl = process.argv[5] || null;
+  const mode = process.argv[6] || "answer"; // answer | research | execute | chat
+  const preStatusTs = process.argv[7] || null; // pre-posted "Requesting…" msg to morph
+  const resumeSession = process.argv[8] || null; // claude session id to resume (chat threads)
+  if (!channel || !prompt) { log("usage: askWorker.js <channel> <thread_ts> <prompt> [response_url] [mode] [statusTs] [resumeSession]"); process.exit(1); }
+
+  // Local per-thread memory (the Mac has plenty of disk): remember the claude
+  // session id so a follow-up @mention resumes the conversation, and keep a rolling
+  // transcript as a fallback to rebuild context if a session is ever lost.
+  const openStore = () => { const { createStore } = require("./store"); const path = require("path"); return createStore(process.env.STORE_PATH || path.join(__dirname, "..", "data", "state.db")); };
+  const rememberSession = (sid) => { if (!sid || !thread_ts) return; try { const s = openStore(); s.setMeta(`chatsession:${thread_ts}`, sid); s.close(); } catch (e) { log("session store failed: " + e.message); } };
+  const forgetSession = () => { if (!thread_ts) return; try { const s = openStore(); s.setMeta(`chatsession:${thread_ts}`, ""); s.close(); } catch {} };
+  const appendTranscript = (q, a) => { if (!thread_ts) return; try { const s = openStore(); const prev = s.getMeta(`transcript:${thread_ts}`) || ""; const turn = `\n\n--- agent: ${String(q).slice(0, 1500)}\n--- DA: ${String(a).slice(0, 3000)}`; s.setMeta(`transcript:${thread_ts}`, (prev + turn).slice(-16000)); s.close(); } catch (e) { log("transcript store failed: " + e.message); } };
+
+  const respondUrl = async (payload) => {
+    if (!responseUrl) throw new Error("no response_url");
+    await require("axios").post(responseUrl, payload, { headers: { "Content-Type": "application/json" }, timeout: 15000 });
+  };
+  // response_url is the legacy webhook endpoint — it doesn't accept the newer
+  // `markdown` block, so convert GFM to Slack mrkdwn and send as plain text.
+  const gfmToMrkdwn = (s) => String(s)
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, "<$2|$1>") // links
+    .replace(/\*\*(.+?)\*\*/g, "*$1*")                         // bold
+    .replace(/^(\s*)[-*] /gm, "$1• ");                         // bullets
+
+  const slack = createSlackClient({ channel });
+  const steps = [];
+  const start = Date.now();
+  const secs = () => Math.round((Date.now() - start) / 1000);
+  const render = () => `🔎 *Mio DA is working…* _(${secs()}s)_\n${steps.slice(-4).map((x) => `• ${x}`).join("\n") || "• 🧠 Reading the Membership.io playbook & planning the steps…"}`;
+
+  let statusTs = null, heartbeat = null, viaUrl = false;
+  // Try to post a live status into the channel; if the bot can't, switch to
+  // response_url mode (single "working" note, then the answer). If an entry point
+  // pre-posted a "Requesting Mio DA…" message, morph THAT one (no duplicate).
+  try {
+    if (preStatusTs) {
+      statusTs = preStatusTs;
+      await slack.update({ ts: statusTs, text: render() }).catch(() => {});
+    } else {
+      const s = await slack.post({ text: "🔎 Mio DA is working on this…", thread_ts });
+      statusTs = s.ts;
+    }
+    heartbeat = setInterval(() => slack.update({ ts: statusTs, text: render() }).catch(() => {}), 12000);
+  } catch (e) {
+    if (!responseUrl) { log("cannot post to channel and no response_url: " + (e.data ? e.data.error : e.message)); process.exit(0); }
+    viaUrl = true;
+    log("channel not postable (" + (e.data ? e.data.error : e.message) + "); using response_url");
+    await respondUrl({ response_type: "in_channel", text: "🔎 Mio DA is working on this — I'll post the answer here shortly…" }).catch(() => {});
+  }
+
+  try {
+    let capturedSession = null;
+    let usedTier = null;
+    const toolTally = {};
+    const answer = await runMioVaAsk(prompt, {
+      onProgress: (a) => steps.push(a), mode,
+      resume: resumeSession || undefined,
+      onSessionId: (sid) => { capturedSession = sid; },
+      onFallback: (t) => { usedTier = t; },
+      onTool: (n) => { toolTally[n] = (toolTally[n] || 0) + 1; },
+    });
+    usage.finish(usageId, {
+      status: "ok",
+      duration_ms: Date.now() - usageStart,
+      model: usedTier ? usedTier.model : (process.env.MIOVA_MODEL || "sonnet"),
+      fallback_tier: usedTier ? usedTier.n : null,
+    });
+    if (usageId && Object.keys(toolTally).length) { try { const s = openStore(); s.setMeta("tools:uid:" + usageId, JSON.stringify(toolTally)); s.close(); } catch (e) { log("tools store failed: " + e.message); } }
+    if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
+    // Persist this thread's conversation for the next @mention: remember the
+    // session id (answer/research/chat threads) + append to the local transcript.
+    if (["answer", "research", "chat"].includes(mode)) { rememberSession(capturedSession); appendTranscript(prompt, answer); }
+    const { extractLogin } = require("./screenshot");
+    const login = extractLogin(answer);
+    // Display: strip the raw LOGIN_ markers, append a clean copyable login block.
+    let md = slackifyLinks(answer).replace(/^\s*LOGIN_(?:EMAIL|PASSWORD):.*$/gim, "").replace(/\n{3,}/g, "\n\n").trim().slice(0, 11000);
+    if (login) md += `\n\n🔑 *Test login* (to view the build):\n\`\`\`\nEmail:    ${login.email}\nPassword: ${login.password}\n\`\`\``;
+    if (viaUrl) {
+      await respondUrl({ response_type: "in_channel", text: gfmToMrkdwn(md).slice(0, 38000) });
+    } else if (mode === "draft" && thread_ts) {
+      // A produced customer-facing reply → store it (so Copy reply works) and post
+      // it as a humanized, copyable quote block with Copy / Add context buttons.
+      await slack.update({ ts: statusTs, text: `✅ *Mio DA finished* — ${secs()}s` }).catch(() => {});
+      try {
+        const { createStore } = require("./store");
+        const path = require("path");
+        const store = createStore(process.env.STORE_PATH || path.join(__dirname, "..", "data", "state.db"));
+        store.setMeta(`draft:${thread_ts}`, answer.slice(0, 8000));
+        store.close();
+      } catch (e) { log("draft store failed: " + e.message); }
+      const reply = humanizeReply(md).trim() || "(no reply)";
+      const quoted = reply.split("\n").map((l) => "> " + l).join("\n").slice(0, 2900);
+      await slack.post({ text: "Mio DA draft", thread_ts, blocks: [
+        { type: "section", text: { type: "mrkdwn", text: "✍️ *Draft customer reply* — review, then Copy:" } },
+        { type: "section", text: { type: "mrkdwn", text: quoted } },
+        { type: "actions", elements: [
+          { type: "button", text: { type: "plain_text", text: "📋 Copy reply", emoji: true }, action_id: "copy_reply", value: thread_ts, style: "primary" },
+          { type: "button", text: { type: "plain_text", text: "💬 Add context", emoji: true }, action_id: "va_add_ctx", value: `draft:${thread_ts}` },
+        ] },
+      ] });
+    } else if (mode === "replicate" && thread_ts) {
+      // Reproduction steps → post as a skimmable list with an Add-context refine.
+      await slack.update({ ts: statusTs, text: `✅ *Mio DA finished* — ${secs()}s` }).catch(() => {});
+      await slack.post({ text: "Mio DA replication steps", thread_ts, blocks: [
+        { type: "section", text: { type: "mrkdwn", text: "🔁 *Steps to reproduce*" } },
+        { type: "markdown", text: md },
+        { type: "actions", elements: [
+          { type: "button", text: { type: "plain_text", text: "✅ Draft reply", emoji: true }, action_id: "va_draft", value: thread_ts, style: "primary" },
+          { type: "button", text: { type: "plain_text", text: "💬 Add context", emoji: true }, action_id: "va_add_ctx", value: `replicate:${thread_ts}` },
+        ] },
+      ] });
+    } else {
+      await slack.update({ ts: statusTs, text: `✅ *Mio DA finished* — ${secs()}s` }).catch(() => {});
+      const blocks = [{ type: "markdown", text: md }];
+      // Research mode → offer a one-click "build this" that runs the approved plan.
+      if (mode === "research" && thread_ts) {
+        try {
+          const { createStore } = require("./store");
+          const path = require("path");
+          const store = createStore(process.env.STORE_PATH || path.join(__dirname, "..", "data", "state.db"));
+          store.setMeta(`plan:${thread_ts}`, JSON.stringify({ request: prompt.slice(0, 2000), plan: answer.slice(0, 8000), channel }));
+          store.close();
+          blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: "Approve to build this in the *sandbox*, or add feedback to refine the plan →" }] });
+          blocks.push({ type: "actions", elements: [
+            { type: "button", text: { type: "plain_text", text: "▶️ Build it in the sandbox", emoji: true }, action_id: "va_build", value: thread_ts, style: "primary" },
+            { type: "button", text: { type: "plain_text", text: "💬 Add feedback", emoji: true }, action_id: "va_feedback", value: thread_ts },
+          ] });
+        } catch (e) { log("plan store failed: " + e.message); }
+      } else if (thread_ts && (mode === "answer" || mode === "chat" || mode === "community" || !mode)) {
+        const actions = [];
+        // An answer that offers to draft the customer reply → make it actionable:
+        // store the thread context (+ chat session for full-context resume) and add
+        // the draft/replicate/add-context buttons. Community answers never get this
+        // — the DA can't post to the community, so there's no "draft/post" offer.
+        if (mode !== "community" && offersDraft(answer)) {
+          try {
+            const store = openStore();
+            const sess = store.getMeta(`chatsession:${thread_ts}`) || null;
+            store.setMeta(`draftctx:${thread_ts}`, JSON.stringify({ prompt: prompt.slice(0, 8000), channel, resume: sess || null }));
+            store.close();
+            blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: "Want the customer-facing reply, or the steps to reproduce this? →" }] });
+            actions.push(
+              { type: "button", text: { type: "plain_text", text: "✅ Yes, draft it", emoji: true }, action_id: "va_draft", value: thread_ts, style: "primary" },
+              { type: "button", text: { type: "plain_text", text: "🔁 Replicate this", emoji: true }, action_id: "va_replicate", value: thread_ts },
+              { type: "button", text: { type: "plain_text", text: "💬 Add context", emoji: true }, action_id: "va_add_ctx", value: `draft:${thread_ts}` },
+            );
+          } catch (e) { log("draftctx store failed: " + e.message); }
+        }
+        // Offer a deeper investigation — the DA itself digs into Sentry / source /
+        // the ticket and replies in this same thread (same DA voice, no separate user).
+        // Only shown once the capability is configured (ENGINEER_DIR set on the server).
+        if (process.env.ENGINEER_DIR) actions.push({ type: "button", text: { type: "plain_text", text: "🔎 Investigate deeper", emoji: true }, action_id: "da_investigate", value: thread_ts });
+        if (actions.length) blocks.push({ type: "actions", elements: actions });
+      }
+      await slack.post({ text: "Mio DA", thread_ts, blocks });
+    }
+    log("answer posted" + (viaUrl ? " (response_url)" : "") + " [" + mode + "]");
+
+    // Visual proof: if mio-da built anything in a hub, screenshot the live
+    // preview URL(s) and post them as replies (channel path only — file uploads
+    // need channel access; response_url can't upload).
+    if (!viaUrl && process.env.MIOVA_SCREENSHOTS !== "0") {
+      // The answer/@mention path can now run the SAME visual directives as the
+      // ticket-draft path (draft.js): plain preview, SHOT_CLICK navigation, and
+      // IMPERSONATE. Before this, an "@Mio DA impersonate X" landed here and had
+      // no way to execute it, so it declined ("can't from this box"). (Kept in
+      // step with draft.js by hand — the three loops mirror it; consolidate into
+      // one screenshot.js helper if a third caller ever needs them.)
+      const path = require("path"), fs = require("fs");
+      const { extractPreviewUrls, extractClickShots, extractImpersonations, mintMagicLink, captureUrl } = require("./screenshot");
+      const tmp = (n) => path.join(require("os").tmpdir(), `shot-ask-${process.pid}-${n}.png`);
+      let n = 0;
+      const previews = extractPreviewUrls(answer), clicks = extractClickShots(answer), imps = extractImpersonations(answer);
+      const any = previews.length || clicks.length || imps.length;
+      if (any) await slack.update({ ts: statusTs, text: `📸 Capturing the live hub…${imps.length ? " (viewing as the member)" : login ? " (signing in as the test member)" : ""}` }).catch(() => {});
+
+      for (const url of previews) {
+        const out = tmp(n++);
+        try {
+          await captureUrl(url, out, { login });
+          await slack.uploadImage({ path: out, thread_ts, title: "Hub preview", comment: `📸 *Live hub preview:* ${url}` });
+          fs.unlinkSync(out);
+          log(`screenshot posted: ${url}`);
+        } catch (e2) {
+          log(`screenshot failed for ${url}: ${e2.message}`);
+          await slack.post({ thread_ts, text: `🔗 *Live hub preview:* ${url}` }).catch(() => {});
+        }
+      }
+
+      // Click-through: click an element, report where it actually navigates.
+      for (const cs of clicks) {
+        const out = tmp(n++);
+        try {
+          const r = await captureUrl(cs.url, out, { click: cs.click });
+          await slack.uploadImage({ path: out, thread_ts, title: "Mio DA click-through",
+            comment: `👆 *Clicked* "${cs.click}" on ${cs.url}\n➡️ *Landed on:* ${r.landedUrl || "(no navigation)"}` });
+          fs.unlinkSync(out);
+          log(`click-through posted: ${cs.url} >> ${cs.click} -> ${r.landedUrl}`);
+        } catch (e2) {
+          log(`click-through failed for ${cs.url}: ${e2.message}`);
+          await slack.post({ thread_ts, text: `👆 Couldn't test click "${cs.click}" on ${cs.url} (${String(e2.message).slice(0, 80)})` }).catch(() => {});
+        }
+      }
+
+      // Impersonated view: mint a one-time magic link, screenshot AS the member
+      // (no password). READ-ONLY — never click anything that changes their data.
+      for (const imp of imps) {
+        const out = tmp(n++);
+        try {
+          const link = await mintMagicLink(imp);
+          const target = imp.path
+            ? (imp.path.startsWith("http") ? imp.path : link.replace(/\/magiclink\/.*$/, "") + (imp.path.startsWith("/") ? imp.path : "/" + imp.path))
+            : link.replace(/\/magiclink\/.*$/, "");
+          const r = await captureUrl(target, out, { sessionUrl: link, click: imp.click });
+          const nav = imp.click ? `\n👆 *Clicked* "${imp.click}" ➡️ *Landed on:* ${r.landedUrl}` : "";
+          await slack.uploadImage({ path: out, thread_ts, title: "Mio DA — as member",
+            comment: `🕵️ *Viewing as member* (audience ${imp.audience}) on hub ${imp.hub}${imp.path ? ` — ${imp.path}` : ""}${nav}` });
+          fs.unlinkSync(out);
+          log(`impersonated shot posted: audience=${imp.audience} hub=${imp.hub}`);
+        } catch (e2) {
+          log(`impersonation failed for audience=${imp.audience}: ${e2.message}`);
+          await slack.post({ thread_ts, text: `🕵️ Couldn't view as member (audience ${imp.audience}): ${String(e2.message).slice(0, 120)}` }).catch(() => {});
+        }
+      }
+      if (any) await slack.update({ ts: statusTs, text: `✅ *Mio DA finished* — ${secs()}s` }).catch(() => {});
+    }
+  } catch (e) {
+    if (heartbeat) clearInterval(heartbeat);
+    usage.finish(usageId, { status: "error", duration_ms: Date.now() - usageStart, error: e.message });
+    log("ask failed: " + e.message);
+    // Self-heal a dead chat session: if resuming failed (session gone/expired),
+    // forget it so the NEXT @mention re-reads the thread fresh and starts a new
+    // session — don't drop the session on a transient timeout/rate-limit.
+    let msg = `⚠️ Mio DA couldn't finish (${String(e.message).slice(0, 120)}).`;
+    if (resumeSession && /resume|session|not found|no conversation|no such/i.test(String(e.message))) {
+      forgetSession();
+      msg = `⚠️ I lost this thread's chat session — @mention me again and I'll pick it back up from the thread.`;
+      log(`cleared dead chat session for ${thread_ts}`);
+    }
+    if (viaUrl) await respondUrl({ response_type: "in_channel", text: msg }).catch(() => {});
+    else if (statusTs) await slack.update({ ts: statusTs, text: msg }).catch(() => {});
+  }
+  process.exit(0);
+})().catch((e) => { log("worker error:", e.message); process.exit(1); });

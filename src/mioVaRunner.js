@@ -1,0 +1,609 @@
+// Runs mio-da headless (claude -p) against a ticket and returns the draft text.
+// The prompt is piped via stdin to avoid Windows arg-quoting issues.
+
+const fallback = require("./fallbackLlm");
+
+const MIOVA_DIR = process.env.MIOVA_DIR || "C:\\mio-surface-server\\mio-va";
+// Two surfaces, two contexts. A month of usage showed ~90% of traffic is support-desk
+// work (triage a ticket, answer a product question, draft a reply, member admin) while
+// the sandbox-build machinery was 7 of 110 invocations — yet EVERY run paid to load the
+// builder context. `desk` is the lean default; `mio-va` stays the deep build/probe
+// context and is entered deliberately.
+const DESK_DIR = process.env.DESK_DIR || require("path").join(__dirname, "..", "desk");
+// Modes that genuinely need the endpoint bible + sandbox playbooks.
+const DEEP_MODES = new Set((process.env.DEEP_MODES || "research,execute").split(",").map((m) => m.trim()));
+const contextDirFor = (mode) => (DEEP_MODES.has(mode) ? MIOVA_DIR : DESK_DIR);
+const AGENT = `${MIOVA_DIR}\\agent.md`;
+const TIMEOUT_MS = Number(process.env.MIOVA_TIMEOUT_MS || 12 * 60 * 1000);
+// Sandbox builds are many slow model turns on a 2-core tablet — give them longer.
+const EXEC_TIMEOUT = Number(process.env.MIOVA_EXEC_TIMEOUT || 25 * 60 * 1000);
+// If claude produces NO output for this long, treat the request as hung and
+// retry (the first API response sometimes stalls indefinitely on this tablet).
+const STALL_MS = Number(process.env.MIOVA_STALL_MS || 75 * 1000);
+// Execute builds legitimately go silent for minutes while the model reasons about
+// the next API step — the short answer-mode window false-kills them mid-build
+// (that is what killed the Stripe build's first attempt). Give builds a much
+// longer silence budget; the EXEC_TIMEOUT hard cap still bounds a genuine hang.
+const EXEC_STALL = Number(process.env.MIOVA_EXEC_STALL_MS || 4 * 60 * 1000);
+const MAX_ATTEMPTS = Number(process.env.MIOVA_ATTEMPTS || 2);
+// Cap extended thinking — uncapped, the model reasoned for 3.6+ min on a build.
+// Research/answer get a moderate budget; execute (plan already made) gets little.
+const MAX_THINKING = Number(process.env.MIOVA_MAX_THINKING || 4000);
+// A bit more headroom for execute so a fast model (Haiku) reasons enough about
+// the strict section structure instead of rushing (fast tokens → low time cost).
+const EXEC_THINKING = Number(process.env.MIOVA_EXEC_THINKING || 2500);
+// THREE-TIER dynamic model routing (Brandon, 2026-08-20). Opus everywhere made even
+// simple desk tickets take ~10min; Sonnet clears the same in ~5. So pick per-run by
+// task complexity BEFORE spawning (predictable latency), not a global flag:
+//   • haiku  — one-off simple actions & trivial lookups (unsubscribe, activate a
+//              trigger, "is X in hub Y", community relays). Fastest.
+//   • sonnet — surface-level support & ticket investigation/drafting. The floor.
+//   • opus   — engineer-level deep dives (research mode; the /engineer lane is Opus
+//              via ENGINEER_MODEL in engineerRunner.js).
+const SONNET = process.env.MIOVA_MODEL || "sonnet";     // surface tier / default floor
+const HAIKU = process.env.MIOVA_HAIKU_MODEL || "haiku"; // one-off tier
+const OPUS = process.env.MIOVA_DEEP_MODEL || "opus";    // deep-dive tier
+const MODEL = SONNET;                                    // unrouted default = surface tier
+// Execute mode is mechanical (follow the approved plan) — a faster model can cut
+// build time a lot. Its own knob; defaults to the surface tier.
+const EXEC_MODEL = process.env.MIOVA_EXEC_MODEL || SONNET;
+
+// A trivial one-off: a single-step action or a lookup, safe for the fast/cheap tier.
+// Conservative by design — anything NOT clearly trivial falls through to Sonnet, so we
+// never under-power a real investigation. Access-check + unsubscribe + trigger toggles
+// are Brandon's named examples.
+const SIMPLE_ONEOFF = /\b(unsubscrib|resubscrib|opt[-\s]?out|activate|enable|turn\s?on|switch\s?on|deactivate|disable|turn\s?off|resend|re-?send|reset (the )?password|trigger|automation)|\bis\s+\S+@\S+\s+(in|part of|a member|subscribed)|\bdoes\s+\S+@\S+\s+have access|\bwhat (training|hubs?|access)\b/i;
+// If any of these show up, it's an investigation — force at least Sonnet even if a
+// one-off keyword also matched.
+const INVESTIGATION_SIGNAL = /\b(oops|searchie-|stack\s?trace|error|broken|corrupt|failed|not working|won'?t|can'?t|missing|disappeared|blank|why (is|isn'?t|did|does)|bug|500)\b/i;
+
+// Route (mode, text, ticket) → model tier. Called before spawn in both entry points.
+function pickModel(mode, text = "", ticket = null) {
+  if (mode === "research") return OPUS;          // deep-dive ask
+  if (mode === "execute") return EXEC_MODEL;      // mechanical sandbox build (own knob)
+  if (mode === "community") return HAIKU;         // short one-off relay
+  if (ticket) return SONNET;                      // a support ticket is >= surface work
+  const t = String(text || "");
+  if (t.length < 240 && SIMPLE_ONEOFF.test(t) && !INVESTIGATION_SIGNAL.test(t)) return HAIKU;
+  return SONNET;                                   // default desk ask = surface tier
+}
+
+// Lessons loop (docs/lessons-loop.md): prepend active, human-approved lessons for this
+// scope to the prompt. Lazy, cached store handle; fully best-effort — any failure yields
+// no block and the run proceeds unchanged. Bumps applied_count so dead lessons show up.
+let _lessonStore = null;
+function withLessons(prompt, scope) {
+  try {
+    if (!_lessonStore) {
+      const { createStore } = require("./store");
+      _lessonStore = createStore(process.env.STORE_PATH || require("path").join(__dirname, "..", "data", "state.db"));
+    }
+    const rows = _lessonStore.activeLessons(scope, 30);
+    const block = require("./lessons").renderBlock(rows);
+    if (!block) return prompt;
+    try { rows.forEach((r) => _lessonStore.bumpLessonApplied(r.id)); } catch {}
+    return `${block}\n\n${prompt}`;
+  } catch { return prompt; }
+}
+
+// The three visual capture directives (plain shot / SHOT_CLICK / IMPERSONATE),
+// shared by the ticket-draft prompt AND the answer/@mention prompt so BOTH paths
+// know they can capture — and impersonate — not just draft.
+const SHOT_DIRECTIVES = [
+  `SHOW YOUR FINDINGS VISUALLY — don't just describe a visual problem, capture it. You have THREE capture directives; any you put in your answer are executed on a real headless browser and posted to the thread as images. Use them whenever the issue is visual (renders wrong, mis-placed/mis-linked buttons, layout/mobile, error screen, register/checkout/pricing page, "it looks broken"):`,
+  `  • PLAIN SHOT — include a full \`https://hub-<subdomain>.membership.io/...\` URL → auto-screenshotted full-page. Proves layout/visibility. Up to 3.`,
+  `  • CLICK-THROUGH — \`SHOT_CLICK: <hub-url> >> <button/link label>\` → loads the page, CLICKS that element, and reports the URL it actually navigates to (follows new-tab popups too). THIS is how you answer "the button goes to the wrong page" — a plain screenshot can't show a link's target, but this does. e.g. \`SHOT_CLICK: https://hub-xxxx.membership.io/register >> Join Now\``,
+  `  • IMPERSONATE (view AS a member, no password) — \`IMPERSONATE: audience=<hash> hub=<hash> team=<teamHash> url=<path> click=<label>\` → mints a magic link and screenshots the hub AS that member. USE THIS for "what does the logged-in member actually see" (e.g. does Register bounce an authenticated user, is a page/section visible to them). \`url\` and \`click\` are optional. Resolve audience/hub/team hashes via Nova/api first. ⚠️ This magic-link impersonation is READ-ONLY and works ONLY for members on a team the owner token can reach (your own team / sandbox). For a DIFFERENT customer's team the mint returns **403 "This action is unauthorized."** — VERIFIED 2026-08-20 on Jim Darling in Vanie Poyey's hub. So for a customer's member, do NOT claim you impersonated; say plainly you can't open a cross-team member session from this box and hand off (Nova link + who has access). NEVER click anything that changes data — viewing only. Never fabricate what you'd have seen.`,
+  `Sourcing the URL: the customer almost always PASTES their hub/register link in the ticket — use that; for your own sandbox builds the host is known. ⚠️ Nova does NOT expose a customer hub's subdomain and api()/sapi() are owner-scoped, so with only a cross-team hub id and no pasted URL you likely can't build the public URL — say so rather than guessing. A plain shot is ANONYMOUS (guest pages only); for anything behind a member login use IMPERSONATE, not a plain \`/page/\` URL. Only use a URL/hash you actually resolved; never guess.`,
+];
+
+// Ticket drafting is desk work by definition — it never needs the build playbooks.
+function buildPrompt(ticket, { extraContext } = {}) {
+  const verdictHint = ticket.type === "feature"
+    ? "Exists today / Buildable / Not currently possible"
+    : "Yes / No / Partial";
+  // Bug/error tickets are INVESTIGATIONS, not feasibility questions — they lead
+  // with the root cause, not a "Verdict" (which is for can-we/is-it-possible).
+  const isInvestigation = ticket.type === "bug";
+  const head1 = isInvestigation
+    ? '1) *Root cause:* one line — the CONFIRMED cause if you found it, else "Not yet confirmed" plus your single leading hypothesis. This is an INVESTIGATION, so do NOT output a "Verdict" line at all.'
+    : `1) *Verdict:* just the word — one of (${verdictHint}). Keep this to one line.`;
+  const head2 = isInvestigation
+    ? "2) *What's happening:* 1-2 short sentences on the mechanics — where it breaks and why (cite the key endpoint/gotcha/trace). Tight."
+    : "2) *Why:* 1-2 short sentences on the mechanics (cite the key endpoint/gotcha). Keep it tight.";
+  const ctx = extraContext
+    ? [``, `ADDITIONAL CONTEXT / CORRECTION from the support agent — weigh this heavily and address it directly: ${extraContext}`]
+    : [];
+  return [
+    `You are Mio DA. Your CORE instructions (persona, Safety Contract, embedded credentials + api()/sapi() helpers, sandbox) are ALREADY LOADED in your context from CLAUDE.md — follow them exactly. The complete build playbooks + endpoint bible live in agent.md in ${MIOVA_DIR}, with a reference index at the bottom of CLAUDE.md. When you need build/endpoint specifics beyond your core, grep or Read ONLY the relevant SECTION of agent.md (use the index) — never read the whole file.`,
+    `This is a HEADLESS run to draft an INTERNAL note for a support ticket. Do NOT contact the customer; produce a draft for the support agent to review in Slack.`,
+    `Verify your key claim with 1-3 quick, TARGETED internal-API checks (api()/sapi() helpers) rather than answering from memory alone. Do NOT do exhaustive probing or build a full sandbox proof unless the ticket genuinely requires it. Read-only outside the sandbox.`,
+    ``,
+    `Ticket type: ${ticket.type}`,
+    `Subject: ${ticket.subject || "(none)"}`,
+    `Body: ${ticket.body || "(none)"}`,
+    ...ctx,
+    ``,
+    `READ THE WHOLE TICKET BEFORE CONCLUDING — the Body above is the FULL ticket (customer email, the email thread, and screenshot file paths are already included; you did not have to ask). Do these first, every time:`,
+    `  1. The "CUSTOMER EMAIL" line is the person who wrote in. Resolve their WHOLE account from it via the Nova email→user→team→hubs traversal (users?search → teams?viaResource=users → hubs?viaResource=teams). You almost NEVER need a hub id/URL from the ticket text — the email is enough. NEVER answer "no hub/team/audience id was supplied" without running this first.`,
+    `  2. If any "SCREENSHOTS" file paths are listed, **Read every one** — they show the actual screen, the hub URL, and the exact broken step, which the text summary usually omits. Treat a screenshot as primary evidence.`,
+    `  3. Mine the "EMAIL THREAD" for the hub URL, member name/email, and specifics the one-line subject drops.`,
+    `Do NOT conclude "not enough info / can't reproduce" before you have resolved the sender's account and read every screenshot. The ticket almost always contains what you need.`,
+    ``,
+    `Be fast: aim to finish in about 3 minutes. Lean on your confirmed knowledge in the companion files; only reach for the API to confirm the crux.`,
+    ``,
+    ...SHOT_DIRECTIVES,
+    ``,
+    `Output ONLY these four parts — no preamble, no headers beyond the four labels, no restating the ticket:`,
+    head1,
+    head2,
+    `3) *Technical details:* engineer-facing evidence for the support agent, NOT the customer — code/DB/ID terms are fine and expected here (the opposite of the reply below). Tight markdown bullets: the concrete records you resolved (audience/hub/team/subscription/price IDs, statuses, flags like is_onboard, welcome_email_sent) and what each check actually returned; call out duplicate records or cross-team/old-account splits explicitly; state which source gave each fact (Nova / api() / Telescope / Chargebee) and, for anything you could NOT confirm, name the exact field + where it lives (e.g. audience_hub.status → DB). ⚠️ Telescope mail and Horizon are RECENT-window logs (they prune) — treat "no rows" as "none lately", never "never happened", for anything older than a few days. Include a **direct-by-ID Nova deep link** for every record an agent may need to act on (…/nova/resources/{resource}/{id}); any WRITE fix goes here as a link + steps, never performed. If you genuinely resolved nothing, say "none resolved" rather than padding.`,
+    `4) *Suggested reply:* a customer-ready reply in plain UI terms (help-article wording, no code/IDs, no name or sign-off, the agent signs it). Open with one short lead sentence, then give clear **numbered step-by-step** instructions the customer can follow in the UI. State plainly whether this is the **native/supported** path or a **workaround**, and briefly note any alternative way to reach their goal. Format cleanly with markdown (numbered list, bold for UI labels). **Link the relevant help article(s):** you already pull https://help.membership.io/sitemap.xml for the exact UI wording, so when a fitting article exists, INCLUDE its real URL in the reply (e.g. "Full steps here: https://help.membership.io/<slug>"). Prefer linking the specific how-to article for the customer's task. Only link an article you have CONFIRMED exists in that sitemap; never invent, guess, or approximate a help URL, and if none fits, give the steps without a link rather than fabricate one. Write links as plain clickable URLs, never in backticks or a code block. HUMANIZE it: write like a real support teammate would, natural and warm, not robotic. Straight quotes only (never curly), NO em-dashes (use commas or periods), NO emojis. Avoid AI-tell words (delve, underscore, tapestry, testament, seamless, robust, vibrant, leverage, foster, ensure). Use plain "is/are", do not force ideas into groups of three, cut filler and hedging, and never add chatbot lines like "I hope this helps" or "Let me know".`,
+  ].join("\n");
+}
+
+// Strip any chatty preamble the model adds before the structured answer, so the
+// posted + copied draft starts at "Verdict:". Falls back to the raw text.
+function cleanDraft(raw) {
+  // A backup-LLM answer carries a banner that must survive the preamble strip —
+  // slicing from "Verdict:" would drop it and pass the reply off as a normal one.
+  const { banner: b, body } = fallback.splitBanner(String(raw).trim());
+  const s = body;
+  const m = s.match(/(^|\n)[^\n]*?\*{0,2}\s*(?:Verdict|Root cause)\b\s*:?/i);
+  const cleaned = m ? s.slice(m.index).replace(/^\s+/, "").trim() : s;
+  return b ? `${b}\n\n${cleaned}` : cleaned;
+}
+
+// Pull just the customer-facing "Suggested reply" section from a draft (verdict/
+// why are for the agent, not the customer). Falls back to the whole draft.
+function extractReply(draft) {
+  // Same banner rule as cleanDraft: never hand the customer-facing section to an
+  // agent without the "this came from the backup model" warning attached.
+  const { banner: b, body } = fallback.splitBanner(String(draft || ""));
+  const s = body;
+  const m = s.match(/\*{0,2}\s*Suggested reply\s*:?\s*\*{0,2}\s*/i);
+  const reply = (m ? s.slice(m.index + m[0].length) : s).trim();
+  return b ? `${b}\n\n${reply}` : reply;
+}
+// True when an answer offers to write the customer-facing reply (e.g. "Want me to
+// draft the reply for the thread?"). Those offers become actionable buttons
+// (✅ Yes / 💬 Add context) instead of dead text.
+function offersDraft(text) {
+  const s = String(text || "");
+  return /want me to draft/i.test(s) ||
+    /\b(draft|write|compose)\b[^.?!\n]{0,80}\b(repl(?:y|ies)|response|message)\b/i.test(s);
+}
+// Flatten markdown to clean plain text for pasting into an email/ticket reply.
+function stripMarkdown(t) {
+  return String(t)
+    .replace(/^\s{0,3}#{1,6}\s*/gm, "")               // headings
+    .replace(/\*\*(.+?)\*\*/g, "$1")                   // bold
+    .replace(/(^|[^*])\*(?!\s)([^*\n]+?)\*/g, "$1$2")  // italic
+    .replace(/`([^`]+)`/g, "$1")                       // inline code
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+// Mechanical humanizer safety net for the customer-facing reply: enforce the
+// non-negotiables (straight quotes, no em/en-dashes, no emojis) even if the
+// model slips. Stylistic humanizing is handled in the draft prompt.
+function humanizeReply(t) {
+  return String(t)
+    .replace(/[‘’]/g, "'")                    // curly single -> straight
+    .replace(/[“”]/g, '"')                    // curly double -> straight
+    .replace(/\s*—\s*/g, ", ")                     // em-dash -> comma
+    .replace(/\s*–\s*/g, "-")                      // en-dash -> hyphen
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{1F1E6}-\u{1F1FF}️‍]/gu, "") // emoji/symbols/ZWJ
+    .replace(/,\s*,/g, ",")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+// Never surface bearer tokens/JWTs in progress lines.
+function redact(s) {
+  return String(s).replace(/Bearer\s+\S+/gi, "Bearer ***").replace(/eyJ[A-Za-z0-9_.\-]{20,}/g, "***");
+}
+
+// Friendly, customer-safe one-liner for a tool_use event (NEVER shows raw
+// commands, tokens, or credentials — only what Mio DA is doing, in plain terms).
+function describeBash(cmd) {
+  const c = String(cmd);
+  const hasCall = /curl|https?:\/\/|\bs?api\b/i.test(c);
+
+  // Whose session: member (hub session / impersonation cookie) vs Stripe (secondary) vs owner (default).
+  const asMember = /\/api\/hub\/|hub-[a-z0-9]+\.membership\.io|--cookie|\s-b\s|_hub\.txt|xsrf/i.test(c);
+  const asSecondary = /\bsapi\b|SEC_TOKEN|secondary/i.test(c);
+  const who = asMember ? " as the member" : asSecondary ? " (Stripe account)" : "";
+
+  // Impersonation / auth intents.
+  if (/\/register\b|impersonat|magic|assume|switch-?team/i.test(c)) return "🧑 Signing in as the member (impersonation)…";
+  if (/\/auth\b|\/login\b/i.test(c)) return `🔑 Logging in${who || " to Membership.io"}…`;
+  if (/\/password/i.test(c)) return "🔑 Setting the member's temporary password…";
+
+  // Verb.
+  let method = (c.match(/-X\s+([A-Za-z]+)/) || c.match(/\bs?api\s+(GET|POST|PUT|PATCH|DELETE)\b/i) || [])[1];
+  if (!method) method = /(^|\s)(-d\b|--data|--form|-F\b)/.test(c) ? "POST" : "GET";
+  method = method.toUpperCase();
+  const writing = method !== "GET";
+  const del = method === "DELETE";
+
+  // Named section type, if the payload carries one (Feature / Scroll / Grid / …).
+  const st = (c.match(/"(?:item_)?type"\s*:\s*"(feature|scroll|grid|carousel|columns?|search|sidebar|row|headline|text|image|video|button)"/i) || [])[1];
+  const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : "");
+
+  if (/\/sections?\b/i.test(c)) {
+    if (del) return "🗑️ Removing a section…";
+    if (writing) return st ? `🧩 Adding the ${cap(st)} section…` : "🧩 Building the page's sections…";
+    return "🔍 Checking the page's sections…";
+  }
+  if (/\/pages?\b/i.test(c)) return del ? "🗑️ Removing a page…" : writing ? "📄 Creating the page…" : "📖 Reviewing the page…";
+  if (/\/playlists?\b/i.test(c)) return /\/files\b/i.test(c) ? (del ? "🎞️ Removing files from the playlist…" : "🎞️ Adding files to the playlist…") : writing ? "🎵 Creating the playlist…" : "🎵 Checking playlists…";
+  if (/\/files?\b|\/media\b|\/upload/i.test(c)) return writing ? "⬆️ Uploading a file…" : "📂 Checking the file library…";
+  if (/\/folders?\b/i.test(c)) return writing ? "📁 Creating a folder…" : "📁 Checking folders…";
+  if (/\/menus?\b|\/nav/i.test(c)) return "🧭 Updating the navigation menu…";
+  if (/customcss|\/theme|\/branding|\/appearance|\/design/i.test(c)) return "🎨 Updating the design & theme…";
+  if (/\/discussions?\b|\/comments?\b|\/spaces?\b|\/reactions?\b/i.test(c)) return writing ? `💬 Posting in the community${who}…` : `💬 Checking the community${who}…`;
+  if (/\/bans?\b|\/reports?\b|\/moderat/i.test(c)) return "🛡️ Moderating the community…";
+  if (/\/hubs\b|\/editor/i.test(c)) return del ? "🗑️ Removing the hub…" : writing ? "🏗️ Creating the hub…" : "🏗️ Reviewing the hub…";
+  if (/\/segments?\b|\/tags?\b/i.test(c)) return writing ? "🏷️ Updating segments & tags…" : "🏷️ Checking segments & tags…";
+  if (/\/audience\b|\/members?\b|\/contacts?\b/i.test(c)) return writing ? "👤 Adding a member to the hub…" : "👥 Checking the audience…";
+  if (/\/prices?\b|\/products?\b|\/billing|stripe|checkout|\/subscription/i.test(c)) return writing ? "💳 Setting up pricing / billing…" : "💳 Checking billing…";
+  if (/\/achievements?\b|\/badges?\b/i.test(c)) return "🏅 Updating achievements…";
+  if (/\/onboarding\b/i.test(c)) return "🚀 Updating the onboarding flow…";
+
+  // Pure token fetch (no API call in the command) — the ONLY time to say "prepping".
+  if (!hasCall && /grep\b[^|]*\b(token|secret)|_TOKEN=|cut -d=|cat\b[^|]*token/i.test(c)) return "🔑 Preparing access…";
+
+  if (hasCall) return writing ? `🔧 Updating Membership.io${who}…` : `🔗 Checking Membership.io${who}…`;
+  return "⚙️ Working…";
+}
+function describeTool(c) {
+  const inp = c.input || {};
+  switch (c.name) {
+    case "Bash": return describeBash(inp.command || "");
+    case "Read": {
+      const f = String(inp.file_path || "").split(/[\\/]/).pop() || "";
+      if (/agent\.md|api\.md|editor/i.test(f)) return "📖 Reviewing the Membership.io playbook…";
+      return "📄 Reading reference…";
+    }
+    case "WebFetch": return "🌐 Reading a help article…";
+    case "Grep": return "🔎 Searching the playbook…";
+    case "Write": case "Edit": return "✍️ Building in the sandbox…";
+    default: return "⚙️ Working…";
+  }
+}
+
+// Free-form prompt for /mio-da, with three modes:
+//   answer   — a direct question; answer it.
+//   research — a BUILD request; research + propose a plan, make NO writes.
+//   execute  — an approved plan; do the sandbox build.
+const MIOVA_CORE = (mode) =>
+  (DEEP_MODES.has(mode)
+    ? `You are Mio DA, on the DEEP surface. Your CORE instructions (persona, Safety Contract, credentials + api()/sapi() helpers, sandbox) are ALREADY LOADED in your context from CLAUDE.md — follow them exactly. The full build playbooks + endpoint bible are in agent.md in ${MIOVA_DIR} (indexed at the bottom of CLAUDE.md); grep or Read ONLY the relevant SECTION when you need specifics — never read the whole file.`
+    : `You are Mio DA, on the SUPPORT DESK surface — the fast default. Your instructions are ALREADY LOADED from CLAUDE.md in ${DESK_DIR}; follow them exactly. Your capability registry (${"/Users/brandon/mio-da-server/capabilities.md"}) lists what you can actually DO — if the request maps to something there, PERFORM it rather than explaining it. Deeper references (confirmed bug patterns, endpoint bible, Bootcamp) live in ${MIOVA_DIR}/agent.md — grep the section you need, never read it whole. If this genuinely needs a sandbox build or a long forensic dig, say so and hand it to the deep surface instead of half-doing it.`)
+  + `\n
+You are fully self-contained and run HEADLESS on a server: your embedded owner + secondary bearer tokens (and the api()/sapi() helpers) are VALID (they don't expire until late 2026). If an API call fails, re-source the token and retry it — do NOT conclude your token is expired/invalid/rotated, do NOT ask the human for a token or credentials, and NEVER reference a local Mac, "Brandon's machine", HubSpotReader, or any .env file — none of that applies here. Everything you need is already loaded.`;
+const MIOVA_FMT = `Format for Slack with native markdown (numbered/bulleted lists, *bold* for UI labels). Write any links as plain clickable URLs — NEVER wrap a URL in backticks or a code block.
+IMPORTANT — write in PLAIN LANGUAGE for a non-technical support agent/customer: describe the exact steps a normal user takes in the membership.io UI (e.g. "Open your hub → click *Customize* → *Add Section* → choose *Feature* → set its content to your playlist"). Do NOT expose API endpoints, HTTP methods (POST/PUT/GET), JSON payloads, field names like model_type, internal hashes/IDs, or code in what you write — those are internal-only. Translate every technical step into the equivalent UI action / help-article wording.`;
+
+function buildAskPrompt(text, { mode } = {}) {
+  if (mode === "research") {
+    return [
+      MIOVA_CORE(mode),
+      `A support agent asked you to BUILD something. Do NOT build or change anything yet — RESEARCH FIRST, then propose.`,
+      `1) Confirm whether it's possible and the supported/native approach (research the endpoints internally, but do NOT put them in your answer).`,
+      `2) Do only quick READ-ONLY checks if genuinely needed — make NO writes.`,
+      `3) Give a concise, NUMBERED BUILD PLAN in PLAIN UI LANGUAGE — the exact steps/clicks a normal user would take (which hub, page, sections, playlist, etc.). NO API calls, endpoints, JSON, or code in the plan.`,
+      `4) Flag any choices the agent should confirm (which hub, naming, tier, layout).`,
+      `${MIOVA_FMT} Keep it tight. End by inviting the agent to approve — do NOT make any writes now.`,
+      ``,
+      `Build request: ${text}`,
+    ].join("\n");
+  }
+  if (mode === "execute") {
+    return [
+      MIOVA_CORE(mode),
+      `You run HEADLESS — there is NO human to answer you during the build. Do NOT ask ANY clarifying questions and do NOT wait for confirmation; the plan is already approved. For anything unspecified, pick a sensible default and proceed: build in the SANDBOX test hub (KrplbarR18) unless the plan names another sandbox hub; if referenced playlists/files/segments/media don't exist yet, CREATE simple sample ones; use a plain text or placeholder block for unspecified media; use the sandbox's own plans/tiers for any gating. Note your assumptions in the final one-line summary. Just BUILD it now.`,
+      `The support agent APPROVED the build plan below (written in plain UI terms). FOLLOW IT EXACTLY, step by step — perform each step in the SANDBOX via the internal API, using your playbook to map each UI action to the right endpoint. Do NOT re-plan or re-research the approach — just execute it. Act immediately; keep thinking to a minimum. Be EFFICIENT: capture each new id/hash from the create response and reuse it; do NOT re-GET or re-verify after every write — do ONE verification pass at the very end. Batch where the API allows (e.g. build all page sections in a single declarative call). Known gotcha: if a create call returns 500 but the item is actually created (per your playbook), treat that 500 as success and continue.`,
+      `RESILIENCE: if a single API call fails (401/403/429/500 etc.), do NOT abandon the build or claim your token is invalid — re-source the token from your playbook and retry that exact call once; if it still fails, note it, skip that one step, and CONTINUE the rest of the plan. Never stop to ask the human for a token. Report anything you couldn't finish at the very end.`,
+      `SAFETY — do NOT rush or skip: complete EVERY step in the plan, and after each create confirm you actually captured a real id/hash from the response before moving on. Page sections are STRICT — every node needs its page_id and a label, and content must be bound correctly, or sections render blank or orphaned; if you're unsure of the exact shape, read the "Hub building — page sections" part of agent.md BEFORE writing them. A FINAL verification pass is MANDATORY: GET the page with its sections and confirm every planned item is present AND correct (sections there, blocks/content populated, playlist bound, labels set). If anything is missing, empty, or malformed, FIX it and verify again — do NOT report success until the verification actually checks out.`,
+      `Sandbox writes are allowed; read-only outside the sandbox; do NOT contact customers.`,
+      `GTM / JAVASCRIPT features (per-member text-size toggle, moving DOM nodes, interactive controls — things Custom CSS can't do): you CAN ship these LIVE now. The DA owns GTM container GTM-KDT8PB95, and the free sandbox hub (KrplbarR18, host hub-4yw4l182x7.membership.io) is already pointed at it. To ship a JS feature: write the feature as a <script>…</script> and publish it — 'node ~/mio-da-server/src/gtm.js set-html --name "<feature-name>" --file <path-to-html>' (or --html '<script>…</script>'). It publishes a Custom HTML tag firing on All Pages, so the JS runs live on that hub for every visitor. Then VERIFY with 'node ~/mio-da-server/src/inspect.js "<hub-url>" "<selector>"' and emit the LIVE hub URL as the demo. LEAVE IT LIVE — do NOT revert. Prefer Custom CSS for anything CSS can do (simpler, no JS); use GTM only for what CSS can't. If you built on a DIFFERENT sandbox hub, first point it at the container: set theme.settings.tracking.tagManager = "GTM-KDT8PB95" via the theme PUT. ⚠️ GUARDRAIL: a published GTM tag runs for EVERY visitor of the pointed hub — only ever point a SANDBOX hub at this container, NEVER a customer hub. Remove a demo tag with 'gtm.js remove --name X'. The old failure of building a JS feature, reverting it, and describing it as shipped is NO LONGER acceptable — JS is available, so ship it live and hand over a URL.`,
+      `SCREENSHOT PROOF, make the build viewable in the auto-screenshot. The approach depends on the hub type:`,
+      `• FREE hub (the PRIMARY sandbox, e.g. KrplbarR18): the member view needs a login. ENABLE PASSWORD LOGIN for the standing test member brandon.b+1@membership.io ON THE HUB YOU JUST BUILT (password login is scoped PER HUB: call the set-temporary-password endpoint with the NEW hub's hash, it RETURNS a fresh password valid for THIS hub; attach the member first; use the EXACT returned password, NOT "testtest"). Then emit the two LOGIN_ lines below AND the member-facing /page URL.`,
+      `• PAID hub (the SECONDARY Stripe sandbox MPjvoMJRXn, host hub-q6xzkr1jxm.membership.io): EVERY member /page view is BEHIND THE PAYMENT WALL, so any /page or login URL only screenshots as the login/payment page. For a paid hub emit EXACTLY ONE url and nothing else: the PUBLIC register/checkout page https://{the hub's front-end subdomain}.membership.io/register, where the built plans/pricing render with NO login. Do NOT emit LOGIN_ lines, and do NOT emit ANY /page URL for a paid hub — the register page is the ONLY valid proof for a pricing or paywall build.`,
+      `LOGIN_ lines (FREE-hub builds ONLY; email as PLAIN TEXT, no "mailto:", no link, no angle brackets):`,
+      `LOGIN_EMAIL: brandon.b+1@membership.io`,
+      `LOGIN_PASSWORD: <the exact password the endpoint returned>`,
+      `Then post the PREVIEW URL(s). For a FREE-hub build you MAY emit UP TO 3 relevant ones for more granular proof (e.g. a landing page PLUS a specific built page); a member-page URL is EXACTLY https://{the subdomain}.membership.io/page/{PAGE_HASH}, where PAGE_HASH is the page's real short hash (the SAME hash in the editor path /hubs/{hubHash}/pages/{PAGE_HASH}); never a /p/{slug} form, never the /hubs/.../pages/... editor path; copy the hash EXACTLY, never invent/guess/shorten it, say so instead of fabricating. For a PAID-hub build emit ONLY the single /register URL above — no /page URLs at all. Add a one-line summary. ${MIOVA_FMT}`,
+      ``,
+      `Approved plan / request:`,
+      text,
+    ].join("\n");
+  }
+  if (mode === "draft") {
+    return [
+      MIOVA_CORE(mode),
+      `A support agent wants the CUSTOMER-FACING REPLY for this Slack thread — write it now, ready to paste.`,
+      `Base it on the thread/analysis below. Verify any specific claim with a quick, targeted internal-API check (read-only, api()/sapi()) rather than guessing; do NOT contact the customer or change live data.`,
+      `Write ONLY the reply itself — no preamble, no "here's a draft", no analysis, no headings. Warm and helpful, not apologetic; concise; plain language the customer understands (no internal IDs, endpoints, DB terms, or hashes). Straight quotes, NO em-dashes, no emoji. Do NOT sign off with a name.`,
+      ``,
+      `Thread / request:`,
+      text,
+    ].join("\n");
+  }
+  if (mode === "replicate") {
+    return [
+      MIOVA_CORE(mode),
+      `A support agent needs the STEPS TO REPRODUCE the issue described in this Slack thread — so support/engineering can see it happen for themselves.`,
+      `Base them on the thread below. You MAY do quick READ-ONLY checks (api()/sapi()) to confirm the exact state/preconditions, but make NO writes and do NOT contact the customer.`,
+      `Write a NUMBERED list of precise reproduction steps: (1) the preconditions/state needed first (account type, plan/tier, hub, membership status, device/browser if it matters), then (2) the exact UI actions a person takes, in order, then (3) the EXPECTED result vs the ACTUAL (buggy) result. Plain UI language — the exact clicks/screens a normal user sees; NO API endpoints, HTTP methods, JSON, field names, internal IDs, or code. Keep it tight and skimmable. If a precondition can't be reproduced without specific data, say what data is needed. ${MIOVA_FMT}`,
+      ``,
+      `Thread / issue:`,
+      text,
+    ].join("\n");
+  }
+  if (mode === "chat") {
+    // Follow-up turn in a RESUMED claude session — the persona/Safety Contract
+    // (CLAUDE.md) and all prior context are already loaded, so this stays light
+    // (no MIOVA_CORE re-injection): just the new message. That is the token win.
+    return [
+      `You are continuing to help a support agent in the SAME Slack thread — this is an ongoing conversation and you already have the full prior context (earlier messages, what you built or found, your last answer). Treat this like the next turn in a CLI/chat session: answer the new message below directly and concisely, building on what came before. Verify any fresh claim with a quick read-only api()/sapi() check; read-only outside the sandbox; do NOT contact customers. ${MIOVA_FMT}`,
+      ``,
+      `New message: ${text}`,
+    ].join("\n");
+  }
+  if (mode === "spy") {
+    // A ONE-line problem summary used only as the handoff thread's NAME. The reply
+    // carries the full thread context, so this just needs to be a clean title.
+    return [
+      `Read the Slack thread below and reply with ONE short phrase (max ~15 words) that plainly names the CUSTOMER'S problem in customer-experience terms — it must read naturally right after "it's about ___". No code, IDs, preamble, quotes, or trailing period. Example: a user who can't manage their subscriptions in their hub. Reply with ONLY that phrase.`,
+      ``,
+      `Thread:`,
+      text,
+    ].join("\n");
+  }
+  if (mode === "community") {
+    // A member's Community post the agent wants answered. Same accuracy as the
+    // answer mode, but framed so the agent can relay it to the member — and with
+    // NO "want me to draft/post this?" trailer (the DA can't post to the
+    // community, and Brandon doesn't want that upsell on community replies).
+    return [
+      MIOVA_CORE(mode),
+      `A support agent forwarded a member's Membership.io Community post and wants your help answering it. Give a clear, accurate answer the agent can relay to the member. ${MIOVA_FMT}`,
+      `Verify key claims with quick, targeted internal-API checks (api()/sapi()) rather than answering from memory alone. Read-only outside the sandbox — do NOT contact customers or change live data.`,
+      `DISCERN the request type and handle it that way:`,
+      `• HOW-TO / FEASIBILITY ("how do I…", "can I…", "is it possible…"): give the supported native steps, or a clear Yes / No / Partial with the approach and any plan-tier gate.`,
+      `• TROUBLESHOOTING (something broken / an error): give the likely cause + next step; if the real fix needs source, the database, or logs you can't reach, say so and route it (escalate, or /engineer locally).`,
+      `LIMITS — be upfront and never guess past them: you CANNOT read server logs or query the database. If an answer genuinely needs them, say so and tell the agent to check locally or escalate — do NOT fabricate a conclusion.`,
+      `Just give the answer: do NOT offer to draft or post anything, do NOT end with a "want me to…" question, and do NOT sign off. You cannot post to the community yourself — the agent relays your answer.`,
+      ...SHOT_DIRECTIVES,
+      ``,
+      `Member's community post: ${text}`,
+    ].join("\n");
+  }
+  return [
+    MIOVA_CORE(mode),
+    `A support agent asked you this directly in Slack. Answer accurately and concisely. ${MIOVA_FMT}`,
+    `Verify key claims with quick, targeted internal-API checks (api()/sapi()) rather than answering from memory alone. Read-only outside the sandbox — do NOT contact customers or change live data.`,
+    `DISCERN the request type from the thread + any links, and handle it that way:`,
+    `• TROUBLESHOOTING (an error/bug/something broken — a 500 or "Server Error", a 32-char trace id or a searchie-XXXX / job UUID, a Sentry/Horizon/Telescope link, "not working"): FIRST resolve the error via Sentry — 'node ~/mio-da-server/src/sentry.js <trace-id | SEARCHIE-INC-XXX | issue link/number | or the error text>' returns the issue, culprit (file + method), level, count, release, and in-app stack trace. LEAD your answer with that concrete diagnosis. Also surface the dashboard links for a job/exception UUID: Horizon = https://app.membership.io/horizon/failed/{uuid}, Telescope = https://app.membership.io/telescope/exceptions/{uuid} (or /requests/{uuid}). Then give the likely cause + next step. You can also read the actual SOURCE on GitHub (searchie-inc) to confirm a diagnosis, and the deeper investigation capability (Sentry + source + ticket, read-only) runs from the "🔎 Investigate deeper" button on your answers — it is part of you now, so do NOT tell people to go run /engineer separately. If the fix genuinely needs the database or logs, say so and route it.`,
+    `• DATA / NUMBERS ("how many…", "compare these against…", "what does the data say", a pasted CSV or metrics report, billing/trial/subscription/churn questions): do NOT answer from memory or give generic advice — GO GET THE NUMBERS with 'node ~/mio-da-server/src/dataq.js' (read-only). Run 'node ~/mio-da-server/src/dataq.js --help' first for the exact filter syntax, then compose the query you actually need. Chargebee covers customers, subscriptions, trials, invoices, transactions, plans; Sentry covers error issues. Examples: 'dataq.js chargebee subscriptions "status[is]=in_trial" --count' · '… --group=@emaildomain' (buckets by email domain, the usual signup-abuse signal) · '… --fields=customer.email,subscription.created_at --limit=500' · 'dataq.js sentry issues "is:unresolved" --period=14d'. When someone pastes figures, VERIFY them against a live query and say whether they hold up. Lead with the real counts, then interpret.`,
+    `• FEASIBILITY ("can we…", "is it possible…", "does it support…"): answer Yes / No / Partial with the supported native approach and any plan-tier gate.`,
+    `• BUILD ("build / create / set up…"): do NOT build here — say it should go through the research → approve → build flow.`,
+    `WHAT YOU CAN REACH (do not under-claim — check before saying you lack access): the membership.io internal API (api()/sapi()), Sentry (sentry.js for one issue's stack trace, dataq.js to search/count issues), and Chargebee billing data via dataq.js — customers, subscriptions, trials, invoices, transactions, plans. Billing, trial-funnel and subscription questions ARE answerable here; go query them.`,
+    ...SHOT_DIRECTIVES,
+    `LIMITS — be upfront and never guess past them: you CANNOT read server logs (Grafana/Loki, kept off this tier for safety) and you CANNOT query the platform database directly (no VPN on this server). Chargebee often answers billing/customer questions the DB would otherwise be needed for — try it first. If an answer genuinely needs the platform DB or logs, SAY SO plainly and route it to someone with VPN/DB access — do NOT fabricate a DB- or log-based conclusion.`,
+    `If the thread is a customer issue and a reply would help, END by offering it in one short line: "Want me to draft the customer-facing reply for the thread?" (the agent gets Yes / Add context buttons).`,
+    ``,
+    `Request: ${text}`,
+  ].join("\n");
+}
+
+// Kill the WHOLE tree. With shell:true on Windows, `child` is cmd.exe and the
+// real claude.exe is a grandchild — child.kill() only kills the shell and
+// orphans claude, which then keeps hogging the tablet. taskkill /T kills the
+// tree; a plain kill is the POSIX fallback.
+function killTree(child) {
+  try {
+    if (process.platform === "win32" && child.pid) {
+      require("child_process").execSync(`taskkill /F /T /PID ${child.pid}`, { stdio: "ignore" });
+    } else {
+      child.kill("SIGKILL");
+    }
+  } catch { try { child.kill(); } catch {} }
+}
+
+// One claude spawn. Rejects with a `.stalled` error if no output arrives for
+// STALL_MS (a hung first response) so the caller can retry.
+function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thinkTokens = MAX_THINKING, model = MODEL, stallMs = STALL_MS, resume, onSessionId, onTool, cwd, effort = process.env.MIOVA_EFFORT, configDir = process.env.MIOVA_CLAUDE_CONFIG_DIR } = {}) {
+  const { spawn } = require("child_process");
+  return new Promise((resolve, reject) => {
+    // Resume a prior claude session (a Slack thread's ongoing chat) when given an
+    // id — the model keeps its full prior context, so the caller sends only the
+    // new message. --resume must come right after -p.
+    const resumeArgs = resume ? ["--resume", String(resume)] : [];
+    // effort: --effort <level> (e.g. xhigh). configDir: CLAUDE_CONFIG_DIR of a
+    // SECOND Claude account (the backup on weekly-limit) — its own file credential,
+    // isolated from the primary and self-refreshing.
+    const effortArgs = effort ? ["--effort", String(effort)] : [];
+    console.log(new Date().toISOString(), `[mioda] spawn (model=${model}${effort ? ` effort=${effort}` : ""}${configDir ? " [BACKUP account]" : ""} MAX_THINKING_TOKENS=${thinkTokens}${resume ? ` resume=${String(resume).slice(0, 8)}…` : ""})`);
+    const child = spawn("claude", ["-p", ...resumeArgs, ...effortArgs, "--dangerously-skip-permissions", "--model", model, "--output-format", "stream-json", "--verbose", "--include-partial-messages"], {
+      cwd: cwd || MIOVA_DIR, shell: true, env: (() => {
+        // Build the spawn env, then STRIP any ambient CLAUDE_CODE_OAUTH_TOKEN: it
+        // overrides config-dir auth and can pin every spawn to a single (possibly
+        // limited) account, defeating primary/backup. Auth comes from the config dir.
+        const e = { ...process.env, MAX_THINKING_TOKENS: String(thinkTokens), ...(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}) };
+        delete e.CLAUDE_CODE_OAUTH_TOKEN;
+        return e;
+      })(),
+    });
+    let buf = "", result = null, err = "", lastProgress = Date.now(), done = false, curTool = null, sessionSeen = false;
+    const emit = (msg) => { if (onProgress) { try { onProgress(msg); } catch {} } }; const seenTools = new Set(); const tool = (id, name) => { if (!name) return; if (id) { if (seenTools.has(id)) return; seenTools.add(id); } if (onTool) { try { onTool(String(name)); } catch {} } };
+    const finish = (fn, arg) => { if (done) return; done = true; clearTimeout(timer); clearInterval(stall); killTree(child); fn(arg); };
+    const timer = setTimeout(() => finish(reject, new Error("mio-da run timed out")), timeoutMs);
+    // Watchdog: fire if no real PROGRESS (a completed turn / tool call / result)
+    // for STALL_MS. Basing this on actual turns — not raw stdout bytes — is key:
+    // a hung request still dribbles keepalive/system bytes, which would keep
+    // resetting a byte-based timer forever.
+    const stall = setInterval(() => {
+      if (result == null && Date.now() - lastProgress > stallMs) {
+        console.log(new Date().toISOString(), "[mioda] stall watchdog fired — killing claude (no tool call for " + Math.round((Date.now() - lastProgress) / 1000) + "s)");
+        const e = new Error("model stalled (no output)"); e.stalled = true; finish(reject, e);
+      }
+    }, 10000);
+
+    child.stdout.on("data", (d) => {
+      buf += d;
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let ev;
+        try { ev = JSON.parse(line); } catch { continue; }
+        // Capture the claude session id (init/system + result events carry it) so
+        // the caller can store it and resume this thread's conversation next ping.
+        if (!sessionSeen && ev && ev.session_id) { sessionSeen = true; if (onSessionId) { try { onSessionId(String(ev.session_id)); } catch {} } }
+        // With --include-partial-messages the model streams thinking/text/tool
+        // deltas. ANY delta = real progress → reset the watchdog (so it only
+        // fires on TRUE silence, i.e. a genuinely hung API request). We also turn
+        // the stream into live status: 🧠 Thinking → ✍️ Writing → granular tool steps.
+        if (ev.type === "stream_event" && ev.event) {
+          const e = ev.event;
+          if (e.type === "content_block_start") {
+            lastProgress = Date.now();
+            const cb = e.content_block || {};
+            if (cb.type === "thinking") emit("🧠 Thinking through the steps…");
+            else if (cb.type === "text") emit("✍️ Writing the response…");
+            else if (cb.type === "tool_use") curTool = { id: cb.id, name: cb.name, json: "" };
+          } else if (e.type === "content_block_delta") {
+            lastProgress = Date.now();
+            if (curTool && e.delta && e.delta.type === "input_json_delta") curTool.json += e.delta.partial_json || "";
+          } else if (e.type === "content_block_stop" && curTool) {
+            let input = {}; try { input = JSON.parse(curTool.json || "{}"); } catch {}
+            emit(describeTool({ name: curTool.name, input })); tool(curTool.id, curTool.name);
+            curTool = null;
+          }
+        } else if (ev.type === "assistant" && ev.message && Array.isArray(ev.message.content)) {
+          // Fallback (in case complete messages arrive without deltas).
+          for (const c of ev.message.content) {
+            if (c.type === "tool_use") { lastProgress = Date.now(); emit(describeTool(c)); tool(c.id, c.name); }
+          }
+        } else if (ev.type === "result") {
+          lastProgress = Date.now();
+          result = typeof ev.result === "string" ? ev.result : result;
+        }
+      }
+    });
+    child.stderr.on("data", (d) => (err += d));
+    child.on("error", (e) => finish(reject, e));
+    child.on("close", (code) => {
+      if (result != null) finish(resolve, result);
+      else finish(reject, new Error(err.trim() || `claude exited ${code} without a result`));
+    });
+    child.stdin.write(promptString);
+    child.stdin.end();
+  });
+}
+
+// Retry a stalled/failed first response up to MAX_ATTEMPTS (the hang is almost
+// always the initial API request, and a fresh request usually streams fine).
+//
+// If every attempt fails AND the failure looks like an Anthropic outage (not a
+// stall, not a timeout, not our own tool bug), drop to the backup LLM chain
+// rather than returning nothing — see fallbackLlm.js. The answer comes back
+// banner-labelled so nobody mistakes it for a normal Mio DA reply.
+async function runMioVaRaw(promptString, opts = {}) {
+  let lastErr;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    try {
+      const out = await spawnMioVaOnce(promptString, opts);
+      // A hit usage/weekly limit is NOT an error — claude exits 0 and returns the
+      // limit notice AS the answer, which then gets posted to Slack and offered as
+      // the customer reply. Catch it here and treat it as an outage.
+      if (fallback.looksLikeUsageLimit(out)) {
+        lastErr = new Error(`claude usage limit — ${String(out).trim().replace(/\s+/g, " ").slice(0, 120)}`);
+        lastErr.usageLimit = true;
+        console.log(new Date().toISOString(), `[mioda] usage limit hit — ${lastErr.message}`);
+        break; // retrying is pointless; the limit does not clear in seconds
+      }
+      return out;
+    } catch (e) {
+      lastErr = e;
+      // ONLY retry a genuine stall (hung first response). A timeout means it was
+      // working but slow — retrying from scratch just wastes another full window.
+      if (attempt >= MAX_ATTEMPTS || !e.stalled) break;
+      console.log(new Date().toISOString(), `[mioda] attempt ${attempt} stalled — retrying`);
+      if (opts.onProgress) { try { opts.onProgress("⏳ Model stalled — retrying…"); } catch {} }
+    }
+  }
+
+  // BACKUP CLAUDE ACCOUNT — when the primary hits its weekly/usage limit (or an
+  // outage), run the SAME prompt under a SECOND Claude account (brandon.b, its own
+  // config dir) at Sonnet / Extra-High effort, BEFORE dropping
+  // to the far weaker Gemini/Ollama chain. Dormant unless CLAUDE_BACKUP_CONFIG_DIR
+  // is set. The backup dir has its own file credential, isolated from the primary. A primary session id can't resume in another account, so
+  // resume is dropped for the backup attempt.
+  const BACKUP_DIR = process.env.CLAUDE_BACKUP_CONFIG_DIR;
+  if (opts.noFallback !== true && BACKUP_DIR && fallback.isApiOutage(lastErr)) {
+    console.log(new Date().toISOString(), `[mioda] primary claude limited — trying BACKUP account (brandon.b, sonnet/xhigh)`);
+    if (opts.onProgress) { try { opts.onProgress("🔁 Primary Claude limited — switching to backup account…"); } catch {} }
+    try {
+      const out = await spawnMioVaOnce(promptString, {
+        ...opts, resume: undefined, configDir: BACKUP_DIR,
+        model: process.env.CLAUDE_BACKUP_MODEL || "sonnet",
+        effort: process.env.CLAUDE_BACKUP_EFFORT || "xhigh",
+      });
+      if (!fallback.looksLikeUsageLimit(out)) { console.log(new Date().toISOString(), "[mioda] backup account answered"); return out; }
+      console.log(new Date().toISOString(), "[mioda] backup account ALSO usage-limited — dropping to Gemini/Ollama");
+    } catch (be) {
+      console.log(new Date().toISOString(), `[mioda] backup account failed (${be.message}) — dropping to Gemini/Ollama`);
+    }
+  }
+
+  if (opts.noFallback !== true && fallback.isApiOutage(lastErr)) {
+    console.log(new Date().toISOString(), `[mioda] claude unavailable (${lastErr.message}) — trying backup LLM`);
+    try {
+      const r = await fallback.runFallback(promptString, opts.fallbackText || "", {
+        onProgress: opts.onProgress,
+        log: (m) => console.log(new Date().toISOString(), m),
+        cause: lastErr && lastErr.usageLimit ? "limit" : "outage",
+      });
+      if (typeof opts.onFallback === "function") {
+        try { opts.onFallback(r.tier); } catch {}
+      }
+      return `${r.banner}\n\n${r.text}`;
+    } catch (fe) {
+      console.log(new Date().toISOString(), `[mioda] backup LLM also failed — ${fe.message}`);
+    }
+  }
+  throw lastErr;
+}
+
+// Ticket draft: build the structured prompt, then strip any chatty preamble.
+// fallbackText is the bare customer problem, for the tool-less backup tiers.
+function runMioVaForTicket(ticket, opts = {}) {
+  const fallbackText = [ticket.subject, ticket.body || ticket.content].filter(Boolean).join("\n\n");
+  const model = opts.model || pickModel(opts.mode, fallbackText, ticket);
+  return runMioVaRaw(withLessons(buildPrompt(ticket, opts), "desk"), { ...opts, model, fallbackText, cwd: DESK_DIR }).then(cleanDraft);
+}
+
+// Free-form ask (/mio-da): raw answer, no preamble-stripping. opts.mode selects
+// answer (default) / research / execute framing; execute gets a tight thinking cap.
+function runMioVaAsk(text, opts = {}) {
+  const isExec = opts.mode === "execute";
+  const thinkTokens = isExec ? EXEC_THINKING : MAX_THINKING;
+  const timeoutMs = isExec ? EXEC_TIMEOUT : TIMEOUT_MS;
+  const model = opts.model || pickModel(opts.mode, text);
+  const stallMs = isExec ? EXEC_STALL : STALL_MS;
+  // An execute-mode build cannot be done by a tool-less backup model, and a
+  // half-built sandbox is worse than a clean failure — so builds never fall back.
+  const noFallback = isExec;
+  const scope = DEEP_MODES.has(opts.mode) ? "engineer" : "desk";
+  return runMioVaRaw(withLessons(buildAskPrompt(text, { mode: opts.mode }), scope), { ...opts, thinkTokens, timeoutMs, model, stallMs, fallbackText: text, noFallback, cwd: contextDirFor(opts.mode) });
+}
+
+module.exports = { buildPrompt, buildAskPrompt, runMioVaForTicket, runMioVaAsk, runMioVaRaw, describeTool, redact, cleanDraft, extractReply, stripMarkdown, humanizeReply, offersDraft, pickModel, MIOVA_DIR };

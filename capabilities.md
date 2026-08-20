@@ -1,0 +1,273 @@
+# Capability registry — what the DA can actually DO on this box
+
+**This file is the single source of truth.** Both surfaces (`desk/` and `mio-va/`) load it, and
+`src/index.js` audits it against the code at startup and warns if they drift apart.
+
+> **The rule this file exists to enforce: if a request maps to something below, DO IT — don't explain
+> how someone else could.** The most common failure of this bot has not been bad reasoning, it has been
+> not knowing a capability existed and writing a paragraph instead of running a command. (Live example:
+> "unsubscribe this member" was a wired, working, 9-second action for weeks while the agent kept
+> explaining the opt-out page, because nothing told it the capability was there.)
+
+Everything is grouped as **READ** (safe, always allowed) or **ACT** (changes something real).
+
+---
+
+## READ — data you can go and get
+
+### Billing, subscriptions, trials, error counts — `dataq`
+```bash
+node ~/mio-da-server/src/dataq.js --help          # exact filter syntax; run this first
+node ~/mio-da-server/src/dataq.js chargebee subscriptions "status[is]=in_trial" --count
+node ~/mio-da-server/src/dataq.js chargebee customers "email[is]=someone@example.com"
+node ~/mio-da-server/src/dataq.js sentry issues "is:unresolved" --period=14d
+```
+- **chargebee**: `subscriptions, customers, invoices, transactions, items, item_prices, credit_notes`.
+  Operators `[is] [is_not] [starts_with] [in] [not_in] [gt] [gte] [lt] [lte] [after] [before] [between] [on]`
+  (dates are UNIX seconds). Each `subscriptions` row carries the joined customer, so `customer.email`
+  needs no second lookup.
+- **sentry**: `issues`, Sentry search syntax as one quoted string.
+- Flags: `--limit` (max 500) `--fields=a,b` `--count` `--group=path` (`--group=@emaildomain` buckets by
+  email domain — the usual signup-abuse signal) `--json`.
+- **GET-only, and the key itself is read-only** — "cannot write" is enforced by the credential, not by
+  good behaviour.
+- **Use it for any "how many / compare / what does the data say / billing / trial / churn" question.**
+  Never answer those from memory, and when someone pastes figures, verify them against a live query.
+
+### A single Sentry issue's stack trace
+`node ~/mio-da-server/src/sentry.js <issueId>` — full detail for one issue (dataq searches/counts, this drills in).
+
+### membership.io internal API — `api()` / `sapi()`
+Owner-scoped bearer token; the helper + full endpoint reference is in
+`/Users/brandon/mio-da-server/mio-va/CLAUDE.md` (Credentials) and
+`/Users/brandon/mio-da-server/mio-va/membership-io-internal-api.md`.
+Production reads are fine. Production **writes are not** — see ACT below.
+⚠️ **These bearers are OWNER-TEAM-SCOPED** — they can only see Brandon's own team. For **any other
+customer's team** (the usual support case), they return nothing / "not in the team I can query." That is
+NOT a dead end — use **Nova** (next), which sees every team.
+
+### Nova — your read-only production DATABASE (cross-team) 🔑
+**This box has no `/database` and no Loki. Nova IS the database for reads** — the admin panel over the whole
+platform, EVERY team, not just Brandon's. Whenever a lookup needs a customer's own record (member can't log
+in, "invisible in Members", which hubs a member is on, a hub/subscription/price/team/user in someone else's
+team), reach for Nova. **Never say "I'd need the production database" for something Nova can read — go read it.**
+
+Tools live at `/Users/brandon/nova-tools/` (run with `/usr/local/bin/node`). **GET-only — writes are refused
+in code**, so you cannot break anything.
+```bash
+# find a person (watch for DUPLICATE rows on one email across teams — a key signal):
+/usr/local/bin/node /Users/brandon/nova-tools/nova-ro.mjs "/nova-api/audiences?search=person@example.com"
+# audience detail → ComputedFields show the owning TEAM (name+email) and is_onboard (False = never finished signup/password):
+/usr/local/bin/node /Users/brandon/nova-tools/nova-ro.mjs "/nova-api/audiences/{id}"
+# which hubs a member is actually attached to (0 rows = attached to none):
+/usr/local/bin/node /Users/brandon/nova-tools/nova-ro.mjs "/nova-api/hubs?viaResource=audiences&viaResourceId={id}&viaRelationship=hubs&relationshipType=belongsToMany"
+# hub owner/team:            .../nova-api/hubs/{id}
+# also: users, teams, subscriptions, prices  →  /nova-api/{resource}?search=…  or  /{id}
+# queue health:              .../horizon/api/stats
+# did an email actually send? subject+recipient+time (absence = it never left our servers):
+/usr/local/bin/node /Users/brandon/nova-tools/telescope-read.mjs mail --to person@example.com
+```
+🔑 **RESOLVE A WHOLE ACCOUNT FROM JUST AN EMAIL — you almost NEVER need a hub URL/ID from the ticket.**
+Most "Partial — no hub/team id supplied" verdicts are avoidable: walk Nova's relationships from the owner's
+email. This is the single most useful Nova move; do it before ever saying you lack an id.
+```bash
+# 1. owner email  → user id
+/usr/local/bin/node /Users/brandon/nova-tools/nova-ro.mjs "/nova-api/users?search=owner@example.com"
+# 2. user id      → their team id
+/usr/local/bin/node /Users/brandon/nova-tools/nova-ro.mjs "/nova-api/teams?viaResource=users&viaResourceId={uid}&viaRelationship=teams&relationshipType=belongsToMany"
+# 3. team id      → ALL their hubs (title, paymentgateway=has Stripe?, created_at)
+/usr/local/bin/node /Users/brandon/nova-tools/nova-ro.mjs "/nova-api/hubs?viaResource=teams&viaResourceId={tid}&viaRelationship=hubs&relationshipType=hasMany"
+# 4. hub id       → its members / a member's status → the audience relationships above
+```
+- **General technique = relationship traversal:** `/nova-api/{target}?viaResource={parent}&viaResourceId={id}&viaRelationship={rel}&relationshipType={hasMany|belongsToMany}`. Chain it: user→teams→hubs→audiences→prices. This is how you turn an email (all a ticket usually gives) into the exact hub/member/subscription ids.
+- On a hub row, **`paymentgateway` set = they're monetizing** (billing/cancel tickets are real); null = free hub. `created_at` dates the hub.
+- ⚠️ **"Why don't I see the Billing tab?" — EXACT gate (code-verified 2026-08-17, Profile.vue:26).** The member **"Billing"** item (Stripe Customer Portal, member self-service) renders iff `audience.is_billable && hub.hasBillingPortal`:
+  - **`is_billable` = `!empty(customer_id)`** — the member has a payment-gateway **customer record** on THIS hub (the `audience↔payment_gateway` pivot `customer_id`, or legacy `billing_customer_id`). I.e. they have EVER been a billing customer here. **NOT** gated on active-subscription status — a *cancelled* member who keeps a `customer_id` still sees Billing. **NOT** role/permission based.
+  - **`hasBillingPortal` = `meta.payments.billingPortalEnabled`** (Payments → Billing Options → Billing Access toggle).
+  - **Why an OWNER doesn't see it:** she never checked out through her own hub → no `customer_id` for her own gateway → `is_billable=false`. **By design**, not a menu move or bug. (Backend `BillingService::getLink` enforces the same `isBillable()` gate; `billingPortalEnabled` is a UI-visibility gate.)
+  - **Help a member cancel:** member self-serves via avatar → **Billing → Manage** (needs Billing Access ON), OR the owner cancels the member's subscription in their **Stripe dashboard** (they own the gateway). The owner does NOT need a Billing tab on her own account to do this.
+  - **Visual confirmation = impersonation** (the manual double-impersonation tool, human-run, NOT the DA): a free member (no `customer_id`) shows no Billing = same as the owner; a paid member (has `customer_id`) shows Billing. Difference is `customer_id` presence, not subscription status. `billing-options` is **write-only (no GET)** — read Billing-Access state from Nova/Stripe/the Payments screen.
+- **Duplicate-record & team-split signals matter.** Two audience rows on one email = duplicate/abandoned
+  signup; a record whose ComputedField team differs from the hub owner = an old/renamed account. Surface these.
+- **One gap:** the raw `audience_hub.status` pivot (active vs `incomplete`) is NOT exposed by Nova's
+  relationship views. Most access questions resolve structurally without it (attachment + `is_onboard` +
+  duplicates + team). If a diagnosis truly hinges on that one field, say so and hand to a human with DB.
+- **Writes are a human's job.** To attach a price, restore, grant access, re-add a member, etc., you CANNOT
+  act — hand over the direct Nova deep link + steps (see "Nova deep links" below).
+- **Session:** the tools reuse `~/nova-tools/.session`. If one prints "session lapsed / 2FA challenge", the
+  login expired — re-auth needs a human on a machine with a browser (`nova_login.mjs` + a 2FA code). Say so; never fake a read.
+
+### HubSpot tickets, emails and attachments
+`$HUBSPOT_TOKEN`. Ticket → associated emails → `hs_attachment_ids` **and** `hs_email_html`
+(inline screenshots are only in the HTML) → `/filemanager/api/v3/files/{id}/signed-url` → `curl -o`.
+Full recipe in `mio-va/CLAUDE.md`.
+
+### Community content
+`src/communityScraper.js` — discussions, comments, **replies** (`/comments/{hash}/replies`, a separate
+resource from `/discussions/{hash}/comments`), reactions. Use for "what did this member post / when did
+they first post / find the thread".
+
+### Does a member have access to a hub? — the `/read` endpoint doubles as an access check
+The SAME 127.0.0.1:8790 `/read` used for unsubscribe answers "is member X in hub Y / what training do they
+have access to" for ANY team, no Nova needed. It resolves the member by email, then impersonates into the
+hub — which only succeeds if they actually belong to it:
+```
+curl -s -m 90 -X POST http://127.0.0.1:8790/read -H 'Content-Type: application/json' \
+  -d '{"team":"<teamHash>","hub":"<hubHash>","email":"person@example.com"}'
+```
+- **`{"ok":true,"member":{...}, "email_enabled":…}`** → they ARE a member of that hub (the per-hub prefs row exists). Answer: yes, in that hub.
+- **`"no audience member for …"`** → not on that team at all.
+- **`"impersonation did not take …"`** → on the team but NOT in that hub. Answer: no.
+- For "what training do they have access to" (multiple hubs), run it per candidate hub.
+- **Common targets:** TME team = `6Mlmnz8`; its **Connect Mastermind** hub = `rdVPGWERag`. Membership.io
+  Community team = `J5e6kjw`, hub `54V7rOaR3m`. Resolve other hub hashes from the team's hub list (Nova, or ask).
+
+### Member notification state (read)
+```bash
+curl -s -m 90 -X POST http://127.0.0.1:8790/read -H 'Content-Type: application/json' \
+  -d '{"team":"J5e6kjw","hub":"54V7rOaR3m","email":"person@example.com"}'
+```
+
+---
+
+## ACT — things you are allowed to change
+
+### Unsubscribe a member from community notifications ✅ desk + deep
+Same call with `/write` and the flags. Run it for **both** hubs — prefs are per member **per hub**:
+
+| Hub | `team` | `hub` |
+|---|---|---|
+| Membership.io Community | `J5e6kjw` | `54V7rOaR3m` |
+| The Membership Experience™ | `6Mlmnz8` | `KxVbm0OR1P` |
+
+```bash
+curl -s -m 90 -X POST http://127.0.0.1:8790/write -H 'Content-Type: application/json' \
+  -d '{"team":"6Mlmnz8","hub":"KxVbm0OR1P","email":"person@example.com","email_enabled":false,"mobile_enabled":false}'
+```
+- `"no audience member for …"` = not in that team. `"impersonation did not take …"` = in the team but not
+  that hub. **Both are normal** — report "not a member of X, nothing to change" and do the other hub.
+- Only ever turn notifications **off** by this route. Re-enabling is a human decision.
+
+### Impersonate a member — view-only, cross-team ✅ desk + deep
+See what any member actually sees, by minting a one-time magic link and screenshotting the hub AS them
+(no password). **Own-team / sandbox members only** — for a DIFFERENT customer's team the bearer mint 403s
+("This action is unauthorized.").
+
+**Cross-team member view — use `impersonate-view.mjs` (the sanctioned Nova exception).** This is how you
+see a customer's member's logged-in view that the bearer path can't reach. It impersonates the hub OWNER
+via Nova (so `currentTeamId` becomes the customer's team, and `AudiencePolicy::view` then passes), mints
+the member's magic link, screenshots AS the member, and ALWAYS reverts (verified). READ-ONLY.
+```
+node ~/nova-tools/impersonate-view.mjs --owner <ownerUserId> --member <memberEmail> --hub <hubHash> \
+     [--path /x] [--click "Label"] [--ua app] --out /tmp/shot.png --i-am-authorized
+```
+Resolve `ownerUserId` (the hub/team OWNER, not the member) + `hubHash` + the member's email via Nova first.
+It appends to `impersonate-audit.log`. **HARD RULES (behavioural, NOT tool-enforced — the session carries
+full write power): never perform ANY write while impersonating; stay only as long as the observation needs;
+if it prints a 🔴 LEAVE-FAILED, the shared Nova session is polluted — re-run `nova_login.mjs` immediately
+and say so. See `~/nova-tools/NOVA-GUARDRAILS.md §2`.** Emit the directive in your answer and the
+worker executes it on a real headless browser and posts the image:
+```
+IMPERSONATE: audience=<hash> hub=<hash> team=<teamHash> url=<path> click=<label>
+```
+Resolve the audience/hub/team via Nova (users→teams→hubs→audiences). `url` and `click` are optional;
+`SHOT_CLICK: <url> >> <label>` traces where a button navigates without impersonating. **HARD RULE:
+READ-ONLY — never click anything that changes the member's data; viewing and navigation only.** Standing
+authorization (Brandon, 2026-08-20). If the mint genuinely errors, say so — never fabricate what you'd
+have seen.
+
+### Oops → root cause: auto trace-capture + file download while impersonating ✅ deep surface
+`impersonate-view.mjs` now does this **automatically** on every run — you don't ask for it, you read what
+it returns. When you impersonate a member to reproduce a bug, the JSON it prints carries:
+- **`traces`** — every `searchie-<uuid>` id seen on the page, in the console, or in any failing API body.
+  This is the customer-visible failure id that ties the error to the backend. **When `traces` is non-empty,
+  look each one up:** `node ~/mio-da-server/src/sentry.js <issueId>` (or `dataq sentry issues "searchie-<uuid>"`)
+  and the Horizon failed-jobs view (`.../horizon/api/jobs/failed`). That lookup is the root cause — do it
+  before you speculate.
+- **`errors`** — the failing requests (`{status,url,trace,message}`), so you can name the exact endpoint that 500'd.
+- **`downloads`** — files you asked it to pull. Add `--download <url>` (repeatable) to fetch an
+  **affected/failed/blank/corrupt** file THROUGH the member's own session (exact bytes the member gets),
+  saved under `--download-dir` (default `~/nova-tools/.captures`). Then **Read the saved file** to see the
+  real cause — a 0-byte/blank transcript, a truncated VTT, an error-JSON masquerading as a download.
+```
+node ~/nova-tools/impersonate-view.mjs --owner <ownerId> --member <email> --hub <hubHash> \
+     --path /playlist/<plHash>/file/<fileHash> --download '<file-or-export-url>' --out /tmp/shot.png --i-am-authorized
+```
+**Reproduce in our own environment (deep surface only):** once you have the affected file locally, re-upload
+it to the DA's Test sandbox (`KrplbarR18`) via the normal TUS/URL-import path and re-run the operation
+(transcode/transcribe/etc). If it fails the same way in the sandbox, the bug is the file/platform, not the
+customer's account — and you can say so with proof. **Still READ-ONLY on the customer side:** download +
+observe only; the only writes are into our own sandbox, never a customer hub. Standing authorization
+(Brandon, 2026-08-20). This is the investigation loop for any ticket that shows an "Oops!" page or a
+missing/broken file.
+
+### Sandbox hub builds 🔒 deep surface only
+Creating/editing pages, sections, playlists, segments, prices. Writes land **only** in the Test sandbox
+(`KrplbarR18`) or the fkw dev environment, never a customer hub. Full playbooks in `mio-va/agent.md`.
+**The desk surface must not do this — hand off to the deep surface instead.**
+
+---
+
+## Actions that exist as Slack buttons (know they exist; the human clicks them)
+
+`run_va` (🤖 Run DA) · `customer_info` (💳) · `show_body` (📄) · `mark_spam` (🚫) ·
+`unsub_community` (🔕) · `da_investigate` (🔎 deep) · `va_draft` / `va_replicate` / `va_add_ctx` ·
+`va_build` / `va_feedback` (approve a researched plan) · `ja_check` / `ja_close` (jira-audit) ·
+`ask_da` (community card) · `/mio-da` slash · `ask_mio_va` shortcut.
+
+If someone asks for one of these in words, you can often just do the underlying work yourself rather
+than telling them to find a button.
+
+---
+
+## ❌ NOT available on this box — say so plainly, never fake it
+
+- **Raw SQL / the production database directly.** No VPN here — but for READS, **Nova is the database**
+  (see READ → Nova): audiences, hubs, subscriptions, prices, teams, users, cross-team. Try `dataq`
+  (Chargebee) and **Nova** first; only genuinely SQL-shaped needs (a table Nova doesn't expose, the raw
+  `audience_hub.status` pivot, an aggregate across millions of rows) route to someone with VPN/DB access.
+- **Grafana / Loki server logs.** Deliberately off this tier.
+- **Nova WRITES** (attach/detach a price, restore, grant access, re-add a member, any mutation). Nova
+  READS are available (see READ → Nova); only writes need a human — hand over the deep link + steps.
+- **Writes to any customer hub, Stripe, or Jira transitions.** Recommend; never execute.
+
+When an answer genuinely needs one of these, do not fabricate a DB-shaped or log-shaped conclusion,
+and do not silently stop. **Acknowledge the limit and hand off**, using this shape:
+
+> I'm unable to look up **{what}** from here — that needs {the production database / server logs / access
+> to that customer's team}, which this bot can't reach. You can run it yourself in your Claude agent
+> (which has that access): `{the concrete query, SQL, or steps to run}`. Or reach out to someone with
+> elevated access.
+
+Rules for the handoff:
+- **Name what you couldn't get**, specifically — "the list of every hub team 78560 owns", not "that info".
+- **Give the exact thing to run** whenever you can — the SQL, the `dataq`/CLI command, the Loki query, the
+  Nova path. A handoff the person can paste and run is worth ten "ask someone with access".
+- **Do the part you CAN.** If you resolved the team id from Chargebee but can't enumerate their hubs, say
+  the team id and hand off only the enumeration — never throw away the half you reached.
+- Offer "someone with elevated access" as the fallback, not the first resort.
+
+Example: *"I found the team (id 78560) from their billing record, but I can't list all of that team's hubs
+from here — that needs the production database. In your Claude agent: `SELECT id, title, subdomain FROM
+hubs WHERE team_id = 78560;` — or ask someone with DB access."*
+
+### 🔗 Nova deep links — ALWAYS include one when you've resolved an id
+
+Nova (`app.membership.io/nova`) is the human's admin UI. Whenever you resolve an id but can't go further from
+here, **hand over a direct-by-ID Nova link** — one click, no search. This matters twice over: Nova's search
+box CANNOT find soft-deleted records (a deleted team/audience returns "no match" even with trash on), and a
+**Team's detail page lists its Hubs, Audiences, Subscriptions and Users relations** — so a Nova *team* link is
+frequently the fastest real answer to "list this customer's hubs", not just a fallback.
+
+Build the URL from the id (`https://app.membership.io/nova/resources/{resource}/{id}`):
+
+| You resolved… | Nova link |
+|---|---|
+| a **team** id (e.g. from Chargebee `meta_data.team_id`, or a hub page's `team_id`) | `…/nova/resources/teams/{team_id}` — **shows the team's Hubs, Audiences, Subscriptions, Users** |
+| a **user** id (`meta_data.user_id`, hub page's `user_id`) | `…/nova/resources/users/{user_id}` |
+| an **audience** id | `…/nova/resources/audiences/{audience_id}` |
+| a **hub** id (from the public hub page JSON) | `…/nova/resources/hubs/{hub_id}` |
+| a **subscription / price / trial / top-up / file** id | `…/nova/resources/{subscriptions\|prices\|trials\|top-ups\|files}/{id}` |
+
+Rule: **give the direct-by-ID link, never "search Nova for X"** — search misses soft-deleted records, and the
+id you already have skips it entirely.

@@ -1,0 +1,46 @@
+// Standalone worker: draft one ticket in its own process so the heavy claude
+// stream never starves the server's event loop. Invoked as:
+//   node draftWorker.js <ticketId> [thread_ts]
+require("./env");
+
+const path = require("path");
+const { createHubspotClient } = require("./hubspotClient");
+const { createSlackClient } = require("./slackClient");
+const { createStore } = require("./store");
+const { classifyTicket } = require("./classifier");
+const { runDraftAndPost } = require("./draft");
+
+const log = (...a) => console.log(new Date().toISOString(), "[draft-worker]", ...a);
+
+(async () => {
+  const ticketId = process.argv[2];
+  let thread_ts = process.argv[3] || null;
+  const extraContext = process.argv[4] || null; // optional: agent-supplied context for a re-run
+  const statusTs = process.argv[5] || null;      // optional: pre-posted "Requesting…" msg to morph
+  if (!ticketId) { log("usage: draftWorker.js <ticketId> [thread_ts] [extraContext] [statusTs]"); process.exit(1); }
+
+  const store = createStore(process.env.STORE_PATH || path.join(__dirname, "..", "data", "state.db"));
+  if (!thread_ts) thread_ts = store.get("ticket", ticketId);
+
+  const hubspot = createHubspotClient({});
+  const ticket = await hubspot.fetchTicket(ticketId);
+  // Pull the FULL ticket the way /engineer does: customer email + email thread +
+  // downloaded screenshots/attachments. The DA should almost never lack an id/URL.
+  try {
+    const os = require("os");
+    const x = await hubspot.fetchTicketExtras(ticketId, { downloadDir: os.tmpdir() });
+    const parts = [ticket.body || ""];
+    if (x.senderEmail) parts.push(`\n\n== CUSTOMER EMAIL (ticket sender) ==\n${x.senderEmail}\n(resolve their whole account from this via the Nova email→user→team→hubs traversal — you do NOT need an id from the ticket text)`);
+    if (x.thread && x.thread.length) parts.push(`\n\n== EMAIL THREAD ==\n` + x.thread.map((m) => `[${m.direction || "?"} · ${m.from}]\n${m.text}`).join("\n---\n"));
+    if (x.screenshots && x.screenshots.length) parts.push(`\n\n== SCREENSHOTS — READ each of these image files (they show the actual screen / hub URL / broken step) ==\n` + x.screenshots.join("\n"));
+    if (x.attachments && x.attachments.length) parts.push(`\n\n== ATTACHMENTS ==\n` + x.attachments.map((a) => `${a.name}: ${a.path}`).join("\n"));
+    ticket.body = parts.join("");
+    log(`ticket ${ticketId}: sender=${x.senderEmail || "?"} thread=${x.thread.length} screenshots=${x.screenshots.length}`);
+  } catch (e) { log(`ticket extras failed for ${ticketId}: ${e.message}`); }
+  ticket.type = classifyTicket(ticket);
+  const slack = createSlackClient({ channel: process.env.SLACK_TICKET_CHANNEL });
+
+  await runDraftAndPost({ ticket, slack, store, thread_ts, log, extraContext, statusTs });
+  store.close();
+  process.exit(0);
+})().catch((e) => { log("worker error:", e.message); process.exit(1); });

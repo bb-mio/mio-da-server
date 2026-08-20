@@ -1,0 +1,20 @@
+{
+  "name": "mio-surface-go-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "commonjs",
+  "description": "24/7 support-automation server on the Surface Go: ingest events, draft into Slack.",
+  "scripts": {
+    "test": "node --test src/",
+    "start": "node src/index.js",
+    "seed": "node src/index.js"
+  },
+  "dependencies": {
+    "@slack/bolt": "^4.7.3",
+    "@slack/web-api": "^7.9.1",
+    "axios": "^1.7.9",
+    "better-sqlite3": "^11.8.1",
+    "hashids": "^2.3.0",
+    "playwright-core": "^1.61.1"
+  }
+}

@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mio DA — Usage Dashboard</title>
+<script src="/vendor/chart.umd.js"></script>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1d212b; --border:#262b36;
+    --text:#e6e9ef; --muted:#8b93a7; --accent:#5b9dff; --accent2:#a78bfa;
+    --good:#3fb950; --warn:#d29922; --bad:#f85149;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+  a{color:var(--accent);text-decoration:none}
+  header{display:flex;align-items:center;gap:16px;padding:16px 24px;border-bottom:1px solid var(--border);
+    position:sticky;top:0;background:rgba(15,17,21,.9);backdrop-filter:blur(8px);z-index:20}
+  header h1{font-size:16px;margin:0;font-weight:650;letter-spacing:.2px}
+  header .dot{width:8px;height:8px;border-radius:50%;background:var(--good);box-shadow:0 0 8px var(--good)}
+  header .spacer{flex:1}
+  select,input,button{background:var(--panel2);color:var(--text);border:1px solid var(--border);
+    border-radius:8px;padding:7px 10px;font-size:13px;outline:none}
+  select:focus,input:focus{border-color:var(--accent)}
+  button{cursor:pointer}
+  button:hover{border-color:var(--accent)}
+  nav{display:flex;gap:4px;padding:0 24px;border-bottom:1px solid var(--border);background:var(--bg);position:sticky;top:57px;z-index:19}
+  nav button{background:none;border:none;border-bottom:2px solid transparent;border-radius:0;
+    padding:12px 14px;color:var(--muted);font-size:13.5px;font-weight:550}
+  nav button.active{color:var(--text);border-bottom-color:var(--accent)}
+  main{padding:24px;max-width:1280px;margin:0 auto}
+  .tab{display:none}.tab.active{display:block}
+  .grid{display:grid;gap:16px}
+  .tiles{grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:20px}
+  .tile{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:16px 18px}
+  .tile .k{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.5px}
+  .tile .v{font-size:26px;font-weight:680;margin-top:6px}
+  .tile .s{color:var(--muted);font-size:12px;margin-top:2px}
+  .cards{grid-template-columns:repeat(auto-fit,minmax(340px,1fr))}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:16px 18px;min-width:0}
+  .card h3{margin:0 0 12px;font-size:13px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+  .card canvas{max-height:260px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:top}
+  th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.3px;position:sticky;top:0;background:var(--panel)}
+  tbody tr:hover{background:var(--panel2)}
+  .tblwrap{background:var(--panel);border:1px solid var(--border);border-radius:12px;overflow:auto;max-height:70vh}
+  .pill{display:inline-block;padding:1px 8px;border-radius:20px;font-size:11px;font-weight:600;border:1px solid var(--border)}
+  .pill.ok{color:var(--good);border-color:#1c3a24;background:#0e2415}
+  .pill.error{color:var(--bad);border-color:#4a1f1d;background:#2a1210}
+  .pill.unknown,.pill.started{color:var(--warn);border-color:#3d3011;background:#241c08}
+  .mono{font-family:var(--mono)}
+  .muted{color:var(--muted)}
+  .clip{max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .row-click{cursor:pointer}
+  .toolbar{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;align-items:center}
+  .toolbar input[type=search]{min-width:240px}
+  .note{background:var(--panel2);border:1px solid var(--border);border-left:3px solid var(--accent);
+    border-radius:8px;padding:10px 14px;color:var(--muted);font-size:12.5px;margin-bottom:18px}
+  .bar-list{display:flex;flex-direction:column;gap:7px}
+  .bar-row{display:grid;grid-template-columns:130px 1fr 48px;align-items:center;gap:10px;font-size:12.5px}
+  .bar-row .lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .bar-row .track{background:var(--panel2);border-radius:5px;height:9px;overflow:hidden}
+  .bar-row .fill{height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2));border-radius:5px}
+  .bar-row .n{text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
+  .pager{display:flex;gap:10px;align-items:center;justify-content:flex-end;margin-top:12px;color:var(--muted);font-size:12.5px}
+  /* drawer */
+  #scrim{position:fixed;inset:0;background:rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:.15s;z-index:30}
+  #scrim.open{opacity:1;pointer-events:auto}
+  #drawer{position:fixed;top:0;right:0;height:100%;width:min(720px,94vw);background:var(--panel);
+    border-left:1px solid var(--border);transform:translateX(100%);transition:.2s;z-index:31;overflow:auto;padding:22px 24px}
+  #drawer.open{transform:none}
+  #drawer h2{font-size:15px;margin:0 0 4px}
+  #drawer .close{position:absolute;top:16px;right:18px}
+  .kv{display:grid;grid-template-columns:130px 1fr;gap:6px 14px;margin:14px 0;font-size:13px}
+  .kv .k{color:var(--muted)}
+  .block{background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:14px;margin-top:10px;
+    white-space:pre-wrap;word-break:break-word;font-size:13px;max-height:none}
+  .block.mono{font-family:var(--mono);font-size:12px}
+  .sec-h{font-size:12px;text-transform:uppercase;letter-spacing:.4px;color:var(--muted);margin-top:20px;font-weight:600}
+  .tool-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .chip{background:var(--panel2);border:1px solid var(--border);border-radius:7px;padding:3px 9px;font-size:12px;font-family:var(--mono)}
+  .chip b{color:var(--accent)}
+  .empty{color:var(--muted);padding:30px;text-align:center}
+</style>
+</head>
+<body>
+<header>
+  <span class="dot"></span>
+  <h1>Mio DA · Usage Dashboard</h1>
+  <span class="spacer"></span>
+  <select id="days">
+    <option value="7">Last 7 days</option>
+    <option value="30" selected>Last 30 days</option>
+    <option value="90">Last 90 days</option>
+    <option value="365">Last 365 days</option>
+  </select>
+  <button id="refresh">↻ Refresh</button>
+</header>
+<nav>
+  <button class="active" data-tab="overview">Overview</button>
+  <button data-tab="requests">Requests</button>
+  <button data-tab="history">Chat history</button>
+  <button data-tab="tools">Tool calls</button>
+</nav>
+<main>
+  <div class="note">Records <b>Slack-originated</b> runs only (direct Claude Code sessions are excluded by design). Investigation-time averages are computed over rows that have timing (<span id="cov">–</span> of runs in range); early rows predate full timing capture. Tool-call detail is captured from <b>Aug 18, 2026</b> forward.</div>
+
+  <section class="tab active" id="tab-overview">
+    <div class="grid tiles" id="tiles"></div>
+    <div class="grid cards">
+      <div class="card" style="grid-column:1/-1"><h3>Invocations over time</h3><canvas id="chartDay"></canvas></div>
+      <div class="card"><h3>By action · volume &amp; avg investigation time</h3><canvas id="chartAction"></canvas></div>
+      <div class="card"><h3>Top users</h3><div class="bar-list" id="barUsers"></div></div>
+      <div class="card"><h3>By mode</h3><div class="bar-list" id="barMode"></div></div>
+      <div class="card"><h3>Model &amp; status</h3><div class="bar-list" id="barModel"></div><div style="height:10px"></div><div class="bar-list" id="barStatus"></div></div>
+    </div>
+  </section>
+
+  <section class="tab" id="tab-requests">
+    <div class="grid cards" style="grid-template-columns:1fr">
+      <div class="card"><h3>Most common requests <span class="muted">(grouped by prompt)</span></h3>
+        <div class="tblwrap" style="max-height:none"><table><thead><tr><th style="width:60px">Count</th><th>Representative request</th><th style="width:200px">Actions</th></tr></thead><tbody id="reqBody"></tbody></table></div>
+      </div>
+      <div class="card"><h3>By action &amp; mode</h3>
+        <div class="bar-list" id="barActionMode"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="tab" id="tab-history">
+    <div class="toolbar">
+      <input type="search" id="q" placeholder="Search request, user, channel…" />
+      <select id="fAction"><option value="">All actions</option></select>
+      <label class="muted" style="font-size:12.5px"><input type="checkbox" id="fWindow" style="vertical-align:-2px"> limit to window</label>
+      <span class="spacer" style="flex:1"></span>
+      <span class="muted" id="histCount"></span>
+    </div>
+    <div class="tblwrap">
+      <table>
+        <thead><tr><th style="width:130px">Time</th><th style="width:110px">User</th><th style="width:120px">Action</th><th>Request</th><th style="width:70px">Time</th><th style="width:60px">Tools</th><th style="width:80px">Status</th></tr></thead>
+        <tbody id="histBody"></tbody>
+      </table>
+    </div>
+    <div class="pager"><button id="prev">‹ Prev</button><span id="pageInfo"></span><button id="next">Next ›</button></div>
+  </section>
+
+  <section class="tab" id="tab-tools">
+    <div class="grid tiles" id="toolTiles"></div>
+    <div class="grid cards" style="grid-template-columns:1fr">
+      <div class="card"><h3>Tool-call frequency <span class="muted">(captured going forward)</span></h3><div class="bar-list" id="barTools"></div></div>
+    </div>
+  </section>
+</main>
+
+<div id="scrim"></div>
+<aside id="drawer"><button class="close" onclick="closeDrawer()">✕ Close</button><div id="drawerBody"></div></aside>
+
+<script>
+const $ = (s)=>document.querySelector(s);
+const days = ()=>$("#days").value;
+const esc = (s)=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const fmtDur = (ms)=>{ if(ms==null) return "–"; const s=Math.round(ms/1000); if(s<60) return s+"s"; const m=Math.floor(s/60); return m+"m "+(s%60)+"s"; };
+const fmtTime = (iso)=>{ const d=new Date(iso); return d.toLocaleString(undefined,{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}); };
+let charts={};
+const ACCENT="#5b9dff", ACCENT2="#a78bfa", GRID="#262b36", MUTED="#8b93a7";
+Chart.defaults.color=MUTED; Chart.defaults.borderColor=GRID; Chart.defaults.font.family="-apple-system,Segoe UI,Roboto,sans-serif";
+
+function barList(el, items, label, val, opts={}){
+  const max = Math.max(1, ...items.map(val));
+  el.innerHTML = items.length ? items.map(it=>{
+    const v = val(it), pct = Math.round(v/max*100);
+    const suffix = opts.suffix ? opts.suffix(it) : v;
+    return `<div class="bar-row"><span class="lbl" title="${esc(label(it))}">${esc(label(it))}</span>`
+      +`<span class="track"><span class="fill" style="width:${pct}%"></span></span>`
+      +`<span class="n">${esc(suffix)}</span></div>`;
+  }).join("") : '<div class="muted" style="padding:10px">No data.</div>';
+}
+
+async function loadOverview(){
+  const d = await fetch("/api/overview?days="+days()).then(r=>r.json());
+  $("#cov").textContent = d.durationCoverage+"%";
+  const errPct = d.total ? Math.round(d.errors/d.total*100) : 0;
+  const tiles = [
+    ["Total invocations", d.total, "in the last "+days()+" days"],
+    ["Avg investigation", fmtDur(d.avgMs), d.timedRows+" timed runs"],
+    ["Timing coverage", d.durationCoverage+"%", "of runs have a duration"],
+    ["Fallbacks", d.fallbacks, "dropped below primary Claude"],
+    ["Errors", d.errors, errPct+"% of runs"],
+  ];
+  $("#tiles").innerHTML = tiles.map(([k,v,s])=>`<div class="tile"><div class="k">${k}</div><div class="v">${esc(v)}</div><div class="s">${esc(s)}</div></div>`).join("");
+
+  // line: invocations over time
+  const labels = d.byDay.map(x=>x.day), data = d.byDay.map(x=>x.c);
+  drawLine("chartDay", labels, data);
+  // action volume + avg time (grouped bar, dual axis)
+  drawActionChart(d.byAction);
+  barList($("#barUsers"), d.byUser, x=>x.user, x=>x.c);
+  barList($("#barMode"), d.byMode, x=>x.mode, x=>x.c);
+  barList($("#barModel"), d.byModel, x=>x.model, x=>x.c);
+  barList($("#barStatus"), d.byStatus, x=>x.status, x=>x.c);
+}
+function drawLine(id, labels, data){
+  charts[id]?.destroy();
+  charts[id]=new Chart($("#"+id),{type:"line",data:{labels,datasets:[{data,borderColor:ACCENT,backgroundColor:"rgba(91,157,255,.12)",fill:true,tension:.3,pointRadius:2,borderWidth:2}]},
+    options:{plugins:{legend:{display:false}},scales:{x:{grid:{display:false}},y:{beginAtZero:true,grid:{color:GRID}}}}});
+}
+function drawActionChart(rows){
+  charts.chartAction?.destroy();
+  charts.chartAction=new Chart($("#chartAction"),{data:{labels:rows.map(r=>r.action),datasets:[
+    {type:"bar",label:"Runs",data:rows.map(r=>r.c),backgroundColor:ACCENT,yAxisID:"y",borderRadius:4},
+    {type:"line",label:"Avg (s)",data:rows.map(r=>r.avg_ms?Math.round(r.avg_ms/1000):null),borderColor:ACCENT2,backgroundColor:ACCENT2,yAxisID:"y1",tension:.3,pointRadius:3,borderWidth:2}
+  ]},options:{plugins:{legend:{labels:{boxWidth:12}}},scales:{x:{grid:{display:false}},y:{beginAtZero:true,position:"left",grid:{color:GRID},title:{display:true,text:"runs"}},y1:{beginAtZero:true,position:"right",grid:{display:false},title:{display:true,text:"avg sec"}}}}});
+}
+
+async function loadRequests(){
+  const d = await fetch("/api/requests?days="+days()).then(r=>r.json());
+  $("#reqBody").innerHTML = d.topPrompts.map(r=>`<tr><td class="mono">${r.c}</td><td>${esc(r.sample||"").slice(0,240)}</td><td class="muted mono" style="font-size:11px">${esc(r.actions||"")}</td></tr>`).join("")
+    || '<tr><td colspan="3" class="empty">No requests in range.</td></tr>';
+  barList($("#barActionMode"), d.byActionMode, x=>x.action+" · "+x.mode, x=>x.c);
+}
+
+let hist={offset:0,limit:50,total:0};
+async function loadHistory(){
+  const p = new URLSearchParams({limit:hist.limit,offset:hist.offset});
+  const q=$("#q").value.trim(); if(q)p.set("q",q);
+  const a=$("#fAction").value; if(a)p.set("action",a);
+  if($("#fWindow").checked)p.set("days",days());
+  const d = await fetch("/api/history?"+p).then(r=>r.json());
+  hist.total=d.total;
+  $("#histCount").textContent = d.total+" matching runs";
+  $("#histBody").innerHTML = d.rows.map(r=>`<tr class="row-click" onclick="openInv(${r.id})">
+    <td class="muted" style="white-space:nowrap">${fmtTime(r.ts)}</td>
+    <td>${esc(r.user_name||"—")}</td>
+    <td><span class="mono" style="font-size:12px">${esc(r.action||"—")}</span>${r.mode?`<div class="muted" style="font-size:11px">${esc(r.mode)}</div>`:""}</td>
+    <td><div class="clip" title="${esc(r.prompt)}">${esc(r.prompt||"—")}</div></td>
+    <td class="mono muted">${fmtDur(r.duration_ms)}</td>
+    <td>${r.tool_count?`<span class="pill">${r.tool_count}</span>`:'<span class="muted">–</span>'}</td>
+    <td><span class="pill ${esc(r.status||"")}">${esc(r.status||"—")}</span></td>
+  </tr>`).join("") || '<tr><td colspan="7" class="empty">No runs match.</td></tr>';
+  const from=d.total?hist.offset+1:0, to=Math.min(hist.offset+hist.limit,d.total);
+  $("#pageInfo").textContent = `${from}–${to} of ${d.total}`;
+  $("#prev").disabled=hist.offset<=0; $("#next").disabled=to>=d.total;
+}
+async function openInv(id){
+  const d = await fetch("/api/invocation/"+id).then(r=>r.json());
+  if(d.error){return}
+  const r=d.row;
+  const tools = d.tools ? Object.entries(d.tools).sort((a,b)=>b[1]-a[1]) : [];
+  const reply = d.reply.transcript || d.reply.draft;
+  const kv = [
+    ["When", fmtTime(r.ts)],["User", esc(r.user_name||"—")],["Action", `${esc(r.action||"—")} / ${esc(r.mode||"—")}`],
+    ["Channel", esc(r.channel||"—")],["Status", `<span class="pill ${esc(r.status||"")}">${esc(r.status||"—")}</span>`],
+    ["Duration", fmtDur(r.duration_ms)],["Model", esc(r.model||"(unrecorded)")+(r.fallback_tier?` · fallback tier ${r.fallback_tier}`:"")],
+  ];
+  $("#drawerBody").innerHTML = `<h2>Invocation #${r.id}</h2>
+    <div class="kv">${kv.map(([k,v])=>`<div class="k">${k}</div><div>${v}</div>`).join("")}</div>
+    <div class="sec-h">Request</div><div class="block">${esc(r.prompt||"—")}</div>
+    ${r.error?`<div class="sec-h" style="color:var(--bad)">Error</div><div class="block">${esc(r.error)}</div>`:""}
+    <div class="sec-h">DA reply ${d.reply.transcript?'<span class="muted">(full thread transcript)</span>':d.reply.draft?'<span class="muted">(saved draft)</span>':""}</div>
+    <div class="block">${reply?esc(reply):'<span class="muted">No reply captured for this thread (draft/transcript only kept for chat, draft &amp; mention flows).</span>'}</div>
+    <div class="sec-h">Tools used ${tools.length?`<span class="muted">(${tools.reduce((a,b)=>a+b[1],0)} calls)</span>`:""}</div>
+    ${tools.length?`<div class="tool-chips">${tools.map(([n,c])=>`<span class="chip">${esc(n)} <b>×${c}</b></span>`).join("")}</div>`
+      :'<div class="muted" style="margin-top:8px">No tool tally (run predates tool capture, or the run used no tools).</div>'}`;
+  $("#scrim").classList.add("open"); $("#drawer").classList.add("open");
+}
+function closeDrawer(){ $("#scrim").classList.remove("open"); $("#drawer").classList.remove("open"); }
+$("#scrim").onclick=closeDrawer;
+document.addEventListener("keydown",e=>{if(e.key==="Escape")closeDrawer();});
+
+async function loadTools(){
+  const d = await fetch("/api/tools?days="+days()).then(r=>r.json());
+  $("#toolTiles").innerHTML = [
+    ["Total tool calls", d.totalCalls, "across "+d.runsWithTools+" tracked runs"],
+    ["Runs with tool data", d.runsWithTools, "of "+d.runsInRange+" in range"],
+    ["Distinct tools", d.tools.length, "types used"],
+  ].map(([k,v,s])=>`<div class="tile"><div class="k">${k}</div><div class="v">${esc(v)}</div><div class="s">${esc(s)}</div></div>`).join("");
+  barList($("#barTools"), d.tools, x=>x.name, x=>x.count);
+}
+
+// tabs
+document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{
+  document.querySelectorAll("nav button").forEach(x=>x.classList.remove("active"));
+  document.querySelectorAll(".tab").forEach(x=>x.classList.remove("active"));
+  b.classList.add("active"); $("#tab-"+b.dataset.tab).classList.add("active");
+  loadTab(b.dataset.tab);
+});
+function loadTab(t){ ({overview:loadOverview,requests:loadRequests,history:loadHistory,tools:loadTools}[t]||(()=>{}))(); }
+
+// populate action filter once
+fetch("/api/overview?days=365").then(r=>r.json()).then(d=>{
+  $("#fAction").innerHTML = '<option value="">All actions</option>'+d.byAction.map(a=>`<option>${esc(a.action)}</option>`).join("");
+});
+$("#refresh").onclick=()=>loadTab(document.querySelector("nav button.active").dataset.tab);
+$("#days").onchange=()=>{hist.offset=0;loadTab(document.querySelector("nav button.active").dataset.tab);};
+let qt; $("#q").oninput=()=>{clearTimeout(qt);qt=setTimeout(()=>{hist.offset=0;loadHistory();},250);};
+$("#fAction").onchange=()=>{hist.offset=0;loadHistory();};
+$("#fWindow").onchange=()=>{hist.offset=0;loadHistory();};
+$("#prev").onclick=()=>{hist.offset=Math.max(0,hist.offset-hist.limit);loadHistory();};
+$("#next").onclick=()=>{hist.offset+=hist.limit;loadHistory();};
+
+loadOverview();
+</script>
+</body>
+</html>

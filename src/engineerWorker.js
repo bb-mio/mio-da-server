@@ -1,0 +1,72 @@
+// Standalone worker: run the /engineer investigation in its own process (so the
+// heavy claude stream never starves the server loop) and post the findings into
+// the Slack thread. Read-only — it never mutates a production system.
+//   node engineerWorker.js <channel> <thread_ts> <input> [statusTs]
+require("./env");
+
+const { createSlackClient } = require("./slackClient");
+const { runEngineer } = require("./engineerRunner");
+const { slackifyLinks } = require("./format");
+const usage = require("./usage");
+
+const usageId = Number(process.env.MIODA_USAGE_ID || 0) || null;
+const usageStart = Date.now();
+
+const log = (...a) => console.log(new Date().toISOString(), "[engineer-worker]", ...a);
+
+(async () => {
+  const channel = process.argv[2];
+  const thread_ts = process.argv[3] || null;
+  const input = process.argv[4] || "";
+  const preStatusTs = process.argv[5] || null; // a pre-posted status msg to morph
+  if (!channel || !input) { log("usage: engineerWorker.js <channel> <thread_ts> <input> [statusTs]"); process.exit(1); }
+
+  const slack = createSlackClient({ channel });
+  const steps = [];
+  const start = Date.now();
+  const secs = () => Math.round((Date.now() - start) / 1000);
+  const render = () => `🔎 *Mio DA is investigating…* _(${secs()}s)_\n${steps.slice(-4).map((x) => `• ${x}`).join("\n") || "• 🧠 Resolving identifiers and pulling the trace…"}`;
+
+  let statusTs = preStatusTs, lastEdit = 0;
+  try {
+    if (statusTs) await slack.update({ ts: statusTs, text: render() }).catch(() => {});
+    else { const s = await slack.post({ text: render(), thread_ts }); statusTs = s.ts; }
+  } catch (e) { log("status post failed: " + (e.data ? e.data.error : e.message)); }
+
+  const onProgress = (msg) => {
+    steps.push(msg);
+    const now = Date.now();
+    if (statusTs && now - lastEdit > 2000) { lastEdit = now; slack.update({ ts: statusTs, text: render() }).catch(() => {}); }
+  };
+
+  try {
+    let usedTier = null;
+    const toolTally = {};
+    const findings = await runEngineer(input, { onProgress, onTool: (n) => { toolTally[n] = (toolTally[n] || 0) + 1; }, onFallback: (t) => { usedTier = t; } });
+    usage.finish(usageId, {
+      status: "ok",
+      duration_ms: Date.now() - usageStart,
+      model: usedTier ? usedTier.model : (process.env.ENGINEER_MODEL || "sonnet"),
+      fallback_tier: usedTier ? usedTier.n : null,
+    });
+    // Backstop: even with the concise-output instructions, hard-cap the Slack post so a
+    // verbose run can never dump a wall of text into the channel.
+    if (usageId && Object.keys(toolTally).length) { try { const { createStore } = require("./store"); const p2 = require("path"); const s = createStore(process.env.STORE_PATH || p2.join(__dirname, "..", "data", "state.db")); s.setMeta("tools:uid:" + usageId, JSON.stringify(toolTally)); s.close(); } catch (e) { log("tools store failed: " + e.message); } }
+    const MAX_CHARS = Number(process.env.ENGINEER_MAX_CHARS || 1800);
+    let body = slackifyLinks(findings || "(no findings returned)");
+    if (body.length > MAX_CHARS) body = body.slice(0, MAX_CHARS).replace(/\s+\S*$/, "") + "\n\n_…trimmed — ask for the full detail if you need it._";
+    // Replace the status message with the report header, then post the findings.
+    if (statusTs) await slack.update({ ts: statusTs, text: `🔎 *Mio DA — findings* _(${secs()}s)_` }).catch(() => {});
+    await slack.post({ text: body, thread_ts: thread_ts || statusTs });
+    log(`done in ${secs()}s (${(findings || "").length} chars)`);
+  } catch (e) {
+    usage.finish(usageId, { status: "error", duration_ms: Date.now() - usageStart, error: e.message });
+    log("engineer run failed: " + e.message);
+    const note = /not configured/.test(e.message)
+      ? "Deeper investigation isn't enabled on this server yet (ENGINEER_DIR unset)."
+      : `The investigation didn't complete: ${e.message}`;
+    if (statusTs) await slack.update({ ts: statusTs, text: `🔎 Mio DA couldn't finish the investigation. ${note}` }).catch(() => {});
+    else await slack.post({ text: `🔎 Mio DA couldn't finish the investigation. ${note}`, thread_ts }).catch(() => {});
+  }
+  process.exit(0);
+})();

@@ -1,0 +1,110 @@
+// "Unsubscribe from Community" — turns off notification emails + mobile push for
+// the person who wrote in, across the community hubs that actually generate them.
+//
+// It does NOT hold the membership.io token. That lives only in ~/mio-unsubscribe
+// (worker.js, bound to 127.0.0.1), which is the same flow the public opt-out page
+// and KibanaToolUI use: switch team → resolve audience by email → impersonate into
+// the hub → write preferences. We just drive it, once per target hub.
+//
+// Notification prefs are per member PER HUB (`audience_hub`), so each hub needs
+// its own call — there is no account-wide switch.
+
+const WORKER = process.env.UNSUB_WORKER_URL || "http://127.0.0.1:8790";
+const TIMEOUT_MS = Number(process.env.UNSUB_TIMEOUT_MS || 60000);
+
+// The two community hubs whose posts generate the "please unsubscribe me" mail.
+// This list is COMPLETE, not a starting point: TME's team carries 17 hubs, but
+// Brandon confirmed (2026-08-12) the other 16 are either retired or have no
+// active community, so they send nothing. Don't widen this on a hunch when a
+// complaint slips through — check where the mail actually came from first.
+// Override with UNSUB_TARGETS as JSON: [{label,team,hub}, …].
+const DEFAULT_TARGETS = [
+  { label: "Membership.io Community", team: "J5e6kjw", hub: "54V7rOaR3m" },
+  { label: "The Membership Experience™", team: "6Mlmnz8", hub: "KxVbm0OR1P" },
+];
+
+function targets() {
+  if (!process.env.UNSUB_TARGETS) return DEFAULT_TARGETS;
+  try {
+    const parsed = JSON.parse(process.env.UNSUB_TARGETS);
+    return Array.isArray(parsed) && parsed.length ? parsed : DEFAULT_TARGETS;
+  } catch { return DEFAULT_TARGETS; }
+}
+
+// Two different "they're not here" shapes, both expected rather than failures:
+//   • "no audience member for x@y.com"  — not in that TEAM at all
+//   • "impersonation did not take …"    — in the team but not in that HUB. The
+//     worker raises this instead of silently operating on the token owner's own
+//     account, which is what it used to do (see the guard in lib/optout.js).
+function isNotAMember(msg) {
+  const m = String(msg || "");
+  return /no audience member/i.test(m) || /impersonation did not take/i.test(m);
+}
+
+async function call(path, body, fetchImpl = fetch) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
+  try {
+    const r = await fetchImpl(`${WORKER}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: ctl.signal,
+    });
+    if (!r.ok) throw new Error(`worker ${path} returned ${r.status}`);
+    return await r.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// dryRun hits /read so nothing is mutated — used to show current state.
+async function unsubscribe(email, { dryRun = false, fetchImpl = fetch, log } = {}) {
+  if (!email) throw new Error("email required");
+  const out = [];
+  for (const t of targets()) {
+    const body = dryRun
+      ? { team: t.team, hub: t.hub, email }
+      : { team: t.team, hub: t.hub, email, email_enabled: false, mobile_enabled: false };
+    try {
+      const r = await call(dryRun ? "/read" : "/write", body, fetchImpl);
+      if (!r.ok) {
+        out.push({ ...t, status: isNotAMember(r.error) ? "not_a_member" : "error", error: r.error });
+      } else {
+        out.push({
+          ...t,
+          status: "ok",
+          name: r.member && r.member.name,
+          email: r.member && r.member.email,
+          email_enabled: r.email_enabled,
+          mobile_enabled: r.mobile_enabled,
+        });
+      }
+    } catch (e) {
+      out.push({ ...t, status: "error", error: e.message });
+    }
+    if (log) log(`unsubscribe ${email} @ ${t.label}: ${out[out.length - 1].status}`);
+  }
+  return out;
+}
+
+// Slack summary. Says plainly what changed, what was already off, and where the
+// person simply isn't a member — an agent needs to know which of those it was.
+function formatResults(email, results, by) {
+  const lines = [`🔕 *Unsubscribe from Community* — \`${email}\`${by ? ` _(by <@${by}>)_` : ""}`];
+  for (const r of results) {
+    if (r.status === "ok") {
+      const off = r.email_enabled === false && r.mobile_enabled === false;
+      lines.push(`• ${r.label} — ${off ? "✅ notifications off" : `⚠️ still email=${r.email_enabled} mobile=${r.mobile_enabled}`}`);
+    } else if (r.status === "not_a_member") {
+      lines.push(`• ${r.label} — ➖ not a member, nothing to change`);
+    } else {
+      lines.push(`• ${r.label} — ❌ ${String(r.error || "failed").slice(0, 120)}`);
+    }
+  }
+  const any = results.some((r) => r.status === "ok");
+  if (!any) lines.push("", "_Nothing was changed._");
+  return lines.join("\n");
+}
+
+module.exports = { unsubscribe, formatResults, targets, DEFAULT_TARGETS };

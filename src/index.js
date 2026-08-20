@@ -1,0 +1,1475 @@
+// mio-surface-server — community -> Slack poller entrypoint.
+//
+// Modes (env):
+//   DRY_RUN=1     log what it would post to Slack instead of sending
+//   SEED_ONLY=1   mark all current posts/comments as seen (no posts), then exit
+//                 — run once on first deploy so we don't flood the channel with
+//                   a thread for every existing discussion.
+//   POLL_INTERVAL_MS  default 300000 (5 min)
+//   STORE_PATH        default ./data/state.db
+//   SLACK_CHANNEL     default #mio-da
+
+const path = require("path");
+const fs = require("fs");
+require("./env"); // load .env into process.env
+
+// Pure modules (no native deps) are safe to require at top level for testing.
+const { handleCommunityEvent } = require("./community");
+const { newEventsFrom } = require("./poller");
+const { handleTicketEvent, bodyBlocks } = require("./ticket");
+const { classifyTicket } = require("./classifier");
+const sla = require("./sla");
+const communityWatch = require("./communityWatch");
+const { createAlertPipeline } = require("./communityAlerts");
+const { createMemberDirectory } = require("./memberDirectory");
+const { extractReply, stripMarkdown } = require("./mioVaRunner");
+const usage = require("./usage");
+const lessons = require("./lessons");
+const unsub = require("./unsubscribe");
+const { auditCapabilities, auditNovaSession } = require("./capabilityAudit");
+const { cleanBody } = require("./format");
+const { detectSpam, senderParts, FREE_PROVIDERS } = require("./spam");
+const { createChargebeeClient } = require("./chargebeeClient");
+const { customerModalView } = require("./customerInfo");
+
+// Bounded worker pool. Each worker is a separate node process running a mostly
+// network-bound claude stream (inference is server-side, not on this Mac), so
+// several run fine in parallel. Cap at MIOVA_CONCURRENCY (default 3) to stay under
+// Claude rate limits. Execute BUILDS are additionally capped to ONE at a time so
+// concurrent sandbox writes can't collide (that is how duplicate prices got made).
+const MAX_CONCURRENT = Math.max(1, Number(process.env.MIOVA_CONCURRENCY || 3));
+let activeWorkers = 0, activeBuilds = 0;
+const workerQueue = []; // { isBuild, start(done) }
+function pumpWorkers() {
+  for (let i = 0; i < workerQueue.length && activeWorkers < MAX_CONCURRENT; i++) {
+    if (workerQueue[i].isBuild && activeBuilds >= 1) continue; // one build at a time
+    const job = workerQueue.splice(i, 1)[0]; i--;
+    activeWorkers++; if (job.isBuild) activeBuilds++;
+    job.start(() => { activeWorkers--; if (job.isBuild) activeBuilds--; pumpWorkers(); });
+  }
+}
+// Queue a worker; start(done) must spawn the child and call done() when it exits.
+// Returns a promise that resolves when THIS worker finishes.
+function scheduleWorker(isBuild, start) {
+  return new Promise((resolve) => {
+    workerQueue.push({ isBuild, start: (done) => start(() => { done(); resolve(); }) });
+    pumpWorkers();
+  });
+}
+// Resolve once nothing is running or queued (shutdown drain).
+function drainWorkers() {
+  return new Promise((resolve) => {
+    (function check() { return (activeWorkers === 0 && workerQueue.length === 0) ? resolve() : setTimeout(check, 200); })();
+  });
+}
+const DRAFT_TYPES = new Set(["feasibility", "feature"]);
+
+// Draft in a dedicated worker PROCESS (not the server's event loop) so the heavy
+// claude stream can't starve Socket Mode / polling. Serialized: one worker at a
+// time (the Go has 2 cores). The server just spawns and waits on the child.
+function enqueueDraft({ ticket, store, log, extraContext, statusTs }) {
+  const thread_ts = store.get("ticket", ticket.id) || "";
+  return scheduleWorker(false, (done) => {
+    const { spawn } = require("child_process");
+    // Fixed argv positions: [ticketId, thread_ts, extraContext, statusTs]. statusTs
+    // (if set) is a pre-posted "Requesting…" message the worker morphs into status.
+    const args = [path.join(__dirname, "draftWorker.js"), ticket.id, thread_ts, extraContext || "", statusTs || ""];
+    log(`spawning draft worker for ticket ${ticket.id}${extraContext ? " (with added context)" : ""}…`);
+    const child = spawn(process.execPath, args, {
+      cwd: path.join(__dirname, ".."), env: process.env, stdio: "inherit",
+    });
+    child.on("exit", (code) => { log(`draft worker for ${ticket.id} exited (${code})`); done(); });
+    child.on("error", (e) => { log(`draft worker spawn error: ${e.message}`); done(); });
+  });
+}
+
+// Free-form /mio-da ask — same worker+serialization pattern so it can't deadlock
+// or thrash the 2-core CPU alongside ticket drafts.
+// Pull any HubSpot ticket links (…/record/0-5/{id}) out of the text and fetch
+// those tickets, so mio-da can analyze a ticket someone pasted into a thread.
+async function fetchLinkedTickets(text, hubspot, log) {
+  if (!hubspot) return "";
+  const ids = [...new Set([...String(text).matchAll(/record\/0-5\/(\d+)/g)].map((m) => m[1]))].slice(0, 3);
+  if (!ids.length) return "";
+  const parts = [];
+  for (const id of ids) {
+    try {
+      const t = await hubspot.fetchTicket(id);
+      let body = cleanBody(t.body);
+      // Email-based tickets have an empty body — pull the actual email thread.
+      if (body.length < 20 && hubspot.getTicketEmails) {
+        try {
+          const emails = await hubspot.getTicketEmails(id, 6);
+          if (emails.length) {
+            body = "(email thread)\n" + emails.map((e) => {
+              const who = /membership\.io/i.test(e.from) ? "us" : "customer";
+              return `[${who} · ${e.from || "?"}] ${cleanBody(e.text).slice(0, 800)}`;
+            }).join("\n---\n").slice(0, 4000);
+          }
+        } catch (e) { if (log) log(`ticket ${id} email fetch failed: ${e.message}`); }
+      }
+      parts.push([
+        `--- HUBSPOT TICKET ${id} ---`,
+        `Pipeline: ${t.pipelineName || "?"}${t.stageName ? " · " + t.stageName : ""}`,
+        `From: ${[t.senderName, t.senderEmail].filter(Boolean).join(" ") || "?"}`,
+        `Subject: ${t.subject || "(none)"}`,
+        `Body: ${body.slice(0, 3500)}`,
+      ].join("\n"));
+    } catch (e) { if (log) log(`ticket-link fetch failed for ${id}: ${e.message}`); }
+  }
+  return parts.length
+    ? "\n\nThe referenced HubSpot ticket(s) below were fetched for you — analyze them directly; do NOT try to fetch HubSpot yourself.\n\n" + parts.join("\n\n")
+    : "";
+}
+
+// A build-type request → research + propose (mode "research"), else a plain answer.
+function looksLikeBuild(text) {
+  const t = String(text || "").toLowerCase();
+  return /\b(build|create|set ?up|add|make|configure|design|generate)\b/.test(t) &&
+    /\b(page|section|hub|playlist|menu|nav|onboarding|faq|tier|price|pricing|content|course|community|space|segment|achievement|badge)\b/.test(t);
+}
+
+// A mention asking to re-run/build the plan already approved in this thread.
+// These carry no build noun so looksLikeBuild misses them and they'd fall into
+// the 12-min "answer" path — but a build re-run needs the 25-min execute path.
+function isRerunRequest(text) {
+  return /\b(re-?run|run it( again)?|build it( again)?|rebuild|re-?execute|redo|do it again|try again)\b/i.test(String(text || ""));
+}
+
+function enqueueAsk({ prompt, channel, thread_ts, responseUrl, mode, log, statusTs, resume, usageId }) {
+  // Execute builds are the only writes → cap them to one at a time (isBuild).
+  return scheduleWorker(mode === "execute", (done) => {
+    const { spawn } = require("child_process");
+    const args = [path.join(__dirname, "askWorker.js"), channel, thread_ts || "", prompt, responseUrl || "", mode || "answer", statusTs || "", resume || ""];
+    log(`spawning ask worker in ${channel} [${mode || "answer"}]${resume ? " (resume)" : ""}…`);
+    const child = spawn(process.execPath, args, {
+      cwd: path.join(__dirname, ".."),
+      // The worker closes out its own usage row — it is the only side that knows
+      // the outcome and whether the backup LLM was used.
+      env: { ...process.env, MIODA_USAGE_ID: usageId ? String(usageId) : "" },
+      stdio: "inherit",
+    });
+    // Safety net: a worker that dies before finishing (crash, OOM, kill) would
+    // leave the row stuck on "started" forever. Close it from the exit code.
+    child.on("exit", (code) => { log(`ask worker exited (${code})`); if (usageId && code !== 0) usage.finish(usageId, { status: "error", error: `worker exited ${code}` }); done(); });
+    child.on("error", (e) => { log(`ask worker spawn error: ${e.message}`); if (usageId) usage.finish(usageId, { status: "error", error: e.message }); done(); });
+  });
+}
+
+// Deeper investigation — the DA runs its engineering-investigation capability
+// (Sentry / GitHub source / HubSpot / internal API, READ-ONLY) in its own process
+// and posts findings back into the same thread AS THE DA. Gated on ENGINEER_DIR.
+function enqueueEngineer({ channel, thread_ts, input, statusTs, log, usageId }) {
+  return scheduleWorker(false, (done) => {
+    const { spawn } = require("child_process");
+    const args = [path.join(__dirname, "engineerWorker.js"), channel, thread_ts || "", input || "", statusTs || ""];
+    log(`spawning engineer worker in ${channel}…`);
+    const child = spawn(process.execPath, args, {
+      cwd: path.join(__dirname, ".."),
+      env: { ...process.env, MIODA_USAGE_ID: usageId ? String(usageId) : "" },
+      stdio: "inherit",
+    });
+    child.on("exit", (code) => { log(`engineer worker exited (${code})`); if (usageId && code !== 0) usage.finish(usageId, { status: "error", error: `worker exited ${code}` }); done(); });
+    child.on("error", (e) => { log(`engineer worker spawn error: ${e.message}`); if (usageId) usage.finish(usageId, { status: "error", error: e.message }); done(); });
+  });
+}
+
+// One-line problem summary for the Support Spy handoff. Spawned (not in-process)
+// so claude never runs on the server event loop; capped so a hung run can't stall
+// the button. Returns "" on any failure.
+function summarizeThread(contextText) {
+  return new Promise((resolve) => {
+    const { spawn } = require("child_process");
+    let out = "", settled = false;
+    const finish = (v) => { if (settled) return; settled = true; clearTimeout(t); try { child.kill(); } catch {} resolve(v); };
+    const child = spawn(process.execPath, [path.join(__dirname, "summaryWorker.js")], { cwd: path.join(__dirname, ".."), env: process.env, stdio: ["pipe", "pipe", "inherit"] });
+    const t = setTimeout(() => finish(""), 45000);
+    child.stdout.on("data", (d) => (out += d));
+    child.on("exit", () => finish(out.replace(/\s+/g, " ").trim()));
+    child.on("error", () => finish(""));
+    try { child.stdin.write(String(contextText || "")); child.stdin.end(); } catch { finish(""); }
+  });
+}
+
+// Pull the visible text out of a Slack message's BLOCKS. The DA posts its answer as
+// a markdown/section block with message.text just "Mio DA", so a handoff that only
+// reads m.text misses the whole findings body (incl. the customer email + data).
+function blockText(m) {
+  const out = [];
+  const grab = (t) => { if (typeof t === "string") out.push(t); else if (t && t.text) out.push(t.text); };
+  for (const b of (m.blocks || [])) {
+    grab(b.text);
+    for (const e of (b.elements || [])) { grab(e.text); for (const e2 of (e.elements || [])) grab(e2.text); }
+  }
+  return out.join("\n").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+}
+// Heavy/native factories (axios, better-sqlite3, @slack/web-api) are lazy-required
+// inside main() so unit tests can import pollOnce without installing them.
+
+const POLL_INTERVAL_MS = Number(process.env.POLL_INTERVAL_MS || 5 * 60 * 1000);
+const DRY_RUN = process.env.DRY_RUN === "1";
+const SEED_ONLY = process.env.SEED_ONLY === "1";
+
+function log(...a) {
+  console.log(new Date().toISOString(), ...a);
+}
+
+// `/discussions/{hash}/comments` returns TOP-LEVEL comments only — threaded
+// replies live on a separate resource — so a snapshot built from it alone
+// silently dropped every nested answer, staff ones included (Karleigh replying
+// to Karen on aBP8oXVrOQ never reached Slack).
+//
+// Chasing replies costs one extra call per comment, so it is bounded to recent
+// posts: unbounded that is ~40 extra calls every 5 minutes across the 50-post
+// window, almost all of them for old threads that will never gain a reply.
+async function buildSnapshot(scraper) {
+  const posts = await scraper.fetchDiscussions();
+  const comments = {};
+  const windowDays = Number(process.env.COMMUNITY_REPLY_WINDOW_D || 14);
+  const cutoff = Date.now() - windowDays * 864e5;
+  let replyCalls = 0;
+
+  for (const p of posts) {
+    try {
+      const top = await scraper.fetchComments(p.hash);
+      const all = [...top];
+      // No `replies_count` on the comment payload, so "does this have replies?"
+      // can only be answered by asking. Age-gate instead of asking every time.
+      const recent = !p.createdAt || new Date(p.createdAt).getTime() >= cutoff;
+      if (recent) {
+        for (const c of top) {
+          try {
+            replyCalls++;
+            for (const r of await scraper.fetchReplies(c.hash)) {
+              all.push({
+                ...r,
+                parentHash: c.hash,
+                // r.parentId comes straight from the API; c.numericId is the
+                // same value read off the parent, kept as a fallback.
+                parentId: r.parentId || c.numericId || null,
+                parentAuthor: c.authorName || null,
+              });
+            }
+          } catch (e) {
+            log("reply fetch failed", c.hash, e.message);
+          }
+        }
+      }
+      comments[p.hash] = all;
+    } catch (e) {
+      log("comment fetch failed", p.hash, e.message);
+      comments[p.hash] = [];
+    }
+  }
+  if (replyCalls) log(`snapshot: chased replies on ${replyCalls} comment(s) within ${windowDays}d`);
+  return { posts, comments };
+}
+
+async function pollOnce({ scraper, slack, store, alerts, directory }) {
+  const snap = await buildSnapshot(scraper);
+  const events = newEventsFrom(snap, store);
+  // Age gate: anything we are seeing for the FIRST time but which happened long
+  // ago is history, not news — record it as seen and stay quiet. Without this,
+  // widening what the snapshot covers dumps a backlog into the channel: turning
+  // on threaded replies surfaced 26 previously-invisible replies going back 14
+  // days, all of which would have posted at once.
+  const maxAgeH = Number(process.env.COMMUNITY_MIRROR_MAX_AGE_H || 24);
+  const staleCutoff = Date.now() - maxAgeH * 3600 * 1000;
+  const isStale = (ev) => ev.createdAt && new Date(ev.createdAt).getTime() < staleCutoff;
+  const fresh = events.filter((ev) => !isStale(ev));
+  const aged = events.filter(isStale);
+
+  // Optional safety cap: post at most N events this cycle and baseline the rest
+  // (mark seen without posting). Prevents flooding the channel on first run.
+  const cap = Number(process.env.MAX_NEW_EVENTS || 0);
+  const toPost = cap > 0 ? fresh.slice(0, cap) : fresh;
+  const toBaseline = [...aged, ...(cap > 0 ? fresh.slice(cap) : [])];
+  log(`poll: ${snap.posts.length} posts scanned, ${events.length} new event(s)` +
+      (toBaseline.length ? ` (posting ${toPost.length}, baselining ${toBaseline.length}${aged.length ? ` — ${aged.length} older than ${maxAgeH}h` : ""})` : ""));
+
+  for (const ev of toPost) {
+    await handleCommunityEvent(ev, { slack, store, directory });
+    store.mark(ev.type, ev.id);
+    log(`handled ${ev.type} ${ev.id}${ev.postId ? " on " + ev.postId : ""}`);
+  }
+  for (const ev of toBaseline) {
+    store.mark(ev.type, ev.id); // seen, not posted
+  }
+  // Reply/mention watcher: backstop scan over the snapshot we already have (the
+  // Pusher listener is the real-time path) plus the 12h / 24h SLA sweep.
+  if (alerts) {
+    try {
+      await alerts.pollOnce({ snapshot: snap });
+    } catch (e) {
+      log("community alert sweep error:", e.message);
+    }
+  }
+  return toPost.length;
+}
+
+const TICKET_WATERMARK = "ticket_watermark";
+
+// Watermark-based ticket poll: fetch everything created since the last processed
+// createdate, so a downtime gap self-heals (no reliance on the "newest N" window).
+// Posts up to TICKET_MAX_PER_POLL fresh tickets per cycle (throttles a big
+// backlog without dropping any — the rest stay > watermark for the next poll).
+async function pollTicketsOnce({ hubspot, slack, store, chargebee }) {
+  let watermark = store.getMeta(TICKET_WATERMARK);
+  if (!watermark) {
+    // First run: baseline to the newest ticket; don't backfill all of history.
+    const recent = await hubspot.fetchRecentTickets(1);
+    watermark = (recent[0] && recent[0].createdAt) || new Date().toISOString();
+    store.setMeta(TICKET_WATERMARK, watermark);
+    log(`ticket watermark initialized to ${watermark}`);
+    return 0;
+  }
+
+  const tickets = await hubspot.fetchTicketsSince(watermark, { cap: 300 }); // oldest-first
+  const freshAll = tickets.filter((t) => !store.has("ticket", t.id));
+
+  // Spam is FLAGGED, not hidden. Silently dropping it meant nobody could close
+  // the ticket in HubSpot, and a false positive (a real customer asking about
+  // SEO settings trips the marketing rule) vanished with no trace. The card now
+  // posts with a red bar + "POSSIBLE SPAM" banner. SUPPRESS_SPAM=1 hides again.
+  const suppress = process.env.SUPPRESS_SPAM === "1";
+  const fresh = [];
+  let spamCount = 0;
+  for (const t of freshAll) {
+    // Always classify — even in flag mode — because the verdict decides whether
+    // to spend a Claude run auto-drafting, and it is reused for the card so the
+    // banner shows exactly the reasons this poll decided on.
+    const s = detectSpam(t, { store });                 // sender/domain + marked-content signals
+    let { spam, score, reasons } = s;
+    // Borderline (some signal, not yet conclusive) + known sender + Chargebee up
+    // -> "not a member.io customer" is a +1 tell. Only checked when already
+    // suspicious, so it never adds a lookup to a clean ticket.
+    if (!spam && score >= 1 && t.senderEmail && chargebee) {
+      const known = await chargebee.isCustomer(t.senderEmail);
+      if (known === false) { score += 1; reasons = [...reasons, "sender not a member.io customer"]; spam = score >= 3; }
+    }
+    if (spam) {
+      spamCount++;
+      t._spam = { spam: true, score, reasons };
+      if (suppress) {
+        store.mark("ticket", t.id); // seen — never reprocessed
+        log(`suppressed spam ticket ${t.id} (${reasons.join(", ")}): ${String(t.subject || "").slice(0, 70)} | ${t.url}`);
+        continue;
+      }
+      log(`spam ticket ${t.id} (${reasons.join(", ")}): ${String(t.subject || "").slice(0, 70)} | ${t.url}`);
+    }
+    fresh.push(t);
+  }
+  if (spamCount && store.setMeta) {
+    store.setMeta("spam_suppressed_count", String(Number(store.getMeta("spam_suppressed_count") || 0) + spamCount));
+  }
+
+  const perPoll = Number(process.env.TICKET_MAX_PER_POLL || 25);
+  const toPost = fresh.slice(0, perPoll);
+  log(`ticket poll: ${tickets.length} since watermark, ${freshAll.length} new (${spamCount} spam flagged), posting ${toPost.length}`);
+
+  const draftEnabled = process.env.MIOVA_DRAFT !== "0";
+  for (const t of toPost) {
+    await handleTicketEvent(t, { slack, store, spam: t._spam });
+    store.mark("ticket", t.id);
+    log(`handled ticket ${t.id}`);
+    // Never spend a Claude run replying to a spammer. Cold-outreach spam
+    // ("would love to collaborate") classifies as `feature`, which IS a draft
+    // type, so without this the weekly limit gets burned on junk.
+    if (draftEnabled && DRAFT_TYPES.has(t.type) && !t._spam) {
+      enqueueDraft({ ticket: t, slack, store, log });
+    } else if (t._spam) {
+      log(`skipped auto-draft for spam ticket ${t.id}`);
+    }
+  }
+
+  // Advance the watermark only past what we processed this cycle. If we capped,
+  // the un-posted fresh tickets have a later createdAt and remain > watermark.
+  let newWatermark = watermark;
+  if (toPost.length) newWatermark = toPost[toPost.length - 1].createdAt;
+  else if (tickets.length) newWatermark = tickets[tickets.length - 1].createdAt; // all already seen
+  if (newWatermark && newWatermark !== watermark) store.setMeta(TICKET_WATERMARK, newWatermark);
+
+  return toPost.length;
+}
+
+// email -> Slack user id, from SLACK_USER_MAPPING (JSON). Keys lowercased.
+function parseUserMapping(raw) {
+  try {
+    const obj = JSON.parse(raw || "{}");
+    const out = {};
+    for (const [email, id] of Object.entries(obj)) if (email && id) out[email.toLowerCase()] = id;
+    return out;
+  } catch { return {}; }
+}
+
+// Two people sharing one Slack id is always a config mistake, and it fails
+// SILENTLY: every alert for the loser of the collision goes to the other person.
+// That is exactly what happened with erika@ and jamal@ both set to U01J778ALH1 —
+// weeks of Jamal's community replies and SLA pings landed on Erika before anyone
+// noticed. Shout about it at startup instead of mis-routing quietly.
+function auditUserMapping(mapping, watchRaw, log) {
+  const byId = new Map();
+  for (const [email, id] of Object.entries(mapping || {})) {
+    if (!byId.has(id)) byId.set(id, []);
+    byId.get(id).push(email);
+  }
+  let bad = 0;
+  for (const [id, emails] of byId) {
+    if (emails.length > 1) {
+      bad++;
+      log(`⚠️  SLACK_USER_MAPPING: ${emails.join(" and ")} BOTH map to ${id} — every alert for the others goes to whoever owns that id. Fix the mapping.`);
+    }
+  }
+  // Same check for the community watch map, whose values are the same Slack ids.
+  try {
+    const watch = JSON.parse(watchRaw || "{}");
+    const ids = new Set(Object.values(watch).filter(Boolean));
+    for (const id of ids) {
+      const owners = (byId.get(id) || []);
+      if (owners.length > 1) {
+        bad++;
+        log(`⚠️  COMMUNITY_WATCH routes to ${id}, which is ambiguous (${owners.join(", ")}).`);
+      }
+    }
+  } catch {}
+  if (!bad) log(`user mapping OK (${byId.size} distinct Slack id(s), no collisions)`);
+  return bad;
+}
+
+// SLA pass: for every OPEN ticket the DA has already threaded and where the ball
+// is in our court, reply into that thread once at 75% (warning) and once at breach,
+// @mentioning the owner. Deduped via meta `sla:<id>` (ok -> warning -> breached),
+// which resets to clear if the customer replies and the clock restarts. Owner must
+// be in the mapping (so we can ping a real person) — unmapped owners are skipped.
+async function pollSlaOnce({ hubspot, slack, store, mapping, log, now = new Date() }) {
+  if (!sla.isBusinessHoursNow(now)) return 0; // SLA clock only runs business hours
+  const open = await hubspot.fetchOpenTickets({ cap: 500 });
+  let alerts = 0;
+  for (const t of open) {
+    const thread_ts = store.get("ticket", t.id);
+    if (!thread_ts) continue;                          // only tickets we can reply into
+    if (!sla.stageIsOurCourt(t.stageName)) continue;   // only "new" / "waiting on us"
+    const slackId = t.ownerEmail && mapping[t.ownerEmail.toLowerCase()];
+    if (!slackId) continue;                            // only mapped owners (so we can ping)
+
+    // Tier (ACV) only changes the deadline for P1/P2 — skip the extra lookups otherwise.
+    const pr = sla.mapPriority(t.priority);
+    let acv = null;
+    if (pr === sla.Priority.P1 || pr === sla.Priority.P2) acv = await hubspot.fetchTierAcv(t.id).catch(() => null);
+
+    const res = sla.slaStatusFor({ createdAt: t.createdAt, lastCustomerResponseAt: t.lastCustomerResponseAt, hsPriority: t.priority, acv }, now);
+    const key = `sla:${t.id}`;
+    const prev = (store.getMeta && store.getMeta(key)) || "";
+    const mention = `<@${slackId}>`;
+
+    if (res.status === "breached" && prev !== "breached") {
+      await slack.post({ text: sla.breachReply({ ...res, mention }), thread_ts });
+      if (store.setMeta) store.setMeta(key, "breached");
+      log(`SLA breach alerted for ticket ${t.id} (owner ${t.ownerEmail})`);
+      alerts++;
+    } else if (res.status === "warning" && prev === "") {
+      await slack.post({ text: sla.warningReply({ ...res, mention }), thread_ts });
+      if (store.setMeta) store.setMeta(key, "warning");
+      log(`SLA warning alerted for ticket ${t.id} (owner ${t.ownerEmail})`);
+      alerts++;
+    } else if (res.status === "ok" && prev) {
+      if (store.setMeta) store.setMeta(key, ""); // clock reset (customer replied) → re-arm
+    }
+  }
+  if (alerts) log(`SLA pass: ${alerts} alert(s) posted`);
+  return alerts;
+}
+
+function seed({ snap, store }) {
+  let n = 0;
+  for (const p of snap.posts) {
+    if (!store.has("post", p.hash)) { store.mark("post", p.hash); n++; }
+    for (const c of snap.comments[p.hash] || []) {
+      if (!store.has("comment", c.id)) { store.mark("comment", c.id); n++; }
+    }
+  }
+  return n;
+}
+
+async function main() {
+  const { createScraper } = require("./communityScraper");
+  const { createSlackClient } = require("./slackClient");
+  const { createStore } = require("./store");
+  const { createHubspotClient } = require("./hubspotClient");
+
+  const storePath = process.env.STORE_PATH || path.join(__dirname, "..", "data", "state.db");
+  fs.mkdirSync(path.dirname(storePath), { recursive: true });
+
+  const scraper = createScraper();
+  const store = createStore(storePath);
+  const { fetchFullCommunityThread } = require("./communityThread");
+  const jiraAudit = require("./jiraAudit");
+  // Community posts go out as a SEPARATE bot ("Membership.io Community Assistant")
+  // when SLACK_COMMUNITY_BOT_TOKEN is set, so they're visually distinct from the
+  // DA's ticket posts. Falls back to the main bot token if the community bot isn't
+  // configured yet, so this is safe to deploy before the token exists.
+  // Community stream (post cards + reply/mention alerts + question SLA pings) has
+  // its own channel. The alerts thread UNDER the post cards, so the whole stream
+  // moves together; tickets stay on SLACK_TICKET_CHANNEL.
+  const slack = createSlackClient({ token: process.env.SLACK_COMMUNITY_BOT_TOKEN || process.env.SLACK_BOT_TOKEN, channel: process.env.SLACK_COMMUNITY_CHANNEL || undefined, dryRun: DRY_RUN, log });
+  // Tickets: only active when a HubSpot token is configured. Can target a
+  // separate channel (SLACK_TICKET_CHANNEL), else the default channel.
+  const hubspot = process.env.HUBSPOT_TOKEN ? createHubspotClient() : null;
+  const chargebee = process.env.CHARGEBEE_API_KEY ? createChargebeeClient() : null;
+  const ticketSlack = createSlackClient({ channel: process.env.SLACK_TICKET_CHANNEL, dryRun: DRY_RUN, log });
+
+  // Lessons loop (docs/lessons-loop.md): distill a correction into a one-sentence
+  // lesson, store it as PENDING, and post a Keep/Edit/Discard card to the DA channel.
+  // Best-effort + non-blocking — a distiller miss never affects the correction's re-run.
+  const LESSON_CARD_CHANNEL = process.env.LESSONS_CHANNEL || process.env.SLACK_TICKET_CHANNEL;
+  async function proposeLesson({ client, original, correction, author, source, source_thread }) {
+    try {
+      const d = await lessons.distill(original || "", correction || "");
+      if (!d) return; // distiller failed / usage limit — stay silent
+      let lesson, tags, scope;
+      if (d.skip) {
+        // Auto-captured corrections that don't generalize are dropped; an explicit
+        // "remember:" is the human asking directly, so keep it near-verbatim.
+        if (source !== "remember") return;
+        lesson = String(correction).replace(/\s+/g, " ").trim().slice(0, 240); tags = ""; scope = "both";
+      } else { lesson = d.lesson; tags = (d.tags || []).join(","); scope = d.scope; }
+      const { id, dup } = store.addLesson({ author, source, scope, tags, lesson, source_thread });
+      if (!id) return;
+      if (dup) { log(`lesson reinforced #${id} via ${source}`); return; } // already known — no new card
+      const row = store.getLesson(id);
+      if (LESSON_CARD_CHANNEL && client) {
+        await client.chat.postMessage({ channel: LESSON_CARD_CHANNEL, text: `📚 New lesson proposed: ${lesson}`, blocks: lessons.proposalBlocks(row) });
+      }
+      log(`lesson proposed #${id} (${scope}) via ${source}: ${lesson.slice(0, 80)}`);
+    } catch (e) { log("proposeLesson error: " + e.message); }
+  }
+  // SLA alerting is on only when an owner-email -> Slack-id mapping is configured.
+  // Community reply/mention watcher. COMMUNITY_WATCH maps community audience
+  // ids AND audience hashes -> Slack user ids (hashes are needed because a
+  // mention inside a top-level comment only carries the hash). Alerts land in the
+  // post's own Slack thread; nobody gets a DM.
+  const communityWatchMap = communityWatch.parseWatchMap(process.env.COMMUNITY_WATCH);
+  // Member emails for HubSpot escalation. The community hub session cannot supply
+  // them (HubAudienceResource never serializes email), so this uses an optional
+  // token from an account on the Membership.io Team — see memberDirectory.js.
+  // Without it the cards just omit the email line.
+  const directory = createMemberDirectory({ token: process.env.MIO_COMMUNITY_TOKEN, store, log });
+  log(directory.enabled
+    ? "community member emails ON (MIO_COMMUNITY_TOKEN set)"
+    : "community member emails off — set MIO_COMMUNITY_TOKEN (a token from an account on the Membership.io Team) to show them");
+  let alerts = null;
+  if (Object.keys(communityWatchMap).length && process.env.COMMUNITY_WATCH_ENABLED !== "0") {
+    alerts = createAlertPipeline({
+      scraper, slack, store, watchMap: communityWatchMap, log,
+      maxAgeHours: Number(process.env.COMMUNITY_ALERT_MAX_AGE_H || 48),
+      // Unanswered "Your Questions" posts: chase @miosupport at 2 business hours,
+      // end of that day, then a 24-business-hour breach.
+      questionCategoryIds: String(process.env.COMMUNITY_QUESTION_CATEGORY_IDS || "")
+        .split(",").map((s) => Number(s.trim())).filter(Boolean),
+      supportMention: process.env.COMMUNITY_SUPPORT_MENTION || "",
+      questionFirstHours: Number(process.env.COMMUNITY_QUESTION_FIRST_H || 2),
+      questionBreachHours: Number(process.env.COMMUNITY_QUESTION_BREACH_H || 24),
+      // Reply beats mention when a member does both in one comment.
+      mentionGraceMs: Number(process.env.COMMUNITY_MENTION_GRACE_MS ?? 4000),
+      directory,
+    });
+    try {
+      const { createCommunityListener } = require("./communityListener");
+      createCommunityListener({
+        hubId: process.env.COMMUNITY_HUB_ID,
+        audienceIds: Object.keys(communityWatchMap).filter((k) => /^\d+$/.test(k)),
+        onNotification: (payload, audienceId) => alerts.onNotification(payload, audienceId),
+        log,
+      }).start();
+    } catch (e) {
+      log("community listener failed to start (falling back to polling): " + e.message);
+    }
+    const _cov = communityWatch.coverageFromEnv();
+    const _pinged = new Set(Object.values(communityWatchMap).filter(Boolean)).size;
+    const _silent = Object.values(communityWatchMap).filter((v) => v === "").length;
+    log(`community reply watcher on (${_pinged} pinged${_silent ? `, ${_silent} silent key(s) mirrored without a ping` : ""}; escalation clock ${_cov.startHour}:00-${_cov.endHour}:00 ET on ${_cov.days.length} day(s)/week; detection is 24/7)`);
+  }
+
+  const slaMapping = process.env.SLACK_USER_MAPPING ? parseUserMapping(process.env.SLACK_USER_MAPPING) : null;
+  if (hubspot && slaMapping && process.env.SLA_ALERTS !== "0") log(`SLA alerts on (${Object.keys(slaMapping).length} mapped owners)`);
+  else if (hubspot) log("SLA alerts off — set SLACK_USER_MAPPING (owner email -> Slack id JSON) to enable");
+
+  // Boot-time audits. Both exist for the same reason: this server's worst failures
+  // have been SILENT config/knowledge gaps (two people sharing one Slack id; a wired
+  // capability no context knew about). Shout at startup instead of finding out weeks later.
+  if (slaMapping) auditUserMapping(slaMapping, process.env.COMMUNITY_WATCH, log);
+  auditCapabilities(log);
+  auditNovaSession(log);
+  // Learn Slack display names from the surfaces that provide them and backfill the
+  // app_mention rows that had none (Slack app lacks users:read, so we can't resolve
+  // an id → name via the API — we reuse names seen on button/slash/community rows).
+  { const n = usage.syncNames(); log(`usage names: seeded ${n.seeded} user(s), backfilled ${n.backfilled} row(s)`); }
+
+  if (SEED_ONLY) {
+    log("SEED_ONLY: baselining current state (no Slack posts)…");
+    const snap = await buildSnapshot(scraper);
+    let n = seed({ snap, store });
+    if (hubspot) {
+      const tickets = await hubspot.fetchRecentTickets(Number(process.env.TICKET_FETCH || 20));
+      for (const t of tickets) if (!store.has("ticket", t.id)) { store.mark("ticket", t.id); n++; }
+      log(`  (baselined ${tickets.length} recent tickets too)`);
+    }
+    log(`seeded ${n} item(s) across ${snap.posts.length} posts. Exiting.`);
+    store.close();
+    return;
+  }
+
+  // Interactive "Run DA" button over Socket Mode (needs SLACK_APP_TOKEN +
+  // Interactivity enabled on the Slack app). Runs alongside the poll loop.
+  if (process.env.SLACK_APP_TOKEN && process.env.SLACK_BUTTONS !== "0") {
+    try {
+      const { App } = require("@slack/bolt");
+      const boltApp = new App({
+        token: process.env.SLACK_BOT_TOKEN, appToken: process.env.SLACK_APP_TOKEN,
+        socketMode: true, logLevel: "error",
+      });
+      boltApp.action("run_va", async ({ ack, body }) => {
+        await ack();
+        try {
+          const ticketId = body.actions[0].value;
+          const thread_ts = body.message && body.message.ts;
+          if (thread_ts && !store.get("ticket", ticketId)) store.set("ticket", ticketId, thread_ts);
+          if (!hubspot) { log("Run DA clicked but no HubSpot token"); return; }
+          // Immediate ack — queue + HubSpot fetch can take a few seconds; never look hung.
+          let statusTs = null;
+          try { statusTs = (await ticketSlack.post({ text: "⏳ Requesting Mio DA…", thread_ts })).ts; } catch {}
+          const ticket = await hubspot.fetchTicket(ticketId);
+          ticket.type = classifyTicket(ticket);
+          log(`Run DA button clicked for ticket ${ticketId}`);
+          enqueueDraft({ ticket, slack: ticketSlack, store, log, statusTs });
+        } catch (e) { log("run_va handler error: " + e.message); }
+      });
+
+      // /mio-da <prompt> — free-form ask. Announce it in-channel, then run mio-da
+      // in a worker and post the answer into the thread.
+      boltApp.command("/mio-da", async ({ ack, command, client, respond }) => {
+        await ack();
+        log(`/mio-da received in ${command.channel_id} (${command.channel_name || "?"}) from ${command.user_id}`);
+        try {
+          const prompt = (command.text || "").trim();
+          if (!prompt) {
+            await respond({ response_type: "ephemeral", text: "Usage: `/mio-da <question>` — e.g. `/mio-da can a hub use a custom domain?`" });
+            return;
+          }
+          const mode = looksLikeBuild(prompt) ? "research" : "answer";
+          const tag = mode === "research" ? " _(researching first — I'll propose a plan to approve)_" : "";
+          const announce = `:mag: *Mio DA* — <@${command.user_id}> asked:\n>${prompt.slice(0, 700)}${tag}`;
+          let thread_ts = null;
+          try {
+            const posted = await client.chat.postMessage({ channel: command.channel_id, text: announce });
+            thread_ts = posted.ts;
+          } catch (e) {
+            // Can't post directly (DM the bot isn't in / restricted channel). Fall
+            // back to response_url so the user still sees it, and answer un-threaded.
+            log(`/mio-da announce failed in ${command.channel_id}: ${e.data ? e.data.error : e.message}`);
+            await respond({ response_type: "in_channel", text: announce }).catch(() => {});
+          }
+          log(`/mio-da from ${command.user_id} [${mode}]: ${prompt.slice(0, 80)}`);
+          const usageId = usage.record({
+            source: "slash", action: "/mio-da", user_id: command.user_id, user_name: command.user_name,
+            channel: command.channel_name || command.channel_id, mode, prompt, thread_ts,
+          });
+          const linked = await fetchLinkedTickets(prompt, hubspot, log);
+          enqueueAsk({ prompt: prompt + linked, channel: command.channel_id, thread_ts, responseUrl: command.response_url, mode, log, usageId });
+        } catch (e) { log("mio-da command error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      // "▶️ Build it" on a research/plan reply → run the approved plan in execute mode.
+      boltApp.action("va_build", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const key = body.actions[0].value; // thread_ts the plan was stored under
+          const channel = body.channel.id;
+          const raw = store.getMeta && store.getMeta(`plan:${key}`);
+          if (!raw) { await client.chat.postEphemeral({ channel, user: body.user.id, text: "That plan expired — re-run `/mio-da` to research it again." }).catch(() => {}); return; }
+          let plan; try { plan = JSON.parse(raw); } catch { plan = { request: "", plan: raw }; }
+          await client.chat.postMessage({ channel, thread_ts: key, text: `▶️ <@${body.user.id}> approved — building in the sandbox…` });
+          log(`va_build approved by ${body.user.id} for thread ${key}`);
+          const usageId = usage.record({ source: "button", action: "va_build", user_id: body.user.id, user_name: body.user.name, channel, mode: "execute", prompt: plan.request, thread_ts: key });
+          enqueueAsk({ prompt: `Original request: ${plan.request}\n\nApproved plan:\n${plan.plan}`, channel, thread_ts: key, mode: "execute", log, usageId });
+        } catch (e) { log("va_build error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      // "💬 Add feedback" on a plan → modal → re-research with the added context.
+      boltApp.action("va_feedback", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          await client.views.open({
+            trigger_id: body.trigger_id,
+            view: {
+              type: "modal", callback_id: "va_feedback_submit", private_metadata: body.actions[0].value,
+              title: { type: "plain_text", text: "Add feedback" },
+              submit: { type: "plain_text", text: "Re-research" }, close: { type: "plain_text", text: "Cancel" },
+              blocks: [{ type: "input", block_id: "fb", label: { type: "plain_text", text: "Extra context / corrections for the plan" },
+                element: { type: "plain_text_input", multiline: true, action_id: "fb", placeholder: { type: "plain_text", text: "e.g. use the existing FAQ page, add 5 questions, put it in the Help space…" } } }],
+            },
+          });
+        } catch (e) { log("va_feedback error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+      boltApp.view("va_feedback_submit", async ({ ack, body, view, client }) => {
+        await ack();
+        try {
+          const key = view.private_metadata;
+          const fb = (view.state.values.fb && view.state.values.fb.fb && view.state.values.fb.fb.value) || "";
+          const raw = store.getMeta && store.getMeta(`plan:${key}`);
+          if (!raw) return;
+          const { request, channel } = JSON.parse(raw);
+          await client.chat.postMessage({ channel, thread_ts: key, text: `💬 <@${body.user.id}> added feedback — re-researching the plan…` });
+          log(`va_feedback re-research for thread ${key}`);
+          const usageId = usage.record({ source: "button", action: "va_feedback", user_id: body.user.id, user_name: body.user.name, channel, mode: "research", prompt: fb, thread_ts: key });
+          enqueueAsk({ prompt: `${request}\n\nADDITIONAL CONTEXT / CORRECTION from the agent (weigh this heavily): ${fb}`, channel, thread_ts: key, mode: "research", log, usageId });
+        } catch (e) { log("va_feedback_submit error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      // Message shortcut "Ask Mio DA" (⋮ on any message). Slash commands can't see
+      // threads, so this is how we act on a specific message/thread: pull the whole
+      // thread and hand it to mio-da, posting the answer back into that thread.
+      boltApp.shortcut("ask_mio_va", async ({ ack, shortcut, client }) => {
+        await ack();
+        try {
+          const channel = shortcut.channel.id;
+          const rootTs = (shortcut.message && (shortcut.message.thread_ts || shortcut.message.ts)) || shortcut.message_ts;
+          let context = "";
+          try {
+            const rep = await client.conversations.replies({ channel, ts: rootTs, limit: 50 });
+            context = (rep.messages || [])
+              .map((m) => `${m.user ? "<@" + m.user + ">" : (m.username || "message")}: ${String(m.text || "").replace(/\s+/g, " ").trim()}`)
+              .filter((l) => l.split(": ").slice(1).join(": ").length)
+              .join("\n").slice(0, 6000);
+          } catch (e) { context = String(shortcut.message && shortcut.message.text || "").slice(0, 4000); }
+          if (!context) { await client.chat.postEphemeral({ channel, user: shortcut.user.id, text: "Nothing readable in that thread to analyze." }).catch(() => {}); return; }
+          await client.chat.postMessage({ channel, thread_ts: rootTs, text: `:mag: *Mio DA* — <@${shortcut.user.id}> asked me to look at this thread.` });
+          const prompt = [
+            "A support agent ran me on this Slack thread. Review it and help: summarize the customer's issue or question, determine the accurate answer/resolution, and give a clear recommended reply or next steps. If a specific question is raised, answer it directly.",
+            "", "--- THREAD ---", context, "--- END THREAD ---",
+          ].join("\n");
+          log(`ask_mio_va shortcut from ${shortcut.user.id} on thread ${rootTs}`);
+          const linked = await fetchLinkedTickets(context, hubspot, log);
+          const usageId = usage.record({ source: "shortcut", action: "ask_mio_va", user_id: shortcut.user.id, user_name: shortcut.user.username, channel, mode: "answer", prompt: context, thread_ts: rootTs });
+          enqueueAsk({ prompt: prompt + linked, channel, thread_ts: rootTs, log, usageId });
+        } catch (e) { log("ask_mio_va shortcut error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      // @Membership.io Digital Assistant <prompt> — mention the bot (in a thread or channel). It
+      // reads the whole thread as context, does the analysis, and replies in-thread.
+      boltApp.event("app_mention", async ({ event, client }) => {
+        try {
+          if (event.bot_id || event.subtype) return; // ignore bots / edits
+          const ask = String(event.text || "").replace(/<@[A-Z0-9]+>/g, "").trim(); // strip mentions → the prompt
+          // A forwarded/shared Slack message rides in as an ATTACHMENT (author + text),
+          // not as message text — so "@DA <forwarded message>" looks empty unless we
+          // read attachments. Treat a bare forward as the request.
+          const attachText = (m) => (m.attachments || []).map((a) => [a.author_name, a.title, a.text || a.fallback].filter(Boolean).join(" — ").replace(/\s+/g, " ").trim()).filter(Boolean).join("\n");
+          const forwarded = attachText(event);
+          const effectiveAsk = ask || forwarded;
+          const channel = event.channel;
+          const rootTs = event.thread_ts || event.ts;
+          // Immediate ack (before the thread + HubSpot fetches below).
+          let statusTs = null;
+          try { statusTs = (await client.chat.postMessage({ channel, thread_ts: rootTs, text: "⏳ Requesting Mio DA…" })).ts; } catch {}
+          // jira-audit capability: "@DA jira-audit" runs the SRCH desk-triage and posts
+          // an interactive summary (per-category "See full list" → "Check Tickets" modal
+          // → GitHub fix-history check). Server-side + deterministic; no LLM, no sandbox
+          // build. See src/jiraAudit.js.
+          if (/^\s*jira-audit\b/i.test(effectiveAsk)) {
+            (async () => {
+              try {
+                const rows = await jiraAudit.runTriage();
+                store.setMeta(`jiraaudit:${rootTs}`, JSON.stringify({ channel, thread_ts: rootTs, rows }));
+                const blocks = jiraAudit.summaryBlocks(rows, rootTs);
+                const text = `SRCH audit — ${rows.length} open tickets`;
+                if (statusTs) {
+                  await client.chat.update({ channel, ts: statusTs, text, blocks })
+                    .catch(() => client.chat.postMessage({ channel, thread_ts: rootTs, text, blocks }));
+                } else {
+                  await client.chat.postMessage({ channel, thread_ts: rootTs, text, blocks });
+                }
+                log(`jira-audit summary posted for ${rootTs} (${rows.length} tickets)`);
+              } catch (e) {
+                log("jira-audit error: " + e.message);
+                try { await client.chat.postMessage({ channel, thread_ts: rootTs, text: `jira-audit failed: ${e.message}` }); } catch {}
+              }
+            })();
+            return;
+          }
+
+          // "@DA remember: <X>" — an explicit lesson. Distill + propose it for the
+          // human Keep-gate; don't run a normal investigation. (docs/lessons-loop.md)
+          if (/^\s*remember[:,]/i.test(effectiveAsk)) {
+            const text = effectiveAsk.replace(/^\s*remember[:,]\s*/i, "").trim();
+            if (!text) { try { await client.chat.postMessage({ channel, thread_ts: rootTs, text: "Remember what? Try `@DA remember: <the lesson>`." }); } catch {} return; }
+            if (statusTs) { try { await client.chat.update({ channel, ts: statusTs, text: "📚 Distilling that into a lesson…" }); } catch {} }
+            proposeLesson({ client, original: "", correction: text, author: event.user, source: "remember", source_thread: rootTs })
+              .then(() => { try { client.chat.postMessage({ channel, thread_ts: rootTs, text: `📚 Proposed as a lesson — approve it with *Keep* in <#${LESSON_CARD_CHANNEL}>.` }); } catch {} });
+            return;
+          }
+
+          // Fast paths that DON'T re-read the whole thread:
+          const planRaw = (store.getMeta && store.getMeta(`plan:${rootTs}`)) || null;
+          const chatSession = (store.getMeta && store.getMeta(`chatsession:${rootTs}`)) || null;
+          // (1) "re-run / build it" on an approved plan → execute the stored plan
+          //     (25-min build path, same as the ▶️ Build it button).
+          if (planRaw && isRerunRequest(ask)) {
+            let plan; try { plan = JSON.parse(planRaw); } catch { plan = { request: "", plan: planRaw }; }
+            log(`app_mention from ${event.user} on ${rootTs} [execute]: ${ask.slice(0, 80)}`);
+            const usageId = usage.record({ source: "mention", action: "app_mention", user_id: event.user, channel, mode: "execute", prompt: ask, thread_ts: rootTs });
+            enqueueAsk({ prompt: `Original request: ${plan.request}\n\nApproved plan:\n${plan.plan}`, channel, thread_ts: rootTs, mode: "execute", log, statusTs, usageId });
+            return;
+          }
+          // (2) Follow-up in an existing chat session → RESUME it. The model still
+          //     holds the whole conversation, so we send only the new message and
+          //     skip re-reading the thread. This makes each thread a CLI/chat session.
+          if (chatSession) {
+            log(`app_mention from ${event.user} on ${rootTs} [chat] (resume ${chatSession.slice(0, 8)}…): ${effectiveAsk.slice(0, 80)}`);
+            const usageId = usage.record({ source: "mention", action: "app_mention", user_id: event.user, channel, mode: "chat", prompt: effectiveAsk, thread_ts: rootTs });
+            enqueueAsk({ prompt: effectiveAsk || "(continue)", channel, thread_ts: rootTs, mode: "chat", resume: chatSession, log, statusTs, usageId });
+            return;
+          }
+          // (3) FIRST turn in this thread → read it once to seed context; the worker
+          //     captures + stores a session id so later pings take path (2).
+          let context = "";
+          try {
+            const rep = await client.conversations.replies({ channel, ts: rootTs, limit: 50 });
+            context = (rep.messages || [])
+              .filter((m) => m.ts !== statusTs) // drop our own "Requesting…" placeholder
+              .map((m) => {
+                const who = m.user ? "<@" + m.user + ">" : (m.username || "message");
+                const t = String(m.text || "").replace(/<@[A-Z0-9]+>/g, "").replace(/\s+/g, " ").trim();
+                const at = attachText(m); // forwarded/shared messages + link unfurls live here
+                const body = [t, at].filter(Boolean).join(" | ");
+                return body ? `${who}: ${body}` : "";
+              })
+              .filter(Boolean)
+              .join("\n").slice(0, 6000);
+          } catch {}
+          let communityFull = "";
+          try { const ph = store.communityPostForThread(rootTs); if (ph) communityFull = await fetchFullCommunityThread(scraper, ph); } catch (e) { log("community thread fetch failed: " + e.message); }
+          const linked = await fetchLinkedTickets(`${event.text}\n${context}`, hubspot, log);
+          const prompt = [
+            effectiveAsk ? `A support agent mentioned me in this Slack thread and asked / forwarded: "${effectiveAsk}"` : `A support agent mentioned me in this Slack thread and wants an analysis.`,
+            context ? `Use the thread below as context — summarize the issue, answer the question / do the analysis, and give a clear recommendation or next steps.`
+                    : `Answer their request directly.`,
+            ...(context ? ["", "--- THREAD ---", context, "--- END THREAD ---"] : []),
+            ...(communityFull ? ["", "--- FULL COMMUNITY DISCUSSION (post + comments + replies) ---", communityFull, "--- END COMMUNITY DISCUSSION ---"] : []),
+            linked,
+          ].join("\n");
+          const mode = looksLikeBuild(effectiveAsk) ? "research" : "answer";
+          log(`app_mention from ${event.user} on ${rootTs} [${mode}]: ${effectiveAsk.slice(0, 80)}`);
+          const usageId = usage.record({ source: "mention", action: "app_mention", user_id: event.user, channel, mode, prompt: effectiveAsk, thread_ts: rootTs });
+          enqueueAsk({ prompt, channel, thread_ts: rootTs, mode, log, statusTs, usageId });
+        } catch (e) { log("app_mention error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      // Full message → open a modal with the complete ticket body (Slack has no
+      // inline accordion; a click-to-open modal is the reliable "collapsible").
+      boltApp.action("show_body", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const ticketId = body.actions[0].value;
+          let full = (store.getMeta && store.getMeta(`body:${ticketId}`)) || "";
+          if (!full && hubspot) { try { full = cleanBody((await hubspot.fetchTicket(ticketId)).body); } catch {} }
+          const blocks = bodyBlocks(full || "(no message body)");
+          const view = {
+            type: "modal", title: { type: "plain_text", text: "Full message" },
+            close: { type: "plain_text", text: "Close" }, blocks,
+          };
+          try {
+            await client.views.open({ trigger_id: body.trigger_id, view });
+          } catch (e) {
+            // An unreachable image_url makes Slack reject the view — retry with
+            // image blocks demoted to text labels.
+            view.blocks = blocks.map((b) => b.type === "image"
+              ? { type: "context", elements: [{ type: "mrkdwn", text: `🖼️ <${b.image_url}|attached image>` }] } : b);
+            await client.views.open({ trigger_id: body.trigger_id, view });
+          }
+        } catch (e) { log("show_body error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      // Customer info → auto-lookup Chargebee by the sender's email, then let the
+      // agent search by customer ID / another email (team member, different acct).
+      // Open a loading modal fast (trigger_id is valid ~3s), then update with data.
+      boltApp.action("customer_info", async ({ ack, body, client }) => {
+        await ack();
+        let viewId = null;
+        try {
+          const ticketId = body.actions[0].value;
+          let email = (store.getMeta && store.getMeta(`sender:${ticketId}`)) || "";
+          if (!email && hubspot) { try { email = (await hubspot.fetchTicket(ticketId)).senderEmail || ""; } catch {} }
+          const opened = await client.views.open({
+            trigger_id: body.trigger_id,
+            view: customerModalView({ result: { kind: "loading" }, ticketId, query: email }),
+          });
+          viewId = opened.view.id;
+          const result = email ? await createChargebeeClient().lookup({ email }) : { kind: "empty" };
+          await client.views.update({ view_id: viewId, view: customerModalView({ result, ticketId, query: email }) });
+        } catch (e) {
+          const msg = e.data ? JSON.stringify(e.data) : e.message;
+          log("customer_info error: " + msg);
+          if (viewId) await client.views.update({ view_id: viewId, view: customerModalView({ result: { kind: "error", message: e.message }, query: "" }) }).catch(() => {});
+        }
+      });
+
+      // "View" button on a multi-match row → open that customer in place.
+      boltApp.action("cb_view", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const id = body.actions[0].value;
+          const ticketId = (body.view && body.view.private_metadata) || "";
+          await client.views.update({ view_id: body.view.id, view: customerModalView({ result: { kind: "loading" }, ticketId, query: id }) });
+          const result = await createChargebeeClient().lookup({ id });
+          await client.views.update({ view_id: body.view.id, view: customerModalView({ result, ticketId, query: id }) });
+        } catch (e) { log("cb_view error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      // Switch the modal into search mode (input + Search submit) on demand, so
+      // the default display modal has no input and never shows Slack's leave prompt.
+      boltApp.action("cb_search_open", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const ticketId = (body.view && body.view.private_metadata) || "";
+          const query = body.actions[0].value || "";
+          await client.views.update({ view_id: body.view.id, view: customerModalView({ result: { kind: "empty" }, ticketId, query, mode: "search" }) });
+        } catch (e) { log("cb_search_open error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      // Search submit → look up, return to display (view) mode so closing is clean.
+      boltApp.view("customer_info_search", async ({ ack, body, view, client }) => {
+        const ticketId = view.private_metadata || "";
+        const q = ((view.state.values.q && view.state.values.q.q && view.state.values.q.q.value) || "").trim();
+        await ack({ response_action: "update", view: customerModalView({ result: { kind: "loading" }, ticketId, query: q, mode: "view" }) });
+        try {
+          const result = !q ? { kind: "empty" } : await createChargebeeClient().lookup(/@/.test(q) ? { email: q } : { id: q });
+          await client.views.update({ view_id: body.view.id, view: customerModalView({ result, ticketId, query: q, mode: "view" }) });
+        } catch (e) {
+          log("customer_info_search error: " + (e.data ? JSON.stringify(e.data) : e.message));
+          await client.views.update({ view_id: body.view.id, view: customerModalView({ result: { kind: "error", message: e.message }, ticketId, query: q, mode: "view" }) }).catch(() => {});
+        }
+      });
+
+      // Copy reply → post a thread-only (ephemeral) message with the reply in a
+      // code block, which has Slack's native one-click copy icon. Only the
+      // clicker sees it; nothing permanent is added to the thread.
+      boltApp.action("copy_reply", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const ticketId = body.actions[0].value;
+          const raw = (store.getMeta && store.getMeta(`draft:${ticketId}`)) || "";
+          const reply = stripMarkdown(extractReply(raw)).slice(0, 2800) || "(no draft yet — click Run DA first)";
+          await client.chat.postEphemeral({
+            channel: body.channel.id,
+            user: body.user.id,
+            thread_ts: body.message && (body.message.thread_ts || body.message.ts),
+            text: "Copy-ready reply",
+            blocks: [
+              { type: "section", text: { type: "mrkdwn", text: "📋 *Copy-ready reply* — hover the block below and click the copy icon:" } },
+              { type: "section", text: { type: "mrkdwn", text: "```\n" + reply + "\n```" } },
+            ],
+          });
+        } catch (e) { log("copy_reply error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      // Add context → open a modal with a text box; submission re-runs mio-da.
+      boltApp.action("add_context", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const ticketId = body.actions[0].value;
+          await client.views.open({
+            trigger_id: body.trigger_id,
+            view: {
+              type: "modal", callback_id: "add_context_submit",
+              private_metadata: ticketId,
+              title: { type: "plain_text", text: "Add context" },
+              submit: { type: "plain_text", text: "Re-run Mio DA" },
+              close: { type: "plain_text", text: "Cancel" },
+              blocks: [{
+                type: "input", block_id: "ctx",
+                label: { type: "plain_text", text: "What should Mio DA know or reconsider?" },
+                element: { type: "plain_text_input", multiline: true, action_id: "ctx_input" },
+              }],
+            },
+          });
+        } catch (e) { log("add_context error: " + e.message); }
+      });
+
+      boltApp.view("add_context_submit", async ({ ack, view }) => {
+        await ack();
+        try {
+          const ticketId = view.private_metadata;
+          const context = (view.state.values.ctx.ctx_input.value || "").trim();
+          if (!context) return;
+          log(`Add-context re-run for ticket ${ticketId}`);
+          enqueueDraft({ ticket: { id: ticketId }, slack: ticketSlack, store, log, extraContext: context });
+        } catch (e) { log("add_context_submit error: " + e.message); }
+      });
+
+      // "✅ Yes, draft it" under a thread answer that offered to write the reply →
+      // produce the customer-facing reply from the stored thread context.
+      boltApp.action("va_draft", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const key = body.actions[0].value; // thread_ts
+          const raw = store.getMeta && store.getMeta(`draftctx:${key}`);
+          const channel = (raw && (() => { try { return JSON.parse(raw).channel; } catch { return null; } })()) || body.channel.id;
+          if (!raw) { await client.chat.postEphemeral({ channel, user: body.user.id, thread_ts: key, text: "That thread's context expired — @mention me on the thread again and I'll re-read it." }).catch(() => {}); return; }
+          const { prompt, resume } = JSON.parse(raw);
+          await client.chat.postMessage({ channel, thread_ts: key, text: `✍️ <@${body.user.id}> — drafting the customer reply…` });
+          log(`va_draft for thread ${key}${resume ? " (resume)" : ""}`);
+          const usageId = usage.record({ source: "button", action: "va_draft", user_id: body.user.id, user_name: body.user.name, channel, mode: "draft", prompt, thread_ts: key });
+          enqueueAsk({ prompt, channel, thread_ts: key, mode: "draft", resume: resume || undefined, log, usageId });
+        } catch (e) { log("va_draft error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      // "🔁 Replicate this" under a thread answer → produce reproduction steps from
+      // the same stored thread context.
+      boltApp.action("va_replicate", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const key = body.actions[0].value; // thread_ts
+          const raw = store.getMeta && store.getMeta(`draftctx:${key}`);
+          const channel = (raw && (() => { try { return JSON.parse(raw).channel; } catch { return null; } })()) || body.channel.id;
+          if (!raw) { await client.chat.postEphemeral({ channel, user: body.user.id, thread_ts: key, text: "That thread's context expired — @mention me on the thread again and I'll re-read it." }).catch(() => {}); return; }
+          const { prompt, resume } = JSON.parse(raw);
+          await client.chat.postMessage({ channel, thread_ts: key, text: `🔁 <@${body.user.id}> — writing the steps to reproduce…` });
+          log(`va_replicate for thread ${key}${resume ? " (resume)" : ""}`);
+          const usageId = usage.record({ source: "button", action: "va_replicate", user_id: body.user.id, user_name: body.user.name, channel, mode: "replicate", prompt, thread_ts: key });
+          enqueueAsk({ prompt, channel, thread_ts: key, mode: "replicate", resume: resume || undefined, log, usageId });
+        } catch (e) { log("va_replicate error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      // "💬 Add context" on a draft OR a repro-steps output → modal → re-run in the
+      // SAME mode. Button value is "draft:<thread_ts>" or "replicate:<thread_ts>".
+      boltApp.action("va_add_ctx", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const isRepl = String(body.actions[0].value || "").startsWith("replicate:");
+          await client.views.open({
+            trigger_id: body.trigger_id,
+            view: {
+              type: "modal", callback_id: "va_add_ctx_submit", private_metadata: body.actions[0].value,
+              title: { type: "plain_text", text: "Add context" },
+              submit: { type: "plain_text", text: isRepl ? "Redo the steps" : "Draft the reply" }, close: { type: "plain_text", text: "Cancel" },
+              blocks: [{ type: "input", block_id: "ctx", label: { type: "plain_text", text: isRepl ? "What should the repro steps include or reconsider?" : "What should the reply include or reconsider?" },
+                element: { type: "plain_text_input", multiline: true, action_id: "ctx_input", placeholder: { type: "plain_text", text: isRepl ? "e.g. only happens on the paid tier, start from the register page…" : "e.g. mention we already refunded, keep it short, apologize for the delay…" } } }],
+            },
+          });
+        } catch (e) { log("va_add_ctx error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+      boltApp.view("va_add_ctx_submit", async ({ ack, body, view, client }) => {
+        await ack();
+        try {
+          const meta = String(view.private_metadata || "");
+          const i = meta.indexOf(":");
+          const mode = i > 0 ? meta.slice(0, i) : "draft";
+          const key = i > 0 ? meta.slice(i + 1) : meta;
+          const ctx = ((view.state.values.ctx && view.state.values.ctx.ctx_input && view.state.values.ctx.ctx_input.value) || "").trim();
+          const raw = store.getMeta && store.getMeta(`draftctx:${key}`);
+          if (!raw) return;
+          const { prompt, channel, resume } = JSON.parse(raw);
+          await client.chat.postMessage({ channel, thread_ts: key, text: `${mode === "replicate" ? "🔁" : "✍️"} <@${body.user.id}> added context — ${mode === "replicate" ? "redoing the steps" : "drafting the reply"}…` });
+          log(`va_add_ctx re-run [${mode}] for thread ${key}${resume ? " (resume)" : ""}`);
+          const label = mode === "replicate" ? "ADDITIONAL CONTEXT FOR THE REPRO STEPS" : "ADDITIONAL CONTEXT FOR THE REPLY";
+          const usageId = usage.record({ source: "button", action: "va_add_ctx", user_id: body.user.id, user_name: body.user.name, channel, mode, prompt: ctx || prompt, thread_ts: key });
+          enqueueAsk({ prompt: ctx ? `${prompt}\n\n${label} (weigh this heavily): ${ctx}` : prompt, channel, thread_ts: key, mode, resume: resume || undefined, log, usageId });
+          // Lessons loop: the added context is a correction — try to distill it into a
+          // standing lesson (human-gated). Fire-and-forget; never blocks the re-run.
+          if (ctx) proposeLesson({ client, original: prompt, correction: ctx, author: body.user.name, source: "add_ctx", source_thread: key });
+        } catch (e) { log("va_add_ctx_submit error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      // ── Lessons loop: Keep / Edit / Discard on a proposed lesson (docs/lessons-loop.md)
+      const lessonOpt = (v) => ({ text: { type: "plain_text", text: v }, value: v });
+      boltApp.action("lesson_keep", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const id = Number(body.actions[0].value);
+          store.setLessonStatus(id, "active");
+          const row = store.getLesson(id);
+          await client.chat.update({ channel: body.channel.id, ts: body.message.ts, text: `✅ Lesson kept`,
+            blocks: [{ type: "section", text: { type: "mrkdwn", text: `✅ *Lesson kept* (scope: \`${row ? row.scope : "?"}\`) — now standing guidance.\n>${row ? row.lesson : ""}` } }] });
+          log(`lesson #${id} kept by ${body.user && body.user.name}`);
+        } catch (e) { log("lesson_keep error: " + e.message); }
+      });
+      boltApp.action("lesson_discard", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const id = Number(body.actions[0].value);
+          store.setLessonStatus(id, "retired");
+          await client.chat.update({ channel: body.channel.id, ts: body.message.ts, text: "🗑️ Lesson discarded",
+            blocks: [{ type: "section", text: { type: "mrkdwn", text: "🗑️ *Lesson discarded* — not saved." } }] });
+          log(`lesson #${id} discarded by ${body.user && body.user.name}`);
+        } catch (e) { log("lesson_discard error: " + e.message); }
+      });
+      boltApp.action("lesson_edit", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const id = Number(body.actions[0].value);
+          const row = store.getLesson(id); if (!row) return;
+          await client.views.open({ trigger_id: body.trigger_id, view: {
+            type: "modal", callback_id: "lesson_edit_submit", private_metadata: `${id}|${body.channel.id}|${body.message.ts}`,
+            title: { type: "plain_text", text: "Edit lesson" }, submit: { type: "plain_text", text: "Keep" }, close: { type: "plain_text", text: "Cancel" },
+            blocks: [
+              { type: "input", block_id: "lz", label: { type: "plain_text", text: "Lesson" }, element: { type: "plain_text_input", action_id: "v", initial_value: row.lesson, multiline: true } },
+              { type: "input", block_id: "tg", optional: true, label: { type: "plain_text", text: "Tags (comma-separated)" }, element: { type: "plain_text_input", action_id: "v", initial_value: row.tags || "" } },
+              { type: "input", block_id: "sc", label: { type: "plain_text", text: "Scope" }, element: { type: "static_select", action_id: "v", initial_option: lessonOpt(row.scope || "desk"), options: ["desk", "engineer", "both"].map(lessonOpt) } },
+            ],
+          } });
+        } catch (e) { log("lesson_edit error: " + e.message); }
+      });
+      boltApp.view("lesson_edit_submit", async ({ ack, body, view, client }) => {
+        await ack();
+        try {
+          const [idS, ch, ts] = String(view.private_metadata).split("|");
+          const id = Number(idS);
+          const lesson = (view.state.values.lz.v.value || "").trim();
+          const tags = (view.state.values.tg.v.value || "").trim();
+          const scope = view.state.values.sc.v.selected_option.value;
+          store.updateLesson(id, lesson, tags, scope);
+          store.setLessonStatus(id, "active");
+          await client.chat.update({ channel: ch, ts, text: "✅ Lesson kept",
+            blocks: [{ type: "section", text: { type: "mrkdwn", text: `✅ *Lesson kept* (scope: \`${scope}\`) — edited + now standing guidance.\n>${lesson}` } }] });
+          log(`lesson #${id} edited+kept by ${body.user && body.user.name}`);
+        } catch (e) { log("lesson_edit_submit error: " + e.message); }
+      });
+
+      // "🔎 Investigate deeper" → the DA runs its own engineering-investigation
+      // capability on this thread (Sentry / source / ticket / internal API, READ-ONLY)
+      // and replies IN THE SAME THREAD as the DA. No separate Support Spy / Engineer
+      // user, no cross-channel handoff — it is all Mio DA. Gated on ENGINEER_DIR.
+      // ── jira-audit interactive handlers ─────────────────────────────────────
+      boltApp.action(/^ja_list_/, async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const [auditId, cat] = String(body.actions[0].value).split("|");
+          const raw = store.getMeta && store.getMeta(`jiraaudit:${auditId}`);
+          if (!raw) { await client.chat.postEphemeral({ channel: body.channel.id, user: body.user.id, text: "That audit expired — re-run jira-audit." }).catch(() => {}); return; }
+          const { channel, thread_ts, rows } = JSON.parse(raw);
+          await client.chat.postMessage({ channel, thread_ts, text: `${cat} tickets`, blocks: jiraAudit.listBlocks(rows, cat, auditId) });
+        } catch (e) { log("ja_list error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+      boltApp.action("ja_check", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const [auditId, cat] = String(body.actions[0].value).split("|");
+          const raw = store.getMeta && store.getMeta(`jiraaudit:${auditId}`);
+          if (!raw) return;
+          const { rows } = JSON.parse(raw);
+          await client.views.open({ trigger_id: body.trigger_id, view: jiraAudit.ticketModal(rows, cat, auditId, "check") });
+        } catch (e) { log("ja_check error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+      boltApp.action("ja_close", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const [auditId, cat] = String(body.actions[0].value).split("|");
+          const raw = store.getMeta && store.getMeta(`jiraaudit:${auditId}`);
+          if (!raw) return;
+          const { rows } = JSON.parse(raw);
+          await client.views.open({ trigger_id: body.trigger_id, view: jiraAudit.ticketModal(rows, cat, auditId, "close") });
+        } catch (e) { log("ja_close error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+      boltApp.view("ja_check_submit", async ({ ack, body, view, client }) => {
+        await ack();
+        try {
+          const [auditId, cat] = String(view.private_metadata).split("|");
+          const raw = store.getMeta && store.getMeta(`jiraaudit:${auditId}`);
+          if (!raw) return;
+          const { channel, thread_ts } = JSON.parse(raw);
+          const keys = jiraAudit.selectedKeys(view);
+          if (!keys.length) { await client.chat.postMessage({ channel, thread_ts, text: "No tickets selected." }); return; }
+          await client.chat.postMessage({ channel, thread_ts, text: `⏳ Checking ${keys.length} ${cat} ticket(s) against git history…` });
+          const results = await jiraAudit.runGithubChecks(keys);
+          const reproKeys = jiraAudit.reproTargets(results);
+          await client.chat.postMessage({ channel, thread_ts, text: `GitHub check — ${cat}`, blocks: jiraAudit.checkResultBlocks(results, cat, reproKeys) });
+          if (reproKeys.length) {
+            await client.chat.postMessage({ channel, thread_ts, text: `🔬 Running live reproduction on ${reproKeys.length} unconfirmed ticket(s) — this takes a few minutes…` });
+            const usageId = usage.record({ source: "button", action: "ja_repro", user_id: body.user && body.user.id, user_name: body.user && body.user.name, channel, mode: "research", prompt: `repro ${reproKeys.join(", ")}`, thread_ts });
+            enqueueAsk({ prompt: jiraAudit.reproPrompt(reproKeys), channel, thread_ts, mode: "research", log, usageId });
+          }
+          log(`jira-audit checked ${keys.length} ${cat}; repro ${reproKeys.length}`);
+        } catch (e) { log("ja_check_submit error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+      boltApp.view("ja_close_submit", async ({ ack, body, view, client }) => {
+        await ack();
+        try {
+          const [auditId, cat] = String(view.private_metadata).split("|");
+          const raw = store.getMeta && store.getMeta(`jiraaudit:${auditId}`);
+          if (!raw) return;
+          const { channel, thread_ts } = JSON.parse(raw);
+          const keys = jiraAudit.selectedKeys(view);
+          if (!keys.length) { await client.chat.postMessage({ channel, thread_ts, text: "No tickets selected." }); return; }
+          await client.chat.postMessage({ channel, thread_ts, text: `🔒 <@${body.user.id}> closing ${keys.length} ${cat} ticket(s) in Jira…` });
+          const results = await jiraAudit.runJiraClose(keys);
+          await client.chat.postMessage({ channel, thread_ts, text: `Close results — ${cat}`, blocks: jiraAudit.closeResultBlocks(results, cat) });
+          log(`jira-audit closed ${results.filter(r=>r.ok).length}/${keys.length} ${cat} by ${body.user.id}`);
+        } catch (e) { log("ja_close_submit error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+      // ────────────────────────────────────────────────────────────────────────
+
+      boltApp.action("da_investigate", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const key = body.actions[0].value;            // DA thread_ts
+          const srcChannel = body.channel.id;
+          if (!process.env.ENGINEER_DIR) {
+            await client.chat.postEphemeral({ channel: srcChannel, user: body.user.id, thread_ts: key, text: "Deeper investigation isn't enabled on this server yet — set ENGINEER_DIR (and SENTRY_ORG + a GitHub token) on the server." }).catch(() => {});
+            return;
+          }
+          // Read the thread → the issue context the DA investigates: its own prior
+          // findings (in message BLOCKS), the customer's forwarded message
+          // (attachments), and text; status noise filtered out.
+          let ctx = "";
+          try {
+            const rep = await client.conversations.replies({ channel: srcChannel, ts: key, limit: 40 });
+            ctx = (rep.messages || [])
+              .filter((m) => !/Requesting Mio DA|Mio DA is working|Mio DA finished|Getting screenshots|Mio DA is investigating/i.test(String(m.text || "")))
+              .map((m) => {
+                const who = m.user ? "<@" + m.user + ">" : (m.username || "message");
+                let t = String(m.text || "").replace(/\s+/g, " ").trim();
+                if (/^Mio DA( draft| replication steps)?$/i.test(t)) t = ""; // fallback text; real content is in blocks
+                const bt = blockText(m); // ← the DA's actual answer / findings
+                const at = (m.attachments || []).map((a) => [a.author_name, a.text || a.fallback].filter(Boolean).join(": ").replace(/\s+/g, " ").trim()).filter(Boolean).join(" | ");
+                const c = [t, bt, at].filter(Boolean).join("\n").trim();
+                return c ? `${who}:\n${c}` : "";
+              }).filter(Boolean).join("\n\n").slice(0, 9000);
+          } catch {}
+          // The DA investigates deeper in THIS thread and posts findings as itself.
+          const s = await client.chat.postMessage({ channel: srcChannel, thread_ts: key, text: "🔎 Mio DA is investigating this deeper…" }).catch(() => null);
+          const usageId = usage.record({ source: "button", action: "da_investigate", user_id: body.user.id, user_name: body.user.name, channel: srcChannel, mode: "engineer", prompt: ctx, thread_ts: key });
+          enqueueEngineer({ channel: srcChannel, thread_ts: key, input: ctx || "(couldn't read the thread — investigate from any Sentry / ticket references above)", statusTs: s && s.ts, log, usageId });
+          log(`da_investigate spawned for thread ${key}`);
+        } catch (e) { log("da_investigate error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      // "🚫 Mark as Spam" → modal for the granular tell; submission trains the filter.
+      boltApp.action("mark_spam", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const ticketId = body.actions[0].value;
+          const email = (store.getMeta && store.getMeta(`sender:${ticketId}`)) || "";
+          const at = email.lastIndexOf("@");
+          const domain = at > 0 ? email.slice(at + 1).toLowerCase() : "";
+          const trainNote = email
+            ? `Will train on sender *${email}*${domain && !FREE_PROVIDERS.has(domain) ? ` + domain \`${domain}\`` : (domain ? ` (domain \`${domain}\` is a free host — not trained)` : "")}`
+            : "No sender email on file — only the reason will be recorded.";
+          const cats = ["Marketing / SEO", "Reviews / Trustpilot scam", "Phishing (Meta/FB/account)", "Crypto / investment", "Cold outreach / collab", "Other"];
+          await client.views.open({
+            trigger_id: body.trigger_id,
+            view: {
+              type: "modal", callback_id: "mark_spam_submit",
+              private_metadata: JSON.stringify({ ticketId, channel: body.channel && body.channel.id, ts: body.message && (body.message.thread_ts || body.message.ts) }),
+              title: { type: "plain_text", text: "Mark as spam" },
+              submit: { type: "plain_text", text: "Mark & train" },
+              close: { type: "plain_text", text: "Cancel" },
+              blocks: [
+                { type: "context", elements: [{ type: "mrkdwn", text: trainNote }] },
+                // Optional: the filter now learns from the ticket's own wording,
+                // so a note is useful audit context but must never block a mark.
+                { type: "input", block_id: "reason", optional: true,
+                  label: { type: "plain_text", text: "Why is this spam? (optional)" },
+                  element: { type: "plain_text_input", multiline: true, action_id: "reason_input",
+                    placeholder: { type: "plain_text", text: "e.g. Mentions Trustpilot offers / online reviews scam" } } },
+                { type: "input", block_id: "category", optional: true,
+                  label: { type: "plain_text", text: "Category" },
+                  element: { type: "static_select", action_id: "category_select",
+                    placeholder: { type: "plain_text", text: "(optional)" },
+                    options: cats.map((c) => ({ text: { type: "plain_text", text: c }, value: c })) } },
+              ],
+            },
+          });
+        } catch (e) { log("mark_spam error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      // "🔕 Unsubscribe from Community" — the sender wrote in asking to stop
+      // getting community notification emails. Drives the same opt-out flow the
+      // public page uses (mio-unsubscribe worker on 127.0.0.1, which is the only
+      // component holding the membership.io token) across both community hubs.
+      boltApp.action("unsub_community", async ({ ack, body, client }) => {
+        await ack();
+        const channel = body.channel && body.channel.id;
+        const ts = body.message && (body.message.thread_ts || body.message.ts);
+        try {
+          const ticketId = body.actions[0].value;
+          const email = ((store.getMeta && store.getMeta(`sender:${ticketId}`)) || "").trim();
+          const who = body.user && body.user.id;
+          if (!email) {
+            await client.chat.postEphemeral({ channel, user: who, thread_ts: ts, text: "I don't have a sender email stored for that ticket — open it in HubSpot and unsubscribe them from the opt-out page." }).catch(() => {});
+            return;
+          }
+          const usageId = usage.record({ source: "button", action: "unsub_community", user_id: who, user_name: body.user && body.user.name, channel, mode: "unsubscribe", prompt: email, thread_ts: ts });
+          await client.chat.postMessage({ channel, thread_ts: ts, text: `🔕 <@${who}> — unsubscribing \`${email}\` from community notifications…` }).catch(() => {});
+          const t0 = Date.now();
+          const results = await unsub.unsubscribe(email, { log });
+          await client.chat.postMessage({ channel, thread_ts: ts, text: unsub.formatResults(email, results, who) }).catch(() => {});
+          const ok = results.some((r) => r.status === "ok");
+          usage.finish(usageId, { status: ok ? "ok" : "error", duration_ms: Date.now() - t0, error: ok ? null : (results.find((r) => r.error) || {}).error });
+          log(`unsub_community ${email} by ${who}: ${results.map((r) => r.label + "=" + r.status).join(", ")}`);
+        } catch (e) {
+          log("unsub_community error: " + (e.data ? JSON.stringify(e.data) : e.message));
+          if (channel) await client.chat.postMessage({ channel, thread_ts: ts, text: `🔕 Unsubscribe failed: ${String(e.message).slice(0, 160)}` }).catch(() => {});
+        }
+      });
+
+      boltApp.view("mark_spam_submit", async ({ ack, body, view, client }) => {
+        await ack();
+        try {
+          const meta = JSON.parse(view.private_metadata || "{}");
+          const ticketId = meta.ticketId;
+          // Optional input: Slack sends `value: null` when it's left blank, and may
+          // omit the block entirely — guard both rather than throwing on submit.
+          const reasonBlock = (view.state.values && view.state.values.reason) || {};
+          const reason = (((reasonBlock.reason_input || {}).value) || "").trim();
+          const category = ((view.state.values.category && view.state.values.category.category_select.selected_option) || {}).value || "";
+          const email = ((store.getMeta && store.getMeta(`sender:${ticketId}`)) || "").toLowerCase();
+          const at = email.lastIndexOf("@");
+          const domain = at > 0 ? email.slice(at + 1) : "";
+          const subject = (store.getMeta && store.getMeta(`subject:${ticketId}`)) || "";
+          const bodySnip = (store.getMeta && store.getMeta(`body:${ticketId}`)) || "";
+          const markedBy = body.user && body.user.id;
+
+          if (email) store.addSpamSignal("sender", email);
+          if (domain && !FREE_PROVIDERS.has(domain)) store.addSpamSignal("domain", domain);
+          store.addSpamMark({ ticket_id: ticketId, sender: email, domain, subject, body: bodySnip, reason, category, marked_by: markedBy, ts: new Date().toISOString() });
+          store.mark("ticket", ticketId); // don't reprocess
+
+          log(`spam-mark ticket ${ticketId} by ${markedBy}: ${category ? "[" + category + "] " : ""}${reason || "(no reason)"} | sender ${email || "(none)"}`);
+
+          if (meta.channel && meta.ts) {
+            // Be honest about what training buys. Promising "will auto-flag
+            // joydane703@gmail.com next time" reads like real learning, but a
+            // burner address never returns — the CONTENT match is what actually
+            // catches the next one, so say that.
+            const bits = [];
+            if (email) bits.push(`sender \`${email}\``);
+            if (domain && !FREE_PROVIDERS.has(domain)) bits.push(`domain \`${domain}\``);
+            bits.push("similar wording from *any* sender");
+            const trained = ` — now flagging ${bits.join(", ")}`;
+            await client.chat.postMessage({
+              channel: meta.channel, thread_ts: meta.ts,
+              text: `🚫 Marked as spam by <@${markedBy}>${category ? ` · _${category}_` : ""}${reason ? `: ${reason}` : ""}${trained}`,
+            }).catch(() => {});
+          }
+        } catch (e) { log("mark_spam_submit error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      await boltApp.start();
+      log("Run DA button listener active (Socket Mode)");
+    } catch (e) {
+      log("Socket Mode button listener failed to start: " + e.message);
+    }
+  }
+
+  // Community cards are posted by the SEPARATE community bot, so their button
+  // clicks route to the COMMUNITY app's Socket Mode — not the DA app above. Run a
+  // second listener for it (needs the community app's own app-level token +
+  // Interactivity/Socket Mode enabled). "🤖 Ask DA" runs the DA's usual answer
+  // process on the post and replies in-thread AS THE DA (enqueueAsk → askWorker
+  // posts with SLACK_BOT_TOKEN). Gated so it no-ops until the token is set.
+  if (process.env.SLACK_COMMUNITY_APP_TOKEN && process.env.SLACK_COMMUNITY_BOT_TOKEN && process.env.SLACK_BUTTONS !== "0") {
+    try {
+      const { App } = require("@slack/bolt");
+      const communityApp = new App({
+        token: process.env.SLACK_COMMUNITY_BOT_TOKEN, appToken: process.env.SLACK_COMMUNITY_APP_TOKEN,
+        socketMode: true, logLevel: "error",
+      });
+      communityApp.action("ask_da", async ({ ack, body }) => {
+        await ack();
+        try {
+          const channel = body.channel.id;
+          const msg = body.message || {};
+          const threadTs = msg.thread_ts || msg.ts;
+          // Recover the post's title/author/body from the card blocks (they live
+          // inside the colored attachment).
+          const blocks = (msg.blocks && msg.blocks.length) ? msg.blocks
+            : (msg.attachments && msg.attachments[0] && msg.attachments[0].blocks) || [];
+          let title = "", bodyText = "", author = "";
+          for (const b of blocks) {
+            if (b.type === "header" && b.text && !title) title = String(b.text.text || "").trim();
+            else if (b.type === "section" && b.text && !bodyText) bodyText = String(b.text.text || "").replace(/^>\s?/gm, "").trim();
+            else if (b.type === "context" && b.elements) {
+              const t = b.elements.map((e) => e.text || "").join(" ");
+              if (/👤/.test(t) && !author) author = t.replace(/.*👤\s*/, "").trim();
+            }
+          }
+          const askId = (body.actions && body.actions[0] && body.actions[0].value) || "";
+          let fullBody = "";
+          if (askId && askId !== "community" && store.getMeta) fullBody = store.getMeta("cbody:" + askId) || "";
+          if (askId && askId !== "community") { try { const ft = await fetchFullCommunityThread(scraper, askId); if (ft && ft.length > fullBody.length) fullBody = ft; } catch {} }
+          const effectiveBody = (fullBody && fullBody.length > bodyText.length) ? fullBody : bodyText;
+          const post = [title && `Title: ${title}`, author && `Posted by: ${author}`, effectiveBody].filter(Boolean).join("\n")
+            || "(the post content is in the thread above)";
+          log(`Ask DA clicked on community thread ${threadTs}`);
+          // "community" mode answers the member's post plainly — no draft/post offer.
+          const usageId = usage.record({ source: "community", action: "ask_da", user_id: body.user && body.user.id, user_name: body.user && body.user.name, channel, mode: "community", prompt: post, thread_ts: threadTs });
+          enqueueAsk({ prompt: post, channel, thread_ts: threadTs, mode: "community", log, usageId });
+        } catch (e) { log("ask_da handler error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+      // 📄 Full message → the untruncated post body, stashed under cbody:<hash>
+      // when the card was posted. Mirrors the ticket card's show_body button.
+      communityApp.action("show_post_body", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const postHash = body.actions[0].value;
+          let full = (store.getMeta && store.getMeta(`cbody:${postHash}`)) || "";
+          if (!full) {
+            try { const d = await scraper.fetchDiscussion(postHash); full = (d && d.bodyText) || ""; } catch {}
+          }
+          await client.views.open({
+            trigger_id: body.trigger_id,
+            view: {
+              type: "modal", title: { type: "plain_text", text: "Full message" },
+              close: { type: "plain_text", text: "Close" },
+              blocks: bodyBlocks(full || "(no message body)"),
+            },
+          });
+        } catch (e) { log("show_post_body error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      await communityApp.start();
+      log("Ask DA button listener active (community Socket Mode)");
+    } catch (e) {
+      log("Community Socket Mode listener failed to start: " + e.message);
+    }
+  } else if (process.env.SLACK_COMMUNITY_BOT_TOKEN && process.env.SLACK_BUTTONS !== "0") {
+    log("Ask DA button present on community cards but inactive — set SLACK_COMMUNITY_APP_TOKEN (enable Socket Mode + Interactivity on the community app)");
+  }
+
+  log(`mio-surface-server starting (dryRun=${DRY_RUN}, interval=${POLL_INTERVAL_MS}ms, community=${process.env.SLACK_COMMUNITY_CHANNEL || process.env.SLACK_CHANNEL || "#mio-da"}, tickets=${hubspot ? (process.env.SLACK_TICKET_CHANNEL || process.env.SLACK_CHANNEL || "#mio-da") : "off"})`);
+  const tick = async () => {
+    try {
+      await pollOnce({ scraper, slack, store, alerts, directory });
+    } catch (e) {
+      log("community poll error:", e.message);
+    }
+    if (hubspot) {
+      try {
+        await pollTicketsOnce({ hubspot, slack: ticketSlack, store, chargebee });
+      } catch (e) {
+        log("ticket poll error:", e.message);
+      }
+      // SLA alerts: reply into the ticket's thread + ping the owner at 75% / breach.
+      if (slaMapping && process.env.SLA_ALERTS !== "0") {
+        try {
+          await pollSlaOnce({ hubspot, slack: ticketSlack, store, mapping: slaMapping, log });
+        } catch (e) {
+          log("SLA poll error:", e.message);
+        }
+      }
+    }
+  };
+  await tick();
+  if (process.env.RUN_ONCE === "1") {
+    await drainWorkers(); // let any in-flight mio-da workers finish before exit
+    log("RUN_ONCE: single poll complete. Exiting.");
+    store.close();
+    return;
+  }
+  setInterval(tick, POLL_INTERVAL_MS);
+}
+
+if (require.main === module) main();
+
+module.exports = { pollOnce, pollTicketsOnce, pollSlaOnce, parseUserMapping, buildSnapshot, seed, enqueueDraft, extractReply, stripMarkdown, looksLikeBuild, isRerunRequest };
