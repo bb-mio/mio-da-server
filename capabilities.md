@@ -68,6 +68,14 @@ in code**, so you cannot break anything.
 # recent failures:           .../horizon/api/jobs/failed?starting_at=-1   ← Horizon IS fetchable via nova-ro, never say "can't reach Horizon"
 # did an email actually send? subject+recipient+time (absence = it never left our servers):
 /usr/local/bin/node /Users/brandon/nova-tools/telescope-read.mjs mail --to person@example.com
+# UPLOAD/IMPORT FAILED ("video won't process", "stuck", "import errored") — read the file's OWN row, not Horizon:
+/usr/local/bin/node /Users/brandon/nova-tools/nova-ro.mjs "/nova-api/files/{fileId}"
+#   → status_upload / status_transcode / status_transcription (three stages), source_url, meta, folder.title
+#   media_failed on status_upload = broke at INGEST (that's why Horizon has no job). If source_url is set it
+#   was a LINK IMPORT — probe it: node -e 'fetch("URL",{redirect:"manual"}).then(r=>console.log(r.status,r.headers.get("content-type")))'
+#   text/html (not video/*) = the source is gated/expired (Zoom /rec, Drive/Dropbox share, "sign in to view")
+#   → the platform fetched a webpage, not the file. Fix: download it, upload the FILE directly (not the link).
+# list a team's recent files: /nova-api/files?viaResource=teams&viaResourceId={tid}&viaRelationship=files&relationshipType=hasMany&orderBy=created_at&orderByDirection=desc
 ```
 🔑 **RESOLVE A WHOLE ACCOUNT FROM JUST AN EMAIL — you almost NEVER need a hub URL/ID from the ticket.**
 Most "Partial — no hub/team id supplied" verdicts are avoidable: walk Nova's relationships from the owner's

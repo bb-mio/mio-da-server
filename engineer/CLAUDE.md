@@ -57,6 +57,36 @@ hands you back**:
 Only fall back to log-diving (below) when you can't reproduce or the tool returns no trace. Resolve the
 owner/member/hub via Nova first.
 
+## Step 0b: Upload / import / "processing failed" complaints — READ THE FILE ROW, then probe its source
+
+For "my upload failed / video won't process / import errored / stuck processing", the answer is almost
+always in the file's OWN record — NOT in Horizon. **A failed URL-import or ingest often never becomes a
+durable `ProcessFileToMedia` job, so an empty Horizon feed means "look at the file row," NOT "it aged out."
+Never conclude "aged out of retention" without first reading the file.**
+
+1. **Resolve the account** (owner email → team via Nova) and **read the recent files**:
+   ```bash
+   /usr/local/bin/node ~/nova-tools/nova-ro.mjs "/nova-api/files?viaResource=teams&viaResourceId={teamId}&viaRelationship=files&relationshipType=hasMany&perPage=20&orderBy=created_at&orderByDirection=desc"
+   ```
+   Each file has THREE independent stages: `status_upload` (ingest/fetch) → `status_transcode` → `status_transcription`. `media_failed` on **status_upload** = it broke at ingest, before transcode — that's why Horizon has no processing job.
+2. **Open the failed file** and read its source:
+   ```bash
+   /usr/local/bin/node ~/nova-tools/nova-ro.mjs "/nova-api/files/{fileId}"
+   ```
+   Key fields: `source_url`, `meta` (original share URI), `source_id`, `folder.title`, the three statuses.
+3. **If `source_url` is set, it was a LINK IMPORT — probe what a server-side fetch actually gets** (you have Bash + open egress; you already curl Sentry). A gated/expired source returns an HTML page, not media:
+   ```bash
+   /usr/local/bin/node -e 'fetch("SOURCE_URL",{redirect:"manual"}).then(r=>console.log(r.status, r.headers.get("content-type")))'
+   ```
+   `content-type: text/html` (or a redirect to a login/passcode page) instead of `video/*` = **the platform fetched HTML, not the file → `media_failed`.** This is the root cause; report it.
+
+**Gated sources that fail link-import this way** (the fetch has no auth/passcode/cookie the browser had):
+Zoom `/rec/download/` and `/rec/share/` (passcode-gated, expire), Google Drive share links, Dropbox `?dl=0`
+pages, any "sign in to view" URL. **Fix (self-serve): download the file to the computer, then upload the
+FILE directly** (the TUS path) instead of pasting the link — a customer whose link imports fail will usually
+have OTHER files that succeeded, and those will be direct uploads. Verify that contrast in their file list
+before answering.
+
 ## Step 0: Identify & Resolve All Identifiers
 
 Before doing anything else, scan the input for these patterns and resolve them all in parallel:
