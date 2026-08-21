@@ -95,16 +95,23 @@ e.g. `searchie-a1b2c3d4-e5f6-...` or job/queue UUIDs
 
 These can appear in multiple systems — check all three in parallel:
 
-**Horizon failed job:**
-```
-https://app.membership.io/horizon/failed/{UUID}
-```
-Present this URL directly so the user can open it.
-
-**Horizon job search (API):**
+**Horizon failed job — FETCH IT, don't just link it.** Horizon shares the Nova admin
+session, so `nova-ro.mjs` (the GET-only client) reads Horizon's JSON API directly. Pull
+the actual exception + payload; don't tell the user "I can't reach Horizon" (you can):
 ```bash
-# Horizon doesn't have a public JSON API — use the URL above
+# the specific failed job: full exception, serialized payload (model ids), tags
+/usr/local/bin/node ~/nova-tools/nova-ro.mjs "/horizon/api/jobs/failed/{UUID}"
+# recent failures (paginate with starting_at; -1 = latest page)
+/usr/local/bin/node ~/nova-tools/nova-ro.mjs "/horizon/api/jobs/failed?starting_at=-1"
+# overview + per-queue backlog
+/usr/local/bin/node ~/nova-tools/nova-ro.mjs "/horizon/api/stats"
+/usr/local/bin/node ~/nova-tools/nova-ro.mjs "/horizon/api/workload"
 ```
+The failed-job JSON gives you `name` (the job class, e.g. `App\Jobs\ProcessFileToMedia`),
+the `exception` (culprit + stack), and `payload.tags` like `App\Models\File:4930413` —
+which ties the failure straight to the affected record. That IS the root cause; report it,
+and only give the human `https://app.membership.io/horizon/failed/{UUID}` as a follow-up
+link. (Retry/delete are writes — refused by the client; escalate those to a human.)
 
 **Telescope entry:**
 ```

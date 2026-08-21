@@ -63,7 +63,9 @@ in code**, so you cannot break anything.
 /usr/local/bin/node /Users/brandon/nova-tools/nova-ro.mjs "/nova-api/hubs?viaResource=audiences&viaResourceId={id}&viaRelationship=hubs&relationshipType=belongsToMany"
 # hub owner/team:            .../nova-api/hubs/{id}
 # also: users, teams, subscriptions, prices  →  /nova-api/{resource}?search=…  or  /{id}
-# queue health:              .../horizon/api/stats
+# queue health:              .../horizon/api/stats   (also /horizon/api/workload for per-queue backlog)
+# a FAILED JOB (full exception + payload + tags like App\Models\File:<id>):  .../horizon/api/jobs/failed/{uuid}
+# recent failures:           .../horizon/api/jobs/failed?starting_at=-1   ← Horizon IS fetchable via nova-ro, never say "can't reach Horizon"
 # did an email actually send? subject+recipient+time (absence = it never left our servers):
 /usr/local/bin/node /Users/brandon/nova-tools/telescope-read.mjs mail --to person@example.com
 ```
