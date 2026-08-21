@@ -261,11 +261,12 @@ function createHubspotClient({ token } = {}) {
     const axios = require("axios");
     const fs = require("fs"); const path = require("path");
     const auth = { headers: { Authorization: `Bearer ${token}` }, timeout: 20000 };
-    const out = { senderEmail: "", thread: [], screenshots: [], attachments: [] };
+    const out = { senderEmail: "", thread: [], contactHistory: [], screenshots: [], attachments: [] };
     // 1. customer email (ticket -> contacts)
+    let cid = null;
     try {
       const a = await axios.get(`https://api.hubapi.com/crm/v4/objects/tickets/${id}/associations/contacts`, auth);
-      const cid = ((a.data.results || [])[0] || {}).toObjectId;
+      cid = ((a.data.results || [])[0] || {}).toObjectId;
       if (cid) {
         const c = await axios.get(`https://api.hubapi.com/crm/v3/objects/contacts/${cid}?properties=email`, auth);
         out.senderEmail = (c.data.properties || {}).email || "";
@@ -273,9 +274,11 @@ function createHubspotClient({ token } = {}) {
     } catch {}
     // 2. email thread (text) + collect attachment + inline-image file ids
     const fileIds = new Set();
+    const ticketEmailIds = new Set();
     try {
       const assoc = await axios.get(`https://api.hubapi.com/crm/v4/objects/tickets/${id}/associations/emails`, auth);
       const ids = (assoc.data.results || []).map((r) => r.toObjectId).filter(Boolean).slice(-6);
+      ids.forEach((i) => ticketEmailIds.add(String(i)));
       if (ids.length) {
         const batch = await axios.post("https://api.hubapi.com/crm/v3/objects/emails/batch/read",
           { properties: ["hs_email_text", "hs_email_html", "hs_email_from_email", "hs_email_direction", "hs_timestamp", "hs_attachment_ids"], inputs: ids.map((i) => ({ id: String(i) })) },
@@ -285,6 +288,28 @@ function createHubspotClient({ token } = {}) {
           out.thread.push({ from: p.hs_email_from_email || "", direction: p.hs_email_direction || "", text: (p.hs_email_text || "").slice(0, 4000) });
           for (const fid of (p.hs_attachment_ids || "").split(";")) if (fid.trim()) fileIds.add(fid.trim());
           for (const m of (p.hs_email_html || "").matchAll(/filemanager\/api\/v\d+\/files\/(\d+)\/signed-url/g)) fileIds.add(m[1]);
+        }
+      }
+    } catch {}
+    // 2b. the CONTACT's broader email history across OTHER threads. Cancellations,
+    // prior refunds, and earlier support replies frequently live on a DIFFERENT ticket
+    // than the one in hand — reading only the current thread is exactly what turns a
+    // real cancellation into a false "no cancellation history" (the Vicki case,
+    // 2026-08). Pull the contact's emails, drop the ones already in this ticket's
+    // thread, and hand back a dated timeline so the DA can reconstruct what happened.
+    try {
+      if (cid) {
+        const ca = await axios.get(`https://api.hubapi.com/crm/v4/objects/contacts/${cid}/associations/emails`, auth);
+        const cids = (ca.data.results || []).map((r) => r.toObjectId).filter(Boolean).filter((i) => !ticketEmailIds.has(String(i))).slice(-30);
+        if (cids.length) {
+          const cb = await axios.post("https://api.hubapi.com/crm/v3/objects/emails/batch/read",
+            { properties: ["hs_email_subject", "hs_email_text", "hs_email_from_email", "hs_email_direction", "hs_timestamp"], inputs: cids.map((i) => ({ id: String(i) })) },
+            { headers: { ...auth.headers, "Content-Type": "application/json" }, timeout: 20000 });
+          // hs_timestamp is an ISO string (e.g. "2026-03-18T…Z"), NOT epoch — Date.parse it.
+          const parseTs = (v) => (/^\d+$/.test(v) ? Number(v) : Date.parse(v)) || 0;
+          out.contactHistory = (cb.data.results || [])
+            .map((e) => { const p = e.properties || {}; return { from: p.hs_email_from_email || "", direction: p.hs_email_direction || "", subject: p.hs_email_subject || "", text: (p.hs_email_text || "").replace(/\s+\n/g, "\n").slice(0, 900), ts: parseTs(p.hs_timestamp) }; })
+            .sort((a, b) => a.ts - b.ts);
         }
       }
     } catch {}

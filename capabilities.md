@@ -34,6 +34,25 @@ node ~/mio-da-server/src/dataq.js sentry issues "is:unresolved" --period=14d
 - **Use it for any "how many / compare / what does the data say / billing / trial / churn" question.**
   Never answer those from memory, and when someone pastes figures, verify them against a live query.
 
+### Cancellation / refund / "I was still charged" disputes — the methodology that avoids a false close
+The expensive mistake here is concluding "no cancellation history" from the current ticket alone and closing
+on an unhappy customer (the Vicki case, Aug 2026). Do ALL of this before answering:
+1. **Read the contact's EARLIER emails, not just this ticket.** The ticket-draft context now includes a
+   `THIS CONTACT'S EARLIER EMAILS (OTHER threads)` timeline — a cancellation/refund/prior reply usually
+   lives on a DIFFERENT thread. "Remove me from the program / coaching" **is** a cancellation request even
+   though it's not the words "cancel my subscription."
+2. **Read the Chargebee PLAN NAME for tells, not just status.** `dataq chargebee subscriptions "customer.email[is]=…"`.
+   `notrl` = **no-trial**; a `notrl` plan / a customer who came through the **Accelerator (coaching) program**
+   means the **coaching program and the membership.io subscription are SEPARATE things**. Cancelling the
+   coaching program (an email to the coach) does **NOT** cancel the Chargebee subscription. Look in the
+   history for the rep's unanswered *"you still have an active Membership.io subscription — keep it or cancel
+   too?"* — an unanswered question there is exactly why the $X kept charging.
+3. **Reconstruct the timeline:** when they asked to cancel → what the rep replied → whether the customer
+   ever replied. State it plainly (dates), because it decides whether a refund/goodwill is warranted.
+4. **Never state "no cancellation history" or recommend closing when the customer is unhappy and anything is
+   unresolved.** If the coaching program was cancelled but the subscription was left active on an unanswered
+   question, that customer is owed a response (and usually a goodwill call) — flag it for a human, don't close.
+
 ### A single Sentry issue's stack trace
 `node ~/mio-da-server/src/sentry.js <issueId>` — full detail for one issue (dataq searches/counts, this drills in).
 
