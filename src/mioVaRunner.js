@@ -335,8 +335,8 @@ function describeTool(c) {
 // token is present, because telling the agent to "use dev" when dev is not
 // provisioned is how a run ends in "I have no login details for fkw".
 const WRITE_TARGET = () => (process.env.MIO_BEARER_TOKEN_FKW
-  ? `Work on the DEV environment (fkw) using the dapi() helper and $MIO_BEARER_TOKEN_FKW — that is where EVERY build and test belongs. It cannot reach production or any customer team, so you can write freely. Do NOT use the production token to create, update or delete anything.`
-  : `⚠️ DEV IS NOT PROVISIONED on this server — $MIO_BEARER_TOKEN_FKW is empty. Builds and reproductions are therefore BLOCKED. Report that plainly as your result ("I can't run this: the dev environment isn't configured on the server") and STOP. Do NOT fall back to building on production, and do NOT invent steps you did not run.`);
+  ? `Work on the DEV environment (fkw) using the dapi() helper and $MIO_BEARER_TOKEN_FKW — writes there cannot reach production or any customer team, so prefer it whenever it can show the behaviour.`
+  : `Work on PRODUCTION with the owner token, confined to the TEST SANDBOX hub — hash KrplbarR18 ("Test Environment"), on Brandon's OWN team 66252. That hub is yours to write to freely. Create nothing outside it: no new hubs on a customer team, no edits to a customer's hub, no writes to any hub you did not verify is the sandbox. Confirm the hub hash is KrplbarR18 BEFORE the first write, exactly as you confirm the team.`);
 
 // 🛑 The single most damaging failure mode this server has: the owner token's
 // "current team" is SERVER-SIDE state, and impersonating a customer switches it.
@@ -683,7 +683,18 @@ async function runMioVaAsk(text, opts = {}) {
   // half-built sandbox is worse than a clean failure — so builds never fall back.
   const noFallback = isExec;
   const scope = DEEP_MODES.has(opts.mode) ? "engineer" : "desk";
-  return runMioVaRaw(withLessons(buildAskPrompt(text, { mode: opts.mode }), scope), { ...opts, thinkTokens, timeoutMs, model, stallMs, fallbackText: text, noFallback, cwd: contextDirFor(opts.mode) });
+  const run = runMioVaRaw(withLessons(buildAskPrompt(text, { mode: opts.mode }), scope), { ...opts, thinkTokens, timeoutMs, model, stallMs, fallbackText: text, noFallback, cwd: contextDirFor(opts.mode) });
+  if (!isExec) return run;
+  // Always hand the token back, success or failure. The agent may switch teams
+  // mid-run to read a customer's data; leaving it parked there is what made the
+  // NEXT build land in a live account.
+  const rehome = async () => {
+    try {
+      const { ensureHomeTeam } = require("./teamGuard");
+      await ensureHomeTeam(process.env.MIO_BEARER_TOKEN, (m) => console.log(new Date().toISOString(), "[mioda] post-run", m));
+    } catch (e) { console.log(new Date().toISOString(), "[mioda] post-run team re-home failed: " + e.message); }
+  };
+  return run.then(async (r) => { await rehome(); return r; }, async (e) => { await rehome(); throw e; });
 }
 
 module.exports = { endpointOf, buildPrompt, buildAskPrompt, runMioVaForTicket, runMioVaAsk, runMioVaRaw, describeTool, redact, cleanDraft, extractReply, stripMarkdown, humanizeReply, offersDraft, pickModel, MIOVA_DIR };
