@@ -34,6 +34,9 @@ const log = (...a) => console.log(new Date().toISOString(), "[engineer-worker]",
   } catch (e) { log("status post failed: " + (e.data ? e.data.error : e.message)); }
 
   const onProgress = (msg) => {
+    // Collapse consecutive identical lines — the card only shows the last few,
+    // and repeats of one label crowd out the actions worth seeing.
+    if (msg === steps[steps.length - 1]) return;
     steps.push(msg);
     const now = Date.now();
     if (statusTs && now - lastEdit > 2000) { lastEdit = now; slack.update({ ts: statusTs, text: render() }).catch(() => {}); }

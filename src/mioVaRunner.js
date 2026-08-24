@@ -209,7 +209,43 @@ function redact(s) {
 
 // Friendly, customer-safe one-liner for a tool_use event (NEVER shows raw
 // commands, tokens, or credentials — only what Mio DA is doing, in plain terms).
-function describeBash(cmd) {
+// The concrete call behind a status line: "GET /hubs/KrplbarR18/pages".
+// Deliberately path-only — never headers, never the body, so a bearer token or a
+// customer's password can't ride along into Slack. Query values for anything that
+// looks like a credential are masked; a filter[email] is kept, since that is the
+// bit that tells you WHICH member is being looked at.
+function endpointOf(cmd) {
+  const c = String(cmd);
+  let host = "", path = "";
+  const url = c.match(/https?:\/\/([^\/\s"']+)([^\s"'\\)]*)/);
+  if (url) { host = url[1]; path = url[2] || "/"; }
+  else {
+    const helper = c.match(/\b[sd]?api\s+(?:GET|POST|PUT|PATCH|DELETE)\s+"?(\/[^\s"']+)/i);
+    if (helper) path = helper[1];
+  }
+  if (!path) return "";
+
+  let method = (c.match(/-X\s+([A-Za-z]+)/) || c.match(/\b[sd]?api\s+(GET|POST|PUT|PATCH|DELETE)\b/i) || [])[1];
+  if (!method) method = /(^|\s)(-d\b|--data|--form|-F\b)/.test(c) ? "POST" : "GET";
+  method = method.toUpperCase();
+
+  // Every internal call carries one of these prefixes, so they carry no signal.
+  path = path.replace(/^\/api\/internal\/v2/, "").replace(/^\/api\/v2/, "") || "/";
+  path = path.replace(/([?&](?:token|key|secret|password|signature|access_token|api_key)=)[^&]*/gi, "$1***");
+
+  // Which environment/session, when it isn't the default owner API.
+  let tag = "";
+  if (/^fkw/i.test(host)) tag = "dev ";
+  else if (/^hub-/i.test(host)) tag = "hub ";
+  else if (/member\.dev$/i.test(host)) tag = "v3 ";
+  else if (host && !/^app\.membership\.io$/i.test(host) && !/^$/.test(host)) tag = host.split(".")[0] + " ";
+
+  let out = (method + " " + tag + path).trim();
+  if (out.length > 90) out = out.slice(0, 87) + "…";
+  return out;
+}
+
+function describeBashLabel(cmd) {
   const c = String(cmd);
   const hasCall = /curl|https?:\/\/|\bs?api\b/i.test(c);
 
@@ -260,18 +296,32 @@ function describeBash(cmd) {
   if (hasCall) return writing ? `🔧 Updating Membership.io${who}…` : `🔗 Checking Membership.io${who}…`;
   return "⚙️ Working…";
 }
+// Friendly label + the concrete call, e.g.
+//   "🧩 Building the page's sections… \`PUT /hubs/KrplbarR18/pages/veNL5\`"
+function describeBash(cmd) {
+  const label = describeBashLabel(cmd);
+  const ep = endpointOf(cmd);
+  return ep ? label + " \`" + ep + "\`" : label;
+}
+
 function describeTool(c) {
   const inp = c.input || {};
   switch (c.name) {
     case "Bash": return describeBash(inp.command || "");
     case "Read": {
       const f = String(inp.file_path || "").split(/[\\/]/).pop() || "";
-      if (/agent\.md|api\.md|editor/i.test(f)) return "📖 Reviewing the Membership.io playbook…";
-      return "📄 Reading reference…";
+      if (/agent\.md|api\.md|editor/i.test(f)) return "📖 Reviewing the Membership.io playbook…" + (f ? " \`" + f + "\`" : "");
+      return "📄 Reading reference…" + (f ? " \`" + f + "\`" : "");
     }
     case "WebFetch": return "🌐 Reading a help article…";
-    case "Grep": return "🔎 Searching the playbook…";
-    case "Write": case "Edit": return "✍️ Building in the sandbox…";
+    case "Grep": {
+      const q = String(inp.pattern || "").slice(0, 40);
+      return "🔎 Searching the playbook…" + (q ? " \`" + q + "\`" : "");
+    }
+    case "Write": case "Edit": {
+      const f = String(inp.file_path || "").split(/[\\/]/).pop() || "";
+      return "✍️ Building in the sandbox…" + (f ? " \`" + (c.name === "Edit" ? "EDIT " : "WRITE ") + f + "\`" : "");
+    }
     default: return "⚙️ Working…";
   }
 }
@@ -613,4 +663,4 @@ function runMioVaAsk(text, opts = {}) {
   return runMioVaRaw(withLessons(buildAskPrompt(text, { mode: opts.mode }), scope), { ...opts, thinkTokens, timeoutMs, model, stallMs, fallbackText: text, noFallback, cwd: contextDirFor(opts.mode) });
 }
 
-module.exports = { buildPrompt, buildAskPrompt, runMioVaForTicket, runMioVaAsk, runMioVaRaw, describeTool, redact, cleanDraft, extractReply, stripMarkdown, humanizeReply, offersDraft, pickModel, MIOVA_DIR };
+module.exports = { endpointOf, buildPrompt, buildAskPrompt, runMioVaForTicket, runMioVaAsk, runMioVaRaw, describeTool, redact, cleanDraft, extractReply, stripMarkdown, humanizeReply, offersDraft, pickModel, MIOVA_DIR };

@@ -78,7 +78,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
     let usedTier = null;
     const toolTally = {};
     const answer = await runMioVaAsk(prompt, {
-      onProgress: (a) => steps.push(a), mode,
+      onProgress: (a) => { if (a !== steps[steps.length - 1]) steps.push(a); }, mode,
       resume: resumeSession || undefined,
       onSessionId: (sid) => { capturedSession = sid; },
       onFallback: (t) => { usedTier = t; },
