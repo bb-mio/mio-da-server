@@ -115,6 +115,51 @@ api () {  # api <METHOD> <path> [curl args...]
 }
 ```
 
+### DEV bearer token — `fkw` ⭐ THE DEFAULT TARGET FOR EVERY BUILD AND TEST
+
+> Owner token for the `+testing` account on the **fkw dev environment**. It is scoped to that
+> environment and **cannot touch production or any customer team**, which is exactly why builds
+> belong here. It is supplied to you in the environment as **`MIO_BEARER_TOKEN_FKW`** — you do not
+> need to look for a file. Never echo it.
+
+```bash
+FKW_TOKEN="$MIO_BEARER_TOKEN_FKW"
+
+dapi () {  # DEV api — dapi <METHOD> <path> [curl args...]   (fkw env)
+  local method="$1" path="$2"; shift 2
+  curl -sg -X "$method" "https://fkw1d1yjj47n6gp.membership.io${path}" \
+    -H "Authorization: Bearer $FKW_TOKEN" -H 'accept: application/json' "$@"
+}
+```
+
+The internal API serves **every** endpoint on dev exactly as on prod, so every playbook in `agent.md`
+applies unchanged — just swap `api` → `dapi`. `curl -g` matters: bracket params like
+`?filter[folder_id]=` are curl globs without it and the request silently fails.
+
+| Field | Value |
+|---|---|
+| Account | `brandon.b+testing@membership.io` — user `4007` |
+| Team | `4059` / hash `3MbDmq5` — plan **Scale** |
+| Host | `fkw1d1yjj47n6gp.membership.io` |
+
+🛑 **If `$MIO_BEARER_TOKEN_FKW` is empty, dev is not provisioned on this server.** Say so and stop —
+do NOT silently fall back to building on production. A build on the prod token is a last resort that
+belongs only in the sandbox hub `KrplbarR18`, and only after you have confirmed the team check below.
+
+### 🛑 WHERE WRITES GO — non-negotiable
+
+| What you are doing | Token | Target |
+|---|---|---|
+| **Any build, any test, any reproduction, any destructive probe** | `dapi` / `$FKW_TOKEN` | **dev (fkw)** |
+| Reading customer data, member status, account state | `api` | prod, **read-only** |
+| An answer you will quote to a customer (entitlements, plan gating, UI wording) | `api` | prod, **read-only** — dev's Chargebee catalog diverges |
+| Payments / pricing / checkout | `sapi` | the Stripe account's sandbox hub |
+
+**The prod token is for READS.** If you catch yourself about to create, update or delete something
+with `api`, stop: it almost certainly belongs on `dapi` instead. And before ANY prod write, run the
+team check — the token's current team is server-side state and a previous impersonation can leave it
+pointed at a **customer**. TME (id `3001`, hash `6Mlmnz8`) is off-limits for writes, always.
+
 ### Owner / team context (confirmed)
 
 | Field | Value |

@@ -335,8 +335,8 @@ function describeTool(c) {
 // token is present, because telling the agent to "use dev" when dev is not
 // provisioned is how a run ends in "I have no login details for fkw".
 const WRITE_TARGET = () => (process.env.MIO_BEARER_TOKEN_FKW
-  ? `Work on the DEV environment (fkw) — writes there are authorized and the blast radius is near zero.`
-  : `Work in the PRODUCTION TEST SANDBOX hub (hash KrplbarR18, "Test Environment") on Brandon's OWN team. There is no dev token on this server, so do NOT try to reach fkw or any dev host — you have no credentials for it and the attempt will just fail.`);
+  ? `Work on the DEV environment (fkw) using the dapi() helper and $MIO_BEARER_TOKEN_FKW — that is where EVERY build and test belongs. It cannot reach production or any customer team, so you can write freely. Do NOT use the production token to create, update or delete anything.`
+  : `⚠️ DEV IS NOT PROVISIONED on this server — $MIO_BEARER_TOKEN_FKW is empty. Builds and reproductions are therefore BLOCKED. Report that plainly as your result ("I can't run this: the dev environment isn't configured on the server") and STOP. Do NOT fall back to building on production, and do NOT invent steps you did not run.`);
 
 // 🛑 The single most damaging failure mode this server has: the owner token's
 // "current team" is SERVER-SIDE state, and impersonating a customer switches it.
