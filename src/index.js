@@ -1061,7 +1061,7 @@ async function main() {
           const channel = (raw && (() => { try { return JSON.parse(raw).channel; } catch { return null; } })()) || body.channel.id;
           if (!raw) { await client.chat.postEphemeral({ channel, user: body.user.id, thread_ts: key, text: "That thread's context expired — @mention me on the thread again and I'll re-read it." }).catch(() => {}); return; }
           const { prompt, resume } = JSON.parse(raw);
-          await client.chat.postMessage({ channel, thread_ts: key, text: `🔁 <@${body.user.id}> — writing the steps to reproduce…` });
+          await client.chat.postMessage({ channel, thread_ts: key, text: `🔁 <@${body.user.id}> — reproducing this on the dev environment…` });
           log(`va_replicate for thread ${key}${resume ? " (resume)" : ""}`);
           const usageId = usage.record({ source: "button", action: "va_replicate", user_id: body.user.id, user_name: body.user.name, channel, mode: "replicate", prompt, thread_ts: key });
           enqueueAsk({ prompt, channel, thread_ts: key, mode: "replicate", resume: resume || undefined, log, usageId });

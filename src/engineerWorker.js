@@ -58,6 +58,28 @@ const log = (...a) => console.log(new Date().toISOString(), "[engineer-worker]",
     // Replace the status message with the report header, then post the findings.
     if (statusTs) await slack.update({ ts: statusTs, text: `🔎 *Mio DA — findings* _(${secs()}s)_` }).catch(() => {});
     await slack.post({ text: body, thread_ts: thread_ts || statusTs });
+    // Refresh the thread context the Draft/Replicate buttons read. These findings
+    // SUPERSEDE the earlier answer — without this the buttons keep re-asserting
+    // whatever the first pass said, including anything just disproved.
+    if (thread_ts && findings) {
+      try {
+        const { createStore } = require("./store");
+        const p3 = require("path");
+        const st = createStore(process.env.STORE_PATH || p3.join(__dirname, "..", "data", "state.db"));
+        let ctx = {};
+        try { ctx = JSON.parse(st.getMeta(`draftctx:${thread_ts}`) || "{}"); } catch { ctx = {}; }
+        const prior = String(ctx.prompt || "").split("\n--- LATER INVESTIGATION")[0];
+        const merged = [
+          prior,
+          "",
+          "--- LATER INVESTIGATION — this SUPERSEDES anything above it that conflicts. If it corrects or retracts an earlier claim (a wrong Sentry issue, a wrong endpoint, a wrong cause), the correction WINS: do not repeat the retracted claim. ---",
+          findings,
+        ].join("\n").slice(0, 12000);
+        st.setMeta(`draftctx:${thread_ts}`, JSON.stringify({ prompt: merged, channel, resume: ctx.resume || null }));
+        st.close();
+        log("draftctx refreshed with findings");
+      } catch (e) { log("draftctx refresh failed: " + e.message); }
+    }
     log(`done in ${secs()}s (${(findings || "").length} chars)`);
   } catch (e) {
     usage.finish(usageId, { status: "error", duration_ms: Date.now() - usageStart, error: e.message });

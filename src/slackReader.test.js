@@ -54,3 +54,38 @@ test("formatThread renders author, time and files, and truncates", () => {
   assert.match(out, /\[files: shot\.png\]/);
   assert.match(formatThread(thread, { maxChars: 20 }), /… \(truncated\)$/);
 });
+
+const { messageText } = require("./slackReader");
+
+test("messageText reads a rich CARD body, not just the one-line header", () => {
+  // Shape of a DA findings post: header in text, real content in blocks.
+  const m = {
+    text: ":mag: *Mio DA — findings*",
+    blocks: [
+      { type: "section", text: { type: "mrkdwn", text: "*Root cause:* unguarded row lookup" } },
+      { type: "context", elements: [{ type: "mrkdwn", text: "Confidence: High" }] },
+    ],
+  };
+  const out = messageText(m);
+  assert.match(out, /Root cause/);
+  assert.match(out, /Confidence: High/);
+});
+
+test("messageText reads a forwarded message's attachment", () => {
+  const m = { text: "<@U0AV0N4KMJR>", attachments: [{ author_name: "Kelsey Moss", text: "only 25 contacts at a time" }] };
+  const out = messageText(m);
+  assert.match(out, /Kelsey Moss/);
+  assert.match(out, /25 contacts/);
+});
+
+test("messageText dedupes the attachment text vs blocks overlap", () => {
+  const body = "Hi team, bulk edit is capped at 25";
+  const m = { text: "", attachments: [{ text: body, blocks: [{ type: "section", text: { type: "mrkdwn", text: body } }] }] };
+  assert.equal(messageText(m).split(body).length - 1, 1, "body should appear exactly once");
+});
+
+test("messageText survives empty/odd messages", () => {
+  assert.equal(messageText({}), "");
+  assert.equal(messageText({ text: "", blocks: [], attachments: [] }), "");
+  assert.equal(messageText({ text: "plain" }), "plain");
+});

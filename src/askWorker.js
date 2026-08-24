@@ -163,7 +163,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
             const sess = store.getMeta(`chatsession:${thread_ts}`) || null;
             store.setMeta(`draftctx:${thread_ts}`, JSON.stringify({ prompt: prompt.slice(0, 8000), channel, resume: sess || null }));
             store.close();
-            blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: "Want the customer-facing reply, or the steps to reproduce this? →" }] });
+            blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: "Want the customer-facing reply, or should I try to reproduce it? →" }] });
             actions.push(
               { type: "button", text: { type: "plain_text", text: "✅ Yes, draft it", emoji: true }, action_id: "va_draft", value: thread_ts, style: "primary" },
               { type: "button", text: { type: "plain_text", text: "🔁 Replicate this", emoji: true }, action_id: "va_replicate", value: thread_ts },

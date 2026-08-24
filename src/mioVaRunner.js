@@ -11,7 +11,7 @@ const MIOVA_DIR = process.env.MIOVA_DIR || "C:\\mio-surface-server\\mio-va";
 // context and is entered deliberately.
 const DESK_DIR = process.env.DESK_DIR || require("path").join(__dirname, "..", "desk");
 // Modes that genuinely need the endpoint bible + sandbox playbooks.
-const DEEP_MODES = new Set((process.env.DEEP_MODES || "research,execute").split(",").map((m) => m.trim()));
+const DEEP_MODES = new Set((process.env.DEEP_MODES || "research,execute,replicate").split(",").map((m) => m.trim()));
 const contextDirFor = (mode) => (DEEP_MODES.has(mode) ? MIOVA_DIR : DESK_DIR);
 const AGENT = `${MIOVA_DIR}\\agent.md`;
 const TIMEOUT_MS = Number(process.env.MIOVA_TIMEOUT_MS || 12 * 60 * 1000);
@@ -61,6 +61,7 @@ const INVESTIGATION_SIGNAL = /\b(oops|searchie-|stack\s?trace|error|broken|corru
 function pickModel(mode, text = "", ticket = null) {
   if (mode === "research") return OPUS;          // deep-dive ask
   if (mode === "execute") return EXEC_MODEL;      // mechanical sandbox build (own knob)
+  if (mode === "replicate") return EXEC_MODEL;    // drives the UI to reproduce — same shape as a build
   if (mode === "community") return HAIKU;         // short one-off relay
   if (ticket) return SONNET;                      // a support ticket is >= surface work
   const t = String(text || "");
@@ -337,9 +338,14 @@ function buildAskPrompt(text, { mode } = {}) {
   if (mode === "replicate") {
     return [
       MIOVA_CORE(mode),
-      `A support agent needs the STEPS TO REPRODUCE the issue described in this Slack thread — so support/engineering can see it happen for themselves.`,
-      `Base them on the thread below. You MAY do quick READ-ONLY checks (api()/sapi()) to confirm the exact state/preconditions, but make NO writes and do NOT contact the customer.`,
-      `Write a NUMBERED list of precise reproduction steps: (1) the preconditions/state needed first (account type, plan/tier, hub, membership status, device/browser if it matters), then (2) the exact UI actions a person takes, in order, then (3) the EXPECTED result vs the ACTUAL (buggy) result. Plain UI language — the exact clicks/screens a normal user sees; NO API endpoints, HTTP methods, JSON, field names, internal IDs, or code. Keep it tight and skimmable. If a precondition can't be reproduced without specific data, say what data is needed. ${MIOVA_FMT}`,
+      `A support agent needs this issue REPRODUCED. Do not just describe it — go and ACTUALLY REPRODUCE it, then report what happened.`,
+      `WHERE: reproduce on the DEV environment (fkw) — writes there are authorized and the blast radius is near zero. NEVER reproduce on a customer\u0027s hub, never on production data, never contact the customer. If the bug only manifests with a specific customer\u0027s data you cannot recreate on dev, say so and stop rather than touching their account.`,
+      `HOW: pick the tool that can actually observe the failure. A UI or client-side bug (a button that errors, a grid that breaks, a page that will not save) will NOT show up through api()/sapi() — drive a real browser for those. A data/permission/entitlement bug is confirmable with read-only API checks. Set up whatever preconditions the bug needs first (enough records, the right plan/tier, the right membership state).`,
+      `THEN REPORT, in this order:`,
+      `1. *Verdict* — one of: ✅ Reproduced / ❌ Not reproduced / ⚠️ Could not test. If Could not test, say exactly what blocked you (missing data, needs a real customer account, needs a plan tier you cannot set) — never pad it out with steps you did not run.`,
+      `2. *What I observed* — what you actually saw: the error text, which step it broke on, what the screen did. If you reproduced it, this is your evidence; quote the real message rather than paraphrasing it.`,
+      `3. *Steps to reproduce* — a NUMBERED list, but ONLY the steps you actually performed and confirmed. Preconditions first (account type, plan/tier, hub, membership status, how much data is needed), then the exact UI actions in order, then EXPECTED vs ACTUAL. If a step was assumed rather than run, mark it clearly as unverified.`,
+      `Plain UI language throughout — the exact clicks and screens a normal user sees. NO API endpoints, HTTP methods, JSON, field names, internal IDs, or code. Be honest about a negative result: "I could not make this happen" is a genuinely useful finding and far better than inventing steps that look plausible. If the thread contains a later investigation that CORRECTED an earlier claim, follow the correction — never repeat a retracted cause or a Sentry issue that was ruled out. ${MIOVA_FMT}`,
       ``,
       `Thread / issue:`,
       text,
@@ -594,7 +600,8 @@ function runMioVaForTicket(ticket, opts = {}) {
 // Free-form ask (/mio-da): raw answer, no preamble-stripping. opts.mode selects
 // answer (default) / research / execute framing; execute gets a tight thinking cap.
 function runMioVaAsk(text, opts = {}) {
-  const isExec = opts.mode === "execute";
+  // "long run" = does real work with tools, not just writes text.
+  const isExec = opts.mode === "execute" || opts.mode === "replicate";
   const thinkTokens = isExec ? EXEC_THINKING : MAX_THINKING;
   const timeoutMs = isExec ? EXEC_TIMEOUT : TIMEOUT_MS;
   const model = opts.model || pickModel(opts.mode, text);

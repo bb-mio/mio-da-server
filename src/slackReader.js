@@ -38,6 +38,49 @@ function parsePermalinks(text) {
   return out;
 }
 
+// A message's visible content is NOT necessarily in m.text. Anything posted as a
+// rich card — which is every message the DA itself posts — carries a one-line
+// header in m.text ("Mio DA — findings") and the actual body in blocks/attachments.
+// Reading m.text alone makes a thread of DA cards look empty, which is exactly
+// what happened when we tried to read back an investigation thread.
+function blockText(b) {
+  if (!b || typeof b !== "object") return "";
+  const out = [];
+  if (typeof b.text === "string") out.push(b.text);
+  else if (b.text && typeof b.text.text === "string") out.push(b.text.text);
+  if (typeof b.alt_text === "string") out.push(b.alt_text);
+  for (const key of ["elements", "fields", "blocks", "accessory"]) {
+    const v = b[key];
+    if (Array.isArray(v)) out.push(...v.map(blockText));
+    else if (v) out.push(blockText(v));
+  }
+  return out.filter(Boolean).join(" ");
+}
+
+// Everything readable in one message, de-duplicated: a card's body routinely
+// appears in BOTH attachment.text and attachment.blocks, and echoing it twice
+// wastes the char budget on a thread that is already long.
+function messageText(m) {
+  const parts = [m.text];
+  parts.push(...(m.blocks || []).map(blockText));
+  for (const a of m.attachments || []) {
+    parts.push(a.author_name, a.title, a.text || a.fallback);
+    parts.push(...(a.blocks || []).map(blockText));
+  }
+  const seen = new Set();
+  return parts
+    .map((p) => String(p || "").replace(/\s+/g, " ").trim())
+    .filter((p) => {
+      if (!p || seen.has(p)) return false;
+      // Drop a fragment already contained in something we kept (the common
+      // attachment.text vs attachment.blocks overlap).
+      for (const s of seen) if (s.includes(p)) return false;
+      seen.add(p);
+      return true;
+    })
+    .join(" | ");
+}
+
 // Render in the SERVER's local timezone, not UTC, so timestamps line up with
 // what Brandon sees in the Slack client when he cross-checks a quote.
 function localStamp(ts) {
@@ -95,7 +138,7 @@ function createSlackReader({ userToken, botToken, log = () => {} } = {}) {
     const out = [];
     for (const m of messages) {
       const who = m.user ? await resolveUser(m.user) : (m.username || m.bot_id || "message");
-      const text = (await humanizeMentions(m.text)).replace(/\s+/g, " ").trim();
+      const text = (await humanizeMentions(messageText(m))).replace(/\s+/g, " ").trim();
       const files = (m.files || []).map((f) => f.name).filter(Boolean);
       out.push({ ts: m.ts, at: localStamp(m.ts), who, text, files });
     }
@@ -146,4 +189,4 @@ async function fetchLinkedSlackThreads(text, reader, log, { skip = [], maxThread
     : "";
 }
 
-module.exports = { createSlackReader, parsePermalinks, formatThread, fetchLinkedSlackThreads };
+module.exports = { createSlackReader, parsePermalinks, formatThread, fetchLinkedSlackThreads, messageText, blockText };
