@@ -131,6 +131,20 @@ email. This is the single most useful Nova move; do it before ever saying you la
 (inline screenshots are only in the HTML) → `/filemanager/api/v3/files/{id}/signed-url` → `curl -o`.
 Full recipe in `mio-va/CLAUDE.md`.
 
+### Any Slack thread, from its link — `slackReader`
+If a message contains a Slack permalink (`…slack.com/archives/<CHANNEL>/p<ts>`), **the thread is already
+fetched for you** and appended to your prompt as a `--- SLACK THREAD … ---` block. Read it there. Do not
+try to call Slack yourself. Works for a link to a reply too (it climbs to the parent and pulls the whole
+conversation), and for any channel Brandon can see, including private ones.
+
+- Authors are resolved to real names, `<@U…>` mentions are rewritten inline, and attachment filenames are listed.
+- Two tokens, on purpose: `SLACK_USER_TOKEN` reads the thread (the **bot** token only sees channels the app was
+  invited to, so it 404s on most links), `SLACK_BOT_TOKEN` resolves names (only it carries `users:read`).
+- Capped at 2 threads per request, 60 messages and 6000 chars each.
+- If a thread can't be read you get `COULD NOT READ: <error>` instead of silence — say so rather than
+  answering as though the link wasn't there.
+- Code: `src/slackReader.js`, wired at all three entry points (`/mio-da`, the Ask DA shortcut, `@DA` mention).
+
 ### Community content
 `src/communityScraper.js` — discussions, comments, **replies** (`/comments/{hash}/replies`, a separate
 resource from `/discussions/{hash}/comments`), reactions. Use for "what did this member post / when did

@@ -87,6 +87,13 @@ function enqueueDraft({ ticket, store, log, extraContext, statusTs }) {
 // or thrash the 2-core CPU alongside ticket drafts.
 // Pull any HubSpot ticket links (…/record/0-5/{id}) out of the text and fetch
 // those tickets, so mio-da can analyze a ticket someone pasted into a thread.
+// Links live in a message's ATTACHMENT metadata, not its text. A forwarded Slack
+// message carries the source permalink in from_url/title_link, so harvesting these
+// is what makes a forward expand into the WHOLE source thread rather than just the
+// single shared message. Fed only to fetchLinkedSlackThreads, which ignores any URL
+// that isn't a Slack permalink — so link unfurls never pollute the prompt.
+const attachLinks = (m) => (m.attachments || []).flatMap((a) => [a.from_url, a.title_link, a.original_url]).filter(Boolean).join(" ");
+
 async function fetchLinkedTickets(text, hubspot, log) {
   if (!hubspot) return "";
   const ids = [...new Set([...String(text).matchAll(/record\/0-5\/(\d+)/g)].map((m) => m[1]))].slice(0, 3);
@@ -496,6 +503,7 @@ async function main() {
   const { createSlackClient } = require("./slackClient");
   const { createStore } = require("./store");
   const { createHubspotClient } = require("./hubspotClient");
+  const { createSlackReader, fetchLinkedSlackThreads } = require("./slackReader");
 
   const storePath = process.env.STORE_PATH || path.join(__dirname, "..", "data", "state.db");
   fs.mkdirSync(path.dirname(storePath), { recursive: true });
@@ -515,6 +523,9 @@ async function main() {
   // Tickets: only active when a HubSpot token is configured. Can target a
   // separate channel (SLACK_TICKET_CHANNEL), else the default channel.
   const hubspot = process.env.HUBSPOT_TOKEN ? createHubspotClient() : null;
+  // Reads any Slack thread pasted as a permalink. Deliberately uses the USER
+  // token: the bot only sees channels it was invited to. See src/slackReader.js.
+  const slackReader = process.env.SLACK_USER_TOKEN ? createSlackReader({ log }) : null;
   const chargebee = process.env.CHARGEBEE_API_KEY ? createChargebeeClient() : null;
   const ticketSlack = createSlackClient({ channel: process.env.SLACK_TICKET_CHANNEL, dryRun: DRY_RUN, log });
 
@@ -683,7 +694,8 @@ async function main() {
             source: "slash", action: "/mio-da", user_id: command.user_id, user_name: command.user_name,
             channel: command.channel_name || command.channel_id, mode, prompt, thread_ts,
           });
-          const linked = await fetchLinkedTickets(prompt, hubspot, log);
+          const linked = await fetchLinkedTickets(prompt, hubspot, log) +
+            await fetchLinkedSlackThreads(prompt, slackReader, log);
           enqueueAsk({ prompt: prompt + linked, channel: command.channel_id, thread_ts, responseUrl: command.response_url, mode, log, usageId });
         } catch (e) { log("mio-da command error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
@@ -744,8 +756,10 @@ async function main() {
           const channel = shortcut.channel.id;
           const rootTs = (shortcut.message && (shortcut.message.thread_ts || shortcut.message.ts)) || shortcut.message_ts;
           let context = "";
+          let linkHarvest = "";
           try {
             const rep = await client.conversations.replies({ channel, ts: rootTs, limit: 50 });
+            linkHarvest = (rep.messages || []).map(attachLinks).filter(Boolean).join(" ");
             context = (rep.messages || [])
               .map((m) => `${m.user ? "<@" + m.user + ">" : (m.username || "message")}: ${String(m.text || "").replace(/\s+/g, " ").trim()}`)
               .filter((l) => l.split(": ").slice(1).join(": ").length)
@@ -758,7 +772,8 @@ async function main() {
             "", "--- THREAD ---", context, "--- END THREAD ---",
           ].join("\n");
           log(`ask_mio_va shortcut from ${shortcut.user.id} on thread ${rootTs}`);
-          const linked = await fetchLinkedTickets(context, hubspot, log);
+          const linked = await fetchLinkedTickets(context, hubspot, log) +
+            await fetchLinkedSlackThreads(`${context}\n${linkHarvest}`, slackReader, log, { skip: [`${channel}/${rootTs}`] });
           const usageId = usage.record({ source: "shortcut", action: "ask_mio_va", user_id: shortcut.user.id, user_name: shortcut.user.username, channel, mode: "answer", prompt: context, thread_ts: rootTs });
           enqueueAsk({ prompt: prompt + linked, channel, thread_ts: rootTs, log, usageId });
         } catch (e) { log("ask_mio_va shortcut error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
@@ -842,8 +857,10 @@ async function main() {
           // (3) FIRST turn in this thread → read it once to seed context; the worker
           //     captures + stores a session id so later pings take path (2).
           let context = "";
+          let linkHarvest = "";
           try {
             const rep = await client.conversations.replies({ channel, ts: rootTs, limit: 50 });
+            linkHarvest = (rep.messages || []).map(attachLinks).filter(Boolean).join(" ");
             context = (rep.messages || [])
               .filter((m) => m.ts !== statusTs) // drop our own "Requesting…" placeholder
               .map((m) => {
@@ -858,7 +875,8 @@ async function main() {
           } catch {}
           let communityFull = "";
           try { const ph = store.communityPostForThread(rootTs); if (ph) communityFull = await fetchFullCommunityThread(scraper, ph); } catch (e) { log("community thread fetch failed: " + e.message); }
-          const linked = await fetchLinkedTickets(`${event.text}\n${context}`, hubspot, log);
+          const linked = await fetchLinkedTickets(`${event.text}\n${context}`, hubspot, log) +
+            await fetchLinkedSlackThreads(`${event.text}\n${attachLinks(event)}\n${context}\n${linkHarvest}`, slackReader, log, { skip: [`${channel}/${rootTs}`] });
           const prompt = [
             effectiveAsk ? `A support agent mentioned me in this Slack thread and asked / forwarded: "${effectiveAsk}"` : `A support agent mentioned me in this Slack thread and wants an analysis.`,
             context ? `Use the thread below as context — summarize the issue, answer the question / do the analysis, and give a clear recommendation or next steps.`
