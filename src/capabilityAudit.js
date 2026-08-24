@@ -25,6 +25,7 @@ const WIRED = [
   { name: "community scraper", file: "src/communityScraper.js", token: "communityScraper" },
   { name: "HubSpot ticket/attachment reads", file: "src/hubspotClient.js", token: "HUBSPOT_TOKEN" },
   { name: "Slack thread reader (permalink → transcript)", file: "src/slackReader.js", token: "slackReader" },
+  { name: "team guard (no writes on a customer team)", file: "src/teamGuard.js", token: "teamGuard" },
 ];
 
 // Contexts that must each be able to SEE the registry (they are separate loads).

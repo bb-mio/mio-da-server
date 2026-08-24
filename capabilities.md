@@ -175,6 +175,29 @@ curl -s -m 90 -X POST http://127.0.0.1:8790/read -H 'Content-Type: application/j
 
 ## ACT — things you are allowed to change
 
+### 🛑 BEFORE ANY WRITE — check which TEAM the token is on
+The owner token carries a **current team** as server-side state that persists between calls, and
+reading a customer's data (impersonation, screenshots, access checks) switches it to **their** team.
+A build started in that state creates hubs **inside a live customer account**. This has happened:
+on 2026-08-24 the token was found parked on **TME** with a stray "DupRich test" hub on it.
+
+```bash
+# 1. check  (NOTE: /me is NOT data-wrapped — read .current_team_id at the top level)
+curl -s https://app.membership.io/api/v2/me -H "Authorization: Bearer $MIO_BEARER_TOKEN" \
+     -H 'User-Agent: Mozilla/5.0' | python3 -c 'import sys,json;d=json.load(sys.stdin);print(d["current_team_id"], d["current_team_hash"])'
+# 2. if it is not 66252, switch home and re-check
+curl -s -X PUT https://app.membership.io/api/internal/v2/teams/V53nWL8/switch -H "Authorization: Bearer $MIO_BEARER_TOKEN"
+```
+
+- **Home team = `66252` / `V53nWL8`.** Writes happen there (or on the sandbox hub `KrplbarR18`), never anywhere else.
+- 🚫 **TME (id `3001`, hash `6Mlmnz8`) is OFF-LIMITS for writes.** Live customer account, real members.
+- If you switch teams to READ, **switch back before your next write**.
+- A plain `403` on these calls is the edge **bot filter**, not auth — send a browser `User-Agent` and retry.
+- Code-side this is enforced by `teamGuard` (`src/teamGuard.js`): write-capable runs call `ensureHomeTeam()`
+  and abort if it cannot confirm, and `withTeam()` restores the previous team even when the body throws.
+  The guard cannot see the curl **you** run, so the check above is still yours to do.
+
+
 ### Unsubscribe a member from community notifications ✅ desk + deep
 Same call with `/write` and the flags. Run it for **both** hubs — prefs are per member **per hub**:
 

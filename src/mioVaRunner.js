@@ -330,6 +330,19 @@ function describeTool(c) {
 //   answer   — a direct question; answer it.
 //   research — a BUILD request; research + propose a plan, make NO writes.
 //   execute  — an approved plan; do the sandbox build.
+// Where a write-capable run is allowed to happen. The DEFAULT is deliberately
+// derived from what this SERVER actually has: fkw is only offered when an fkw
+// token is present, because telling the agent to "use dev" when dev is not
+// provisioned is how a run ends in "I have no login details for fkw".
+const WRITE_TARGET = () => (process.env.MIO_BEARER_TOKEN_FKW
+  ? `Work on the DEV environment (fkw) — writes there are authorized and the blast radius is near zero.`
+  : `Work in the PRODUCTION TEST SANDBOX hub (hash KrplbarR18, "Test Environment") on Brandon's OWN team. There is no dev token on this server, so do NOT try to reach fkw or any dev host — you have no credentials for it and the attempt will just fail.`);
+
+// 🛑 The single most damaging failure mode this server has: the owner token's
+// "current team" is SERVER-SIDE state, and impersonating a customer switches it.
+// A build started in that state creates hubs inside a LIVE CUSTOMER ACCOUNT.
+const TEAM_RULE = `🛑 TEAM SAFETY — read before you create ANYTHING. The owner token has a "current team" that persists between calls, and reading a customer's data can leave it pointed at THEIR team. Before you create, update or delete anything, check GET /api/v2/me and confirm current_team_id is 66252 (Brandon's own team). If it is not, switch with PUT /api/internal/v2/teams/V53nWL8/switch and re-check before continuing. NEVER create or modify anything while the token is on a customer team. The TME team (id 3001, hash 6Mlmnz8) is ABSOLUTELY OFF-LIMITS for writes — it is a live customer account with real members; a stray hub there is visible to them. If you switch teams to READ something, switch back before your next write. If you cannot confirm the team, STOP and say so rather than guessing.`;
+
 const MIOVA_CORE = (mode) =>
   (DEEP_MODES.has(mode)
     ? `You are Mio DA, on the DEEP surface. Your CORE instructions (persona, Safety Contract, credentials + api()/sapi() helpers, sandbox) are ALREADY LOADED in your context from CLAUDE.md — follow them exactly. The full build playbooks + endpoint bible are in agent.md in ${MIOVA_DIR} (indexed at the bottom of CLAUDE.md); grep or Read ONLY the relevant SECTION when you need specifics — never read the whole file.`
@@ -356,6 +369,7 @@ function buildAskPrompt(text, { mode } = {}) {
   if (mode === "execute") {
     return [
       MIOVA_CORE(mode),
+      TEAM_RULE,
       `You run HEADLESS — there is NO human to answer you during the build. Do NOT ask ANY clarifying questions and do NOT wait for confirmation; the plan is already approved. For anything unspecified, pick a sensible default and proceed: build in the SANDBOX test hub (KrplbarR18) unless the plan names another sandbox hub; if referenced playlists/files/segments/media don't exist yet, CREATE simple sample ones; use a plain text or placeholder block for unspecified media; use the sandbox's own plans/tiers for any gating. Note your assumptions in the final one-line summary. Just BUILD it now.`,
       `The support agent APPROVED the build plan below (written in plain UI terms). FOLLOW IT EXACTLY, step by step — perform each step in the SANDBOX via the internal API, using your playbook to map each UI action to the right endpoint. Do NOT re-plan or re-research the approach — just execute it. Act immediately; keep thinking to a minimum. Be EFFICIENT: capture each new id/hash from the create response and reuse it; do NOT re-GET or re-verify after every write — do ONE verification pass at the very end. Batch where the API allows (e.g. build all page sections in a single declarative call). Known gotcha: if a create call returns 500 but the item is actually created (per your playbook), treat that 500 as success and continue.`,
       `RESILIENCE: if a single API call fails (401/403/429/500 etc.), do NOT abandon the build or claim your token is invalid — re-source the token from your playbook and retry that exact call once; if it still fails, note it, skip that one step, and CONTINUE the rest of the plan. Never stop to ask the human for a token. Report anything you couldn't finish at the very end.`,
@@ -389,7 +403,8 @@ function buildAskPrompt(text, { mode } = {}) {
     return [
       MIOVA_CORE(mode),
       `A support agent needs this issue REPRODUCED. Do not just describe it — go and ACTUALLY REPRODUCE it, then report what happened.`,
-      `WHERE: reproduce on the DEV environment (fkw) — writes there are authorized and the blast radius is near zero. NEVER reproduce on a customer\u0027s hub, never on production data, never contact the customer. If the bug only manifests with a specific customer\u0027s data you cannot recreate on dev, say so and stop rather than touching their account.`,
+      `WHERE: ${WRITE_TARGET()} NEVER reproduce on a customer\u0027s hub, never on their production data, never contact the customer. If the bug only manifests with a specific customer\u0027s data you cannot recreate safely, say so and stop rather than touching their account.`,
+      TEAM_RULE,
       `HOW: pick the tool that can actually observe the failure. A UI or client-side bug (a button that errors, a grid that breaks, a page that will not save) will NOT show up through api()/sapi() — drive a real browser for those. A data/permission/entitlement bug is confirmable with read-only API checks. Set up whatever preconditions the bug needs first (enough records, the right plan/tier, the right membership state).`,
       `THEN REPORT, in this order:`,
       `1. *Verdict* — one of: ✅ Reproduced / ❌ Not reproduced / ⚠️ Could not test. If Could not test, say exactly what blocked you (missing data, needs a real customer account, needs a plan tier you cannot set) — never pad it out with steps you did not run.`,
@@ -649,9 +664,17 @@ function runMioVaForTicket(ticket, opts = {}) {
 
 // Free-form ask (/mio-da): raw answer, no preamble-stripping. opts.mode selects
 // answer (default) / research / execute framing; execute gets a tight thinking cap.
-function runMioVaAsk(text, opts = {}) {
+async function runMioVaAsk(text, opts = {}) {
   // "long run" = does real work with tools, not just writes text.
   const isExec = opts.mode === "execute" || opts.mode === "replicate";
+  // A write-capable run must start on the home team. The shared token's team is
+  // server-side state, so a previous impersonation can leave it on a customer —
+  // and then a build lands in THEIR account. Fail closed rather than guess.
+  if (isExec) {
+    const { ensureHomeTeam } = require("./teamGuard");
+    const ok = await ensureHomeTeam(process.env.MIO_BEARER_TOKEN, (m) => console.log(new Date().toISOString(), "[mioda]", m));
+    if (!ok) throw new Error("team guard: refusing to run a write-capable job — could not confirm the token is on the home team");
+  }
   const thinkTokens = isExec ? EXEC_THINKING : MAX_THINKING;
   const timeoutMs = isExec ? EXEC_TIMEOUT : TIMEOUT_MS;
   const model = opts.model || pickModel(opts.mode, text);

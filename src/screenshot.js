@@ -66,11 +66,20 @@ async function mintMagicLink({ audience, hub, team }) {
   const token = process.env.MIO_BEARER_TOKEN;
   if (!token) throw new Error("MIO_BEARER_TOKEN not set");
   const H = { Authorization: "Bearer " + token, Accept: "application/json" };
+  // Switching team is SERVER-SIDE state on a SHARED token. Leaving it on the
+  // customer's team is how builds ended up inside a live customer account, so
+  // always hand it back — including when impersonation throws.
+  const { HOME_TEAM_HASH } = require("./teamGuard");
+  const restore = async () => { await fetch(`${MIO_HOST}/api/internal/v2/teams/${HOME_TEAM_HASH}/switch`, { method: "PUT", headers: H }).catch(() => {}); };
   if (team) await fetch(`${MIO_HOST}/api/internal/v2/teams/${team}/switch`, { method: "PUT", headers: H }).catch(() => {});
-  const r = await fetch(`${MIO_HOST}/api/audience/${audience}/impersonate/${hub}`, { method: "POST", headers: H });
-  const body = (await r.text()).trim().replace(/^"|"$/g, "");
-  if (!/^https?:\/\//.test(body)) throw new Error(`impersonate failed (HTTP ${r.status}) — likely cross-team (token can't switch to team ${team || "?"})`);
-  return body;
+  try {
+    const r = await fetch(`${MIO_HOST}/api/audience/${audience}/impersonate/${hub}`, { method: "POST", headers: H });
+    const body = (await r.text()).trim().replace(/^"|"$/g, "");
+    if (!/^https?:\/\//.test(body)) throw new Error(`impersonate failed (HTTP ${r.status}) — likely cross-team (token can't switch to team ${team || "?"})`);
+    return body;
+  } finally {
+    if (team) await restore();
+  }
 }
 
 // Click an element by visible text, following either a same-page navigation OR a
