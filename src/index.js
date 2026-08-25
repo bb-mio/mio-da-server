@@ -626,6 +626,39 @@ async function main() {
   // an id → name via the API — we reuse names seen on button/slash/community rows).
   { const n = usage.syncNames(); log(`usage names: seeded ${n.seeded} user(s), backfilled ${n.backfilled} row(s)`); }
 
+  // Nova session keepalive + proactive expiry alert. The 2FA session dies server-side
+  // (the cookie itself is good for 30 days) and the headless Air can't re-2FA itself.
+  // Two jobs, every NOVA_KEEPALIVE_MS: (1) TOUCH the session (nova-recover hits /api/v2/me),
+  // which holds it if the timeout is idle-based and also auto-recovers a stuck
+  // impersonation; (2) the moment a read stops working, PING #mio-da ONCE so it's
+  // re-authed in minutes (reauth.sh) instead of discovered mid-investigation. Each tick
+  // logs the state so we can learn the real lifetime (idle vs absolute) over time.
+  const NOVA_KEEPALIVE_MS = Number(process.env.NOVA_KEEPALIVE_MS || 20 * 60 * 1000);
+  let novaWasDown = false, novaLastOkAt = Date.now();
+  async function novaKeepalive() {
+    const { execFileSync } = require("child_process");
+    const NODE = process.env.NOVA_NODE || "/usr/local/bin/node";
+    const RECOVER = process.env.NOVA_RECOVER || path.join(process.env.HOME || "/Users/brandon", "nova-tools", "nova-recover.mjs");
+    let code = 0, out = "";
+    try { out = execFileSync(NODE, [RECOVER], { timeout: 25000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); }
+    catch (e) { code = e.status || 1; out = String((e.stdout || "") + (e.stderr || "")); }
+    if (code === 0) {
+      const heldMin = Math.round((Date.now() - novaLastOkAt) / 60000);
+      novaLastOkAt = Date.now();
+      if (novaWasDown) { novaWasDown = false; log("Nova session recovered ✅ (keepalive)"); }
+      else log(`Nova keepalive OK (held ${heldMin}m)${/recovered/i.test(out) ? " — auto-recovered a stuck impersonation" : ""}`);
+    } else if (!novaWasDown) {
+      novaWasDown = true;
+      const heldMin = Math.round((Date.now() - novaLastOkAt) / 60000);
+      log(`⚠️  Nova session DOWN after ~${heldMin}m (code ${code}) — alerting #mio-da for re-auth`);
+      try {
+        await ticketSlack.post({ text: "🔑 *Nova session expired* — the DA's cross-team reads (Nova + Horizon) are down. From your Mac, run `~/Documents/Projects/nova-tools/reauth.sh` and enter the OTP to restore it." });
+      } catch (e) { log("nova expiry alert failed: " + e.message); }
+    }
+  }
+  setTimeout(() => { novaKeepalive().catch(() => {}); }, 60 * 1000);       // catch a boot-time expiry within a minute
+  setInterval(() => { novaKeepalive().catch(() => {}); }, NOVA_KEEPALIVE_MS);
+
   if (SEED_ONLY) {
     log("SEED_ONLY: baselining current state (no Slack posts)…");
     const snap = await buildSnapshot(scraper);
