@@ -30,6 +30,9 @@ function newEventsFrom(current, seen) {
           // Present only on threaded replies (buildSnapshot stamps them); a
           // top-level comment leaves these undefined and renders as before.
           parentHash: c.parentHash || null, parentId: c.parentId || null, parentAuthor: c.parentAuthor || null,
+          // The parent comment author's community audience id — lets the mirror
+          // @mention them (via the watch map) when the reply is to a watched agent.
+          parentAudienceId: c.parentAudienceId != null ? c.parentAudienceId : null,
         });
       }
     }

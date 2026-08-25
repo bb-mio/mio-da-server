@@ -60,12 +60,18 @@ function formatPost(event) {
 // flat under the post, so the id has to point at the comment being answered —
 // that is what makes the two lines above visibly refer to the same thing. Showing
 // the reply's own id there links to nothing.
-function formatComment(event, now = Date.now()) {
+function formatComment(event, now = Date.now(), watchMap = null) {
   const own = event.commentId || event.id;
   const parent = event.parentId || event.parentHash;
   const label = (v) => (v ? ` · comment ID \`${v}\`` : "");
-  const lines = [event.parentAuthor
-    ? `Replying to *${event.parentAuthor}*${label(parent)}`
+  // When the reply is to a WATCHED agent, @mention them so they're pinged right
+  // here — this single mirror message stands in for the old separate "replied to
+  // your comment" alert (Brandon, 2026-08-25). Falls back to the plain *name* for
+  // replies to anyone not on the watch map.
+  const parentSlackId = watchMap && event.parentAudienceId != null ? watchMap[String(event.parentAudienceId)] : undefined;
+  const parentName = parentSlackId ? `<@${parentSlackId}>` : (event.parentAuthor ? `*${event.parentAuthor}*` : null);
+  const lines = [parentName
+    ? `Replying to ${parentName}${label(parent)}`
     : `New Reply${label(own)}`];
   if (event.createdAt) {
     const dt = fmtDateLong(event.createdAt);
@@ -142,7 +148,7 @@ function buildCommunityMessage(event) {
   return { attachments: [{ color: spaceColor(event.categoryId), fallback: formatPost(event), blocks: buildCommunityBlocks(event) }] };
 }
 
-async function handleCommunityEvent(event, { slack, store, directory }) {
+async function handleCommunityEvent(event, { slack, store, directory, watchMap = null }) {
   if (event.type === "post") {
     if (store.get(SOURCE, event.id)) return; // already threaded (webhook retry)
     if (directory && event.authorHash && !event.authorEmail) {
@@ -159,7 +165,7 @@ async function handleCommunityEvent(event, { slack, store, directory }) {
       store.set(SOURCE, event.postId, ts);
       thread_ts = ts;
     }
-    await slack.post({ text: formatComment(event), thread_ts, asUser: identityFor(event) });
+    await slack.post({ text: formatComment(event, Date.now(), watchMap), thread_ts, asUser: identityFor(event) });
     // SLA: a moderator/staff reply means our team responded -> mark the parent
     // thread with a checkmark (idempotent; Slack ignores a repeat reaction).
     if (event.isModerator && slack.react) {

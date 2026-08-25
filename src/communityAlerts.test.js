@@ -37,11 +37,19 @@ function fakeScraper() {
   };
 }
 
-const build = (sent, extra = {}) => createAlertPipeline({
-  scraper: fakeScraper(), store: fakeStore(), watchMap: MAP, log: () => {},
-  slack: { post: async (m) => { sent.push(m.text); return { ts: "T1" }; } },
-  mentionGraceMs: 0, ...extra,
-});
+const build = (sent, extra = {}) => {
+  const store = fakeStore();
+  const p = createAlertPipeline({
+    scraper: fakeScraper(), store, watchMap: MAP, log: () => {},
+    slack: { post: async (m) => { sent.push(m.text); return { ts: "T1" }; } },
+    mentionGraceMs: 0, ...extra,
+  });
+  p._store = store; // exposed so tests can assert on REGISTERED alerts
+  return p;
+};
+// Replies are now surfaced by the avatar mirror, not the alert pipeline — so
+// dedupe is measured by how many alerts get REGISTERED, not how many post.
+const registered = (p) => p._store.openAlerts();
 
 // The reply notification carries only ?comment=<parent>; the mention notification
 // carries ?comment=<parent>&reply=<reply>. Different hashes, same event.
@@ -53,18 +61,22 @@ test("reply + mention on the same comment produce ONE alert, not two", async () 
   const p = build(sent);
   await p.onNotification(replyNotif, REMSHAR);
   await p.onNotification(mentionNotif, REMSHAR);
-  const alerts = sent.filter((t) => /replied to your comment|mentioned you/.test(t));
-  assert.strictEqual(alerts.length, 1, `expected 1 alert, got ${alerts.length}:\n${alerts.join("\n")}`);
-  assert.match(alerts[0], /replied to your comment/);
+  // One event = one registered alert, and it's the reply (a reply is mirrored, so
+  // it no longer POSTS here — the mention would have, but it's deduped away).
+  assert.strictEqual(registered(p).length, 1, `expected 1 alert, got ${registered(p).length}`);
+  assert.strictEqual(registered(p)[0].kind, "reply");
+  assert.strictEqual(sent.filter((t) => /replied to your comment|mentioned you/.test(t)).length, 0, "reply is mirrored, must not post an alert");
 });
 
-test("the reply still wins when the mention notification arrives first", async () => {
+test("a reply + its sibling mention still collapse to ONE alert when the mention arrives first", async () => {
   const sent = [];
   const p = build(sent);
   await p.onNotification(mentionNotif, REMSHAR);
   await p.onNotification(replyNotif, REMSHAR);
-  const alerts = sent.filter((t) => /replied to your comment|mentioned you/.test(t));
-  assert.strictEqual(alerts.length, 1);
+  // The invariant is one event = one alert (dedupe). Which of the pair wins the
+  // shared key depends on ordering + the mention grace; the concurrent test covers
+  // the grace path where the reply wins.
+  assert.strictEqual(registered(p).length, 1);
 });
 
 test("concurrent delivery cannot slip both past the dedupe check", async () => {
@@ -72,8 +84,7 @@ test("concurrent delivery cannot slip both past the dedupe check", async () => {
   const p = build(sent);
   // Fire them together, the way Pusher actually delivers them.
   await Promise.all([p.onNotification(replyNotif, REMSHAR), p.onNotification(mentionNotif, REMSHAR)]);
-  const alerts = sent.filter((t) => /replied to your comment|mentioned you/.test(t));
-  assert.strictEqual(alerts.length, 1, `race produced ${alerts.length} alerts`);
+  assert.strictEqual(registered(p).length, 1, `race produced ${registered(p).length} alerts`);
 });
 
 // This is the path that actually produced the duplicate in #mio-da: the poll
@@ -89,9 +100,9 @@ test("the poll backstop emits ONE alert for a reply that also mentions you", asy
       comments: { "9KP2ayMJO0": [{ hash: "PARENT1", audienceId: REMSHAR, authorName: "Remshar", isModerator: true, createdAt: now, mentionedIds: [], mentionedHashes: [] }] },
     },
   });
-  const alerts = sent.filter((t) => /replied to your comment|mentioned you/.test(t));
-  assert.strictEqual(alerts.length, 1, `expected 1 alert, got ${alerts.length}:\n${alerts.join("\n")}`);
-  assert.match(alerts[0], /replied to your comment/);
+  assert.strictEqual(registered(p).length, 1, `expected 1 alert, got ${registered(p).length}`);
+  assert.strictEqual(registered(p)[0].kind, "reply");
+  assert.strictEqual(sent.filter((t) => /replied to your comment/.test(t)).length, 0, "reply is mirrored, must not post an alert");
 });
 
 test("a mention with no reply alongside it still alerts", async () => {
@@ -101,16 +112,17 @@ test("a mention with no reply alongside it still alerts", async () => {
   assert.strictEqual(sent.filter((t) => /mentioned you/.test(t)).length, 1);
 });
 
-test("two different members replying to the same comment both alert", async () => {
+test("two different members replying to the same comment both register (mirrored, not alerted)", async () => {
   const sent = [];
   const p = build(sent);
   await p.onNotification(replyNotif, REMSHAR);
   await p.onNotification({ ...replyNotif, id: "n-reply-2", created_by: "999888" }, REMSHAR);
-  assert.strictEqual(sent.filter((t) => /replied to your comment/.test(t)).length, 2);
+  assert.strictEqual(registered(p).length, 2);
+  assert.strictEqual(sent.filter((t) => /replied to your comment/.test(t)).length, 0, "replies are mirrored, not alerted");
 });
 
 // Resolving an alert has to be VISIBLE — the store knowing is not enough.
-test("answering a reply ticks both the alert and the post card", async () => {
+test("answering a reply ticks the post card (a reply has no alert message of its own)", async () => {
   const sent = [], reacted = [];
   const now = new Date().toISOString();
   const store = fakeStore();
@@ -134,7 +146,7 @@ test("answering a reply ticks both the alert and the post card", async () => {
   await p.onNotification(replyNotif, REMSHAR);
   assert.strictEqual(store.openAlerts().length, 1, "expected one open alert");
   const open = store.openAlerts()[0];
-  assert.ok(open.alertTs, "the alert's own message ts must be stored");
+  assert.strictEqual(open.alertTs, null, "a reply is mirrored, so it has no alert message of its own");
 
   // Now Remshar answers in the community; the next sweep should tick it.
   scraper.fetchReplies = async () => ([
@@ -144,7 +156,6 @@ test("answering a reply ticks both the alert and the post card", async () => {
 
   assert.strictEqual(store.openAlerts().length, 0, "alert should be resolved");
   assert.ok(reacted.some((r) => r.endsWith(":white_check_mark")), `expected a ✅, got ${JSON.stringify(reacted)}`);
-  assert.ok(reacted.includes(`${open.alertTs}:white_check_mark`), "the alert message should be ticked");
   assert.ok(reacted.includes(`${open.threadTs}:white_check_mark`), "the post card should be ticked");
 });
 

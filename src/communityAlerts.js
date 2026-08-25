@@ -134,10 +134,18 @@ function createAlertPipeline({
       alert.actorEmail = await directory.emailFor(alert.actorHash || alert.actorId);
     }
     const threadTs = await ensureThread(alert.postHash);
-    const { ts: alertTs } = await slack.post({ text: watch.alertText(alert), thread_ts: threadTs });
+    // A REPLY is already surfaced by the avatar mirror, which now @mentions the
+    // agent — so don't double-post the "replied to your comment" alert (Brandon,
+    // 2026-08-25). Still REGISTER it so the 12h/24h unanswered nudge + ✅ tracking
+    // keep working (they anchor on the post card thread, not on an alert message).
+    // A @mention has no mirror equivalent, so those still post.
+    let alertTs = null;
+    if (alert.kind !== "reply") {
+      ({ ts: alertTs } = await slack.post({ text: watch.alertText(alert), thread_ts: threadTs }));
+    }
     store.addAlert({ ...alert, threadTs, alertTs });
     if (key) store.mark("calert", key);
-    log(`community alert: ${alert.kind} for ${alert.slackId} on ${alert.postHash}`);
+    log(`community alert: ${alert.kind} for ${alert.slackId} on ${alert.postHash}${alert.kind === "reply" ? " (mirrored, not alerted)" : ""}`);
     return true;
   }
 

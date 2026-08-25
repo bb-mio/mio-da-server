@@ -255,6 +255,7 @@ async function buildSnapshot(scraper) {
                 // same value read off the parent, kept as a fallback.
                 parentId: r.parentId || c.numericId || null,
                 parentAuthor: c.authorName || null,
+                parentAudienceId: c.audienceId != null ? c.audienceId : null,
               });
             }
           } catch (e) {
@@ -272,7 +273,7 @@ async function buildSnapshot(scraper) {
   return { posts, comments };
 }
 
-async function pollOnce({ scraper, slack, store, alerts, directory }) {
+async function pollOnce({ scraper, slack, store, alerts, directory, watchMap }) {
   const snap = await buildSnapshot(scraper);
   const events = newEventsFrom(snap, store);
   // Age gate: anything we are seeing for the FIRST time but which happened long
@@ -295,7 +296,7 @@ async function pollOnce({ scraper, slack, store, alerts, directory }) {
       (toBaseline.length ? ` (posting ${toPost.length}, baselining ${toBaseline.length}${aged.length ? ` — ${aged.length} older than ${maxAgeH}h` : ""})` : ""));
 
   for (const ev of toPost) {
-    await handleCommunityEvent(ev, { slack, store, directory });
+    await handleCommunityEvent(ev, { slack, store, directory, watchMap });
     store.mark(ev.type, ev.id);
     log(`handled ${ev.type} ${ev.id}${ev.postId ? " on " + ev.postId : ""}`);
   }
@@ -1467,7 +1468,7 @@ async function main() {
   log(`mio-surface-server starting (dryRun=${DRY_RUN}, interval=${POLL_INTERVAL_MS}ms, community=${process.env.SLACK_COMMUNITY_CHANNEL || process.env.SLACK_CHANNEL || "#mio-da"}, tickets=${hubspot ? (process.env.SLACK_TICKET_CHANNEL || process.env.SLACK_CHANNEL || "#mio-da") : "off"})`);
   const tick = async () => {
     try {
-      await pollOnce({ scraper, slack, store, alerts, directory });
+      await pollOnce({ scraper, slack, store, alerts, directory, watchMap: communityWatchMap });
     } catch (e) {
       log("community poll error:", e.message);
     }

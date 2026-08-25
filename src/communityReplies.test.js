@@ -28,6 +28,26 @@ test("a threaded reply leads with who it answers, and its own id", () => {
   assert.ok(!/Reply from/.test(text), "the bot username already says who wrote it");
 });
 
+// The one mirror message stands in for the old separate "replied to your comment"
+// alert, so it has to carry the ping itself when the reply is to a watched agent.
+test("a reply to a WATCHED agent @mentions them", () => {
+  const watchMap = { "555": "U0AGENT" };
+  const text = formatComment({
+    author: "Ginny Gane", body: "Thanks, that's perfect!",
+    commentId: 846560, parentAuthor: "Brandon B", parentId: 846559, parentAudienceId: "555",
+  }, Date.now(), watchMap);
+  assert.match(text, /^Replying to <@U0AGENT>/m, "watched agent is @mentioned, not plain-named");
+  assert.ok(!/\*Brandon B\*/.test(text), "no plain name when we can ping");
+  assert.match(text, /comment ID `846559`/, "still shows the parent id");
+});
+
+test("a reply to a non-watched member keeps the plain name", () => {
+  const text = formatComment({
+    author: "X", body: "hi", commentId: 2, parentAuthor: "Some Member", parentId: 1, parentAudienceId: "999",
+  }, Date.now(), { "555": "U0AGENT" });
+  assert.match(text, /^Replying to \*Some Member\*/m);
+});
+
 test("a top-level comment reads as a new reply with its id", () => {
   const text = formatComment({ author: "Karen Monroe", body: "what is Live Members area?", createdAt: "2026-08-12T14:05:40.000Z", commentId: 832767 });
   assert.match(text, /^New Reply/m);
