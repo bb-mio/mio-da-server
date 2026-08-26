@@ -97,6 +97,30 @@ segments/attributes cross-team needs owner-impersonation (`impersonate-view` / i
 NOT a guess. Only after this verification is "it's the creator's content" a valid conclusion — and even then,
 say WHICH rule/attribute is mismatched so they can fix it.
 
+### Refund investigation — GATHER the full dossier (you do NOT decide the refund)
+When asked to look into a possible refund — including by **Refund Detective** (the allowlisted bot; see ACT →
+"answer an allowlisted bot"), whose whole reason for asking is that it has no billing access — your job is to
+**gather every fact the decision hinges on and lay them out; you do NOT recommend or issue the refund.** That
+call belongs to Refund Detective / a human. Resolve the account from the email first, then report these six,
+each on its own labelled line so the agent can parse it (say "none found" / "n/a" for any that come up empty):
+1. **Billing** (Chargebee — `dataq` + the raw API): subscription status/plan/amount, the actual charges
+   (invoices/transactions with dates), **refunds/credit-notes ALREADY issued** (so nobody double-refunds),
+   trial status, and anomalies — duplicate/erroneous charges, a retired-price break, failed-then-retried
+   charges. Feature entitlements if relevant (see the Player V2 note).
+2. **Usage — via Nova ONLY** (Loki is not reachable on this box): did they actually USE what they paid for?
+   Their audience/hub activity, last activity, hubs, uploads/media, engagement level from Nova relationships.
+   "Paid but effectively never used it" vs "heavy user for months" is often the whole decision — state which.
+3. **Cancellation & intent** (HubSpot cross-thread history — see the cancellation-dispute section): did they
+   ask to cancel EARLIER, on any thread, and get left billing? An unanswered rep "want to cancel the
+   subscription too?" is a strong pro-refund fact. Flag the notrl/Accelerator coaching-vs-subscription split.
+4. **A known platform bug that blocked their access — check JIRA** (`jira.js search`): if a tracked SRCH/MIO
+   ticket plausibly matches their symptom + timeframe, they may have paid for something a real bug stopped
+   them using — cite it (`SRCH-1234, status`). "No matching ticket" is also a finding.
+5. **Ticket & goodwill history**: prior refunds, prior complaints, promises made — first ask vs a pattern.
+6. **Timeline**: signup → charge dates → complaint date (so the window/policy can be applied).
+**End with the facts, not a verdict** — e.g. "Decision: for Refund Detective / a human." Do not write "issue
+the refund" or "deny it."
+
 ### A single Sentry issue's stack trace
 `node ~/mio-da-server/src/sentry.js <issueId>` — full detail for one issue (dataq searches/counts, this drills in).
 
