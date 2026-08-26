@@ -29,11 +29,16 @@ headless Slack context your ENTIRE reply is these four short lines and nothing e
 - *Root cause:* one or two plain sentences.
 - *Evidence:* concrete pointers only, as a short reference list (Sentry issue id/URL, `file.php:line`, commit sha) — NOT pasted code.
 - *Suggested fix:* the change as a recommendation, or "needs a human for X (DB / Loki / Nova)".
+- *Jira:* the result of a `jira.js search` for THIS issue (Step 1b). One of:
+  · *Possibly related to SRCH-1234 (In Progress)* — one line on how it MATCHES and how it DIFFERS, and whether it's the SAME bug or just similar (so a human can decide to link vs file). List up to 2-3 if several are close.
+  · *No open ticket found — recommend filing:* `<proposed one-line SRCH title>` — ONLY if it's a genuine, reproducible PLATFORM bug that's customer-impacting and not config / user-error / expected behaviour. Add a severity read (blocking / degraded / cosmetic).
+  · *No ticket needed* — one line why (config, user error, one-off, not reproducible, or a CLOSED SRCH-xxxx that already covers it → flag as possible regression).
+  You do NOT create or transition Jira issues — this is a recommendation for a human. If Jira was unreachable, say "Jira not checked" rather than guessing.
 - *Confidence:* high / medium / low.
 
-HARD RULES: no preamble, no headings beyond those four labels, NO pasted code snippets,
+HARD RULES: no preamble, no headings beyond those five labels, NO pasted code snippets,
 NO stack-trace dumps, NO identifier lists, NO "Source Context" block. Keep the whole
-reply under ~1200 characters. Straight quotes only, no em-dashes, no emojis.
+reply under ~1500 characters. Straight quotes only, no em-dashes, no emojis.
 
 ---
 
