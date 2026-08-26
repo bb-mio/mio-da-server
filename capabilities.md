@@ -107,9 +107,14 @@ each on its own labelled line so the agent can parse it (say "none found" / "n/a
    (invoices/transactions with dates), **refunds/credit-notes ALREADY issued** (so nobody double-refunds),
    trial status, and anomalies — duplicate/erroneous charges, a retired-price break, failed-then-retried
    charges. Feature entitlements if relevant (see the Player V2 note).
-2. **Usage — via Nova ONLY** (Loki is not reachable on this box): did they actually USE what they paid for?
-   Their audience/hub activity, last activity, hubs, uploads/media, engagement level from Nova relationships.
-   "Paid but effectively never used it" vs "heavy user for months" is often the whole decision — state which.
+2. **Usage — via Nova ONLY** (Loki isn't on this box): pull the **TEAM record** (`/nova-api/teams/{teamId}`) —
+   that's the usage goldmine, and it DOES carry the timestamps users/audiences don't. Read `created_at`
+   (account age), **`updated_at` = last account activity — your last-login proxy** (don't say "Nova has no
+   last-login"; it's here, on the TEAM), `quota_used` vs `quota` (how much media they've actually processed),
+   the plan, and the computed "Total Videos Uploaded / Total Hours" stat. Old `created_at` + stale
+   `updated_at` + near-zero `quota_used`/uploads = "paid for years, effectively never used it" — a strong
+   pro-refund fact. Note: these fields are exposed as Nova field *attributes* on the team resource (grep the
+   dumped fields, not the raw JSON keys). State the usage level plainly with the actual dates/numbers.
 3. **Cancellation & intent** (HubSpot cross-thread history — see the cancellation-dispute section): did they
    ask to cancel EARLIER, on any thread, and get left billing? An unanswered rep "want to cancel the
    subscription too?" is a strong pro-refund fact. Flag the notrl/Accelerator coaching-vs-subscription split.
@@ -194,6 +199,7 @@ email. This is the single most useful Nova move; do it before ever saying you la
 ```
 - **General technique = relationship traversal:** `/nova-api/{target}?viaResource={parent}&viaResourceId={id}&viaRelationship={rel}&relationshipType={hasMany|belongsToMany}`. Chain it: user→teams→hubs→audiences→prices. This is how you turn an email (all a ticket usually gives) into the exact hub/member/subscription ids.
 - On a hub row, **`paymentgateway` set = they're monetizing** (billing/cancel tickets are real); null = free hub. `created_at` dates the hub.
+- 🕒 **The TEAM record (`/nova-api/teams/{id}`) is where account activity + usage live** — it exposes `created_at` (account age), **`updated_at` (last account activity — use this as the "last login / are they active" proxy)**, `quota_used`/`quota` (media actually processed), the plan, and a computed "Total Videos Uploaded / Total Hours". Users and audiences do NOT carry these timestamps, so never conclude "Nova has no last-login" — pull the team.
 - ⚠️ **"Why don't I see the Billing tab?" — EXACT gate (code-verified 2026-08-17, Profile.vue:26).** The member **"Billing"** item (Stripe Customer Portal, member self-service) renders iff `audience.is_billable && hub.hasBillingPortal`:
   - **`is_billable` = `!empty(customer_id)`** — the member has a payment-gateway **customer record** on THIS hub (the `audience↔payment_gateway` pivot `customer_id`, or legacy `billing_customer_id`). I.e. they have EVER been a billing customer here. **NOT** gated on active-subscription status — a *cancelled* member who keeps a `customer_id` still sees Billing. **NOT** role/permission based.
   - **`hasBillingPortal` = `meta.payments.billingPortalEnabled`** (Payments → Billing Options → Billing Access toggle).
