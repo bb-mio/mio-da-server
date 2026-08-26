@@ -817,7 +817,12 @@ async function main() {
       // reads the whole thread as context, does the analysis, and replies in-thread.
       boltApp.event("app_mention", async ({ event, client }) => {
         try {
-          if (event.bot_id || event.subtype) return; // ignore bots / edits
+          // Ignore bots + edits — EXCEPT an allowlisted bot (e.g. Zyra's Refund Detective,
+          // bot user U0BSF6GBPBR), which may query the DA for billing/usage/ticket data it
+          // can't reach itself. Allowlist = DA_BOT_ALLOWLIST (comma-separated bot USER ids).
+          const BOT_ALLOW = (process.env.DA_BOT_ALLOWLIST || "").split(",").map((s) => s.trim()).filter(Boolean);
+          const fromAllowedBot = (!!event.bot_id || !!event.bot_profile) && BOT_ALLOW.includes(event.user);
+          if (!fromAllowedBot && (event.bot_id || event.subtype)) return; // ignore other bots / edits
           const ask = String(event.text || "").replace(/<@[A-Z0-9]+>/g, "").trim(); // strip mentions → the prompt
           // A forwarded/shared Slack message rides in as an ATTACHMENT (author + text),
           // not as message text — so "@DA <forwarded message>" looks empty unless we
@@ -827,6 +832,16 @@ async function main() {
           const effectiveAsk = ask || forwarded;
           const channel = event.channel;
           const rootTs = event.thread_ts || event.ts;
+          // Loop guard: cap how many times an allowlisted BOT can drive one thread, so a
+          // bot that reacts to the DA's own replies can't spin forever. Humans are uncapped.
+          // The DA never @mentions the bot back, so this only trips a bot that self-loops.
+          if (fromAllowedBot) {
+            const k = `botloop:${rootTs}`;
+            const n = Number((store.getMeta && store.getMeta(k)) || 0) + 1;
+            if (store.setMeta) store.setMeta(k, String(n));
+            if (n > Number(process.env.DA_BOT_MAX_TURNS || 8)) { log(`allowlisted bot ${event.user} hit the per-thread cap on ${rootTs} — ignoring`); return; }
+            log(`app_mention from ALLOWLISTED BOT ${event.user} on ${rootTs} (turn ${n})`);
+          }
           // Immediate ack (before the thread + HubSpot fetches below).
           let statusTs = null;
           try { statusTs = (await client.chat.postMessage({ channel, thread_ts: rootTs, text: "⏳ Requesting Mio DA…" })).ts; } catch {}
