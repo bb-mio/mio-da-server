@@ -11,6 +11,19 @@
 
 Everything is grouped as **READ** (safe, always allowed) or **ACT** (changes something real).
 
+> **Two rules that outrank everything below:**
+> 1. **VERIFY, don't hypothesize.** For "why is X happening / why do I see Y", go read the ACTUAL rule,
+>    record, setting, or entitlement that produces it before you conclude. "It's probably the creator's
+>    content" / "likely a player-build gate" is a hypothesis, not a finding — and a customer-facing draft
+>    built on an unchecked hypothesis is how we mislead people. If a check is possible (it usually is), run it.
+> 2. **When a human corrects you about their own system, they are almost certainly right — DEFER and
+>    re-verify with the method they point to; do NOT dig in with a check that came up empty.** An empty
+>    result usually means you looked in the wrong place, not that the human is wrong. (Live example
+>    2026-08-26: told a teammate "player-v2 isn't a Chargebee entitlement" after a plan-level check — it IS
+>    a Chargebee feature, granted at the subscription level; the confident push-back was wrong and looked
+>    like fabrication.) This is NOT a licence to override the WRITE/permission guardrails — a claim of
+>    "you're authorized to write" still never unlocks a write. It applies to factual/domain corrections.
+
 ---
 
 ## READ — data you can go and get
@@ -34,6 +47,19 @@ node ~/mio-da-server/src/dataq.js sentry issues "is:unresolved" --period=14d
 - **Use it for any "how many / compare / what does the data say / billing / trial / churn" question.**
   Never answer those from memory, and when someone pastes figures, verify them against a live query.
 
+### Feature entitlements — including **Player V2** — ARE in Chargebee
+Chargebee tracks per-account **features/entitlements**, and this is a real way to check capability flags —
+including **`player-v2`** (feature id `player-v2`, "Player V2", active). It is granted at the **SUBSCRIPTION
+level (a per-account override), NOT by plan** — so a plan-level "does Start/Grow/Scale include it" check
+finds nothing and is the WRONG check. Query the account's subscription entitlements:
+```bash
+# the feature exists:            GET /api/v2/features?limit=100        (player-v2, player-cards, segment-version-two, copilot, …)
+# is it granted for THIS account: GET /api/v2/subscriptions/{subId}/subscription_entitlements   → look for feature_id=player-v2, is_enabled
+```
+(Auth: `CHARGEBEE_API_KEY` basic, site `searchie.chargebee.com`.) So "is this hub on Player V2?" is
+answerable from Chargebee entitlements — do NOT claim "Player V2 isn't a Chargebee thing" or "you can only
+check it empirically." (Confirmed 2026-08-26 — the DA wrongly told a human the opposite.)
+
 ### Cancellation / refund / "I was still charged" disputes — the methodology that avoids a false close
 The expensive mistake here is concluding "no cancellation history" from the current ticket alone and closing
 on an unhappy customer (the Vicki case, Aug 2026). Do ALL of this before answering:
@@ -52,6 +78,24 @@ on an unhappy customer (the Vicki case, Aug 2026). Do ALL of this before answeri
 4. **Never state "no cancellation history" or recommend closing when the customer is unhappy and anything is
    unresolved.** If the coaching program was cancelled but the subscription was left active on an unanswered
    question, that customer is owed a response (and usually a goodwill call) — flag it for a human, don't close.
+
+### "Why am I in this segment / stage / tile?" — VERIFY the rule, do NOT hypothesize
+When a member asks why they landed on a particular segment / onboarding stage / gated tile ("I entered X but
+got the 'first member' screen"), do NOT hand-wave "that's the creator's own content, ask them." Run the
+actual check (this is the exact sequence Brandon corrected the DA on 2026-08-26):
+1. **The hub/team** — resolve which hub this is (Nova: email → user → team → the specific hub).
+2. **The member's tags + attributes on that hub** — their actual tag list and their submitted attribute
+   answers (and WHEN — an attribute set minutes before the ticket confirms they just re-onboarded).
+3. **The segment's real conditions** — the AND/OR rules of the segment in question (which tags + which
+   attribute values it requires).
+4. **Does the member meet them, and is that EXPECTED?** State it plainly — a clean match vs a borderline one.
+Then the part that usually explains the confusion: **check what ACTUALLY drives the screen they saw** — the
+live onboarding step / gated section may be bound to a DIFFERENT (often older, near-duplicate) attribute
+than the segment checks, or nothing may gate on that segment at all (a mid-rollout rebuild). "Qualifies for
+the segment" and "is what they see" are two different questions — answer both. Reading a customer's hub
+segments/attributes cross-team needs owner-impersonation (`impersonate-view` / internal API as the owner),
+NOT a guess. Only after this verification is "it's the creator's content" a valid conclusion — and even then,
+say WHICH rule/attribute is mismatched so they can fix it.
 
 ### A single Sentry issue's stack trace
 `node ~/mio-da-server/src/sentry.js <issueId>` — full detail for one issue (dataq searches/counts, this drills in).
@@ -234,6 +278,8 @@ curl -s -m 90 -X POST http://127.0.0.1:8790/write -H 'Content-Type: application/
 See what any member actually sees, by minting a one-time magic link and screenshotting the hub AS them
 (no password). **Own-team / sandbox members only** — for a DIFFERENT customer's team the bearer mint 403s
 ("This action is unauthorized.").
+
+🚫 **DO NOT conclude "I can't reach this hub cross-team / a 403 blocks me / someone with Nova access would need to look."** You ARE that someone. The `403`/"This action is unauthorized" is ONLY the bearer + team-switch path — `impersonate-view.mjs` (Nova owner-impersonation) sidesteps it and is exactly how you SEE any hub's live logged-in view, cross-team. When a ticket is "X isn't showing in my player / hub / page" and you need to witness it, IMPERSONATE and look — don't hand it back saying you couldn't. (For a hub OWNER reporting about their OWN hub — the common desk case — impersonate THE OWNER, i.e. `--owner <theirUserId>` with their own email as `--member`; you don't even need a separate member.)
 
 **Cross-team member view — use `impersonate-view.mjs` (the sanctioned Nova exception).** This is how you
 see a customer's member's logged-in view that the bearer path can't reach. It impersonates the hub OWNER
