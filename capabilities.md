@@ -56,6 +56,22 @@ on an unhappy customer (the Vicki case, Aug 2026). Do ALL of this before answeri
 ### A single Sentry issue's stack trace
 `node ~/mio-da-server/src/sentry.js <issueId>` — full detail for one issue (dataq searches/counts, this drills in).
 
+### Jira — is this a KNOWN, TRACKED bug? — `jira.js` (read-only) ✅ desk + deep
+Before you diagnose a bug from scratch OR tell a customer "I'll escalate this", **check whether
+engineering already tracks it.** Read-only (GET only), creds in `.env`.
+```bash
+node ~/mio-da-server/src/jira.js "SRCH-1234"          # one issue: status, assignee, description, comments
+node ~/mio-da-server/src/jira.js search "custom domain 404"   # free text
+node ~/mio-da-server/src/jira.js search "project = SRCH AND status != Done AND text ~ \"transcript\""  # JQL
+```
+Projects: **`SRCH` = the V2 / app.membership.io product** (what almost every customer ticket is about);
+**`MIO` = the V3 / member.dev platform.** Use it to: tie a customer ticket to a tracked bug and quote its
+REAL status ("this is tracked as SRCH-7575, currently In Progress") instead of re-investigating a known
+issue; avoid telling a customer "we'll file this" when it's already filed; and see if a bug you're about to
+call new was already closed (and maybe regressed). **Reading is safe; do NOT create/transition issues** —
+that's the human's call (the `jira-audit` close flow is the one sanctioned write, human-driven). If the
+search returns nothing, say so — absence in Jira is a real signal, not a reason to stall.
+
 ### membership.io internal API — `api()` / `sapi()`
 Owner-scoped bearer token; the helper + full endpoint reference is in
 `/Users/brandon/mio-da-server/mio-va/CLAUDE.md` (Credentials) and

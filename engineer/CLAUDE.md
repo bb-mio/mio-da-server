@@ -186,6 +186,19 @@ Extract from the response:
 - **URL tag** — the request URL that triggered it
 - **Breadcrumbs** — last 5, especially SQL queries before the error
 
+## Step 1b: Is it already TRACKED in Jira? — check before diagnosing from scratch
+
+Before you reverse-engineer a bug, see whether engineering already has a ticket for it — it changes the
+whole answer (cite the real status instead of re-investigating; never say "we'll file this" when it's filed):
+```bash
+node ~/mio-da-server/src/jira.js search "<the symptom in a few words>"   # e.g. "transcript deleted", "custom domain 404"
+node ~/mio-da-server/src/jira.js "SRCH-1234"                              # full detail once you have a key
+```
+`SRCH` = the V2 / app.membership.io product (almost every customer bug); `MIO` = V3 / member.dev. If you
+find a match, lead your finding with it: *"Tracked as SRCH-7575 (In Progress)."* If it's a CLOSED ticket
+that matches, flag a possible regression. Read-only — never create or transition issues (that's the human /
+the `jira-audit` flow). Nothing found is a real signal (likely a genuinely new bug), not a reason to stall.
+
 ## Step 2: Code Investigation
 
 1. **Identify the failure point** from the culprit + stack trace

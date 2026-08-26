@@ -21,6 +21,7 @@ const REGISTRY = path.join(ROOT, "capabilities.md");
 const WIRED = [
   { name: "dataq (Chargebee + Sentry queries)", file: "src/dataq.js", token: "dataq" },
   { name: "sentry (single issue detail)", file: "src/sentry.js", token: "sentry.js" },
+  { name: "jira (read-only issue lookup + search)", file: "src/jira.js", token: "jira.js" },
   { name: "unsubscribe worker", file: "src/unsubscribe.js", token: "8790" },
   { name: "community scraper", file: "src/communityScraper.js", token: "communityScraper" },
   { name: "HubSpot ticket/attachment reads", file: "src/hubspotClient.js", token: "HUBSPOT_TOKEN" },
