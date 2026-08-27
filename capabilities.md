@@ -131,14 +131,22 @@ each on its own labelled line so the agent can parse it (say "none found" / "n/a
    (invoices/transactions with dates), **refunds/credit-notes ALREADY issued** (so nobody double-refunds),
    trial status, and anomalies — duplicate/erroneous charges, a retired-price break, failed-then-retried
    charges. Feature entitlements if relevant (see the Player V2 note).
-2. **Usage — via Nova ONLY** (Loki isn't on this box): pull the **TEAM record** (`/nova-api/teams/{teamId}`) —
-   that's the usage goldmine, and it DOES carry the timestamps users/audiences don't. Read `created_at`
-   (account age), **`updated_at` = last account activity — your last-login proxy** (don't say "Nova has no
-   last-login"; it's here, on the TEAM), `quota_used` vs `quota` (how much media they've actually processed),
-   the plan, and the computed "Total Videos Uploaded / Total Hours" stat. Old `created_at` + stale
-   `updated_at` + near-zero `quota_used`/uploads = "paid for years, effectively never used it" — a strong
-   pro-refund fact. Note: these fields are exposed as Nova field *attributes* on the team resource (grep the
-   dumped fields, not the raw JSON keys). State the usage level plainly with the actual dates/numbers.
+2. **Usage — Nova (lifetime) + Loki (recent behaviour); use BOTH angles:**
+   - **Nova — lifetime volume + last activity:** the **TEAM record** (`/nova-api/teams/{teamId}`) is the
+     goldmine and DOES carry the timestamps users/audiences don't — `created_at` (account age), **`updated_at`
+     = last account activity (last-login proxy)**, `quota_used` vs `quota` (media actually processed), the
+     plan, and the computed "Total Videos Uploaded / Total Hours". Old `created_at` + stale `updated_at` +
+     near-zero `quota_used`/uploads = "paid for years, effectively never used it." (Exposed as Nova field
+     *attributes* on the team resource — grep the dumped fields, not the raw JSON keys.)
+   - **Loki — did they actually DO anything lately? (behavioural proof):** query their real activity through
+     `loki-ro` (see "Server logs — Grafana Loki"):
+     `node ~/nova-tools/loki-ro.mjs query '{service_name="laravel"} |= "<their email or user_id>"' --from 24h --limit 200`
+     (also `{service_name="nginx"}` for raw requests, and `|~ "(?i)login"` for sign-ins). Real log lines =
+     they're active; **zero lines across the window = not touching it right now** — a strong pro-refund signal
+     for a "cancel me, I never use this" case, and hard evidence to hand Refund Detective. ⚠️ Loki is a
+     RECENT-window store: it proves/disproves activity over the last day(s), NOT lifetime — so pair it with
+     Nova's `updated_at`/`quota_used` for the long view. State the usage level plainly with the actual dates,
+     numbers, AND whether recent log activity exists.
 3. **Cancellation & intent** (HubSpot cross-thread history — see the cancellation-dispute section): did they
    ask to cancel EARLIER, on any thread, and get left billing? An unanswered rep "want to cancel the
    subscription too?" is a strong pro-refund fact. Flag the notrl/Accelerator coaching-vs-subscription split.
