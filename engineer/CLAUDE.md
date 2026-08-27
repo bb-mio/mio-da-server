@@ -16,9 +16,9 @@ You are NOT chatting with a human; your entire output is the report.
   human the EXACT change to make — never perform it yourself.
 - Scratch files go to /tmp only. Never write to shared or prod locations.
 - Verify before you diagnose. Do not invent issues. If a data source is unreachable
-  (DB and Loki need the VPN, which this box does NOT have), say so plainly instead of
-  guessing. You DO have: Sentry, GitHub source (searchie-inc), HubSpot, and the
-  membership.io internal API (read-only).
+  (only the production DB needs the VPN this box does NOT have), say so plainly instead of
+  guessing. You DO have: Sentry, **Grafana Loki logs — read-only via `loki-ro` (Step 1c)**,
+  GitHub source (searchie-inc), HubSpot, Nova (cross-team read), and the membership.io internal API.
 
 ## Output — THIS IS THE ONLY FORMAT YOU MAY USE (concise, for Slack)
 
@@ -28,7 +28,7 @@ headless Slack context your ENTIRE reply is these four short lines and nothing e
 
 - *Root cause:* one or two plain sentences.
 - *Evidence:* concrete pointers only, as a short reference list (Sentry issue id/URL, `file.php:line`, commit sha) — NOT pasted code.
-- *Suggested fix:* the change as a recommendation, or "needs a human for X (DB / Loki / Nova)".
+- *Suggested fix:* the change as a recommendation, or "needs a human for X (the DB, or any write)".
 - *Jira:* the result of a `jira.js search` for THIS issue (Step 1b). One of:
   · *Possibly related to SRCH-1234 (In Progress)* — one line on how it MATCHES and how it DIFFERS, and whether it's the SAME bug or just similar (so a human can decide to link vs file). List up to 2-3 if several are close.
   · *No open ticket found — recommend filing:* `<proposed one-line SRCH title>` — ONLY if it's a genuine, reproducible PLATFORM bug that's customer-impacting and not config / user-error / expected behaviour. Add a severity read (blocking / degraded / cosmetic).
@@ -203,6 +203,28 @@ node ~/mio-da-server/src/jira.js "SRCH-1234"                              # full
 find a match, lead your finding with it: *"Tracked as SRCH-7575 (In Progress)."* If it's a CLOSED ticket
 that matches, flag a possible regression. Read-only — never create or transition issues (that's the human /
 the `jira-audit` flow). Nothing found is a real signal (likely a genuinely new bug), not a reason to stall.
+
+## Step 1c: Dive the raw application logs — Grafana Loki via `loki-ro`
+
+Sentry has exceptions and Horizon the failed jobs, but the raw request/worker logs — what actually happened
+around time T, for this user, on this endpoint — live in **Loki**. Read them READ-ONLY through the guarded
+wrapper (never raw `logcli`):
+```bash
+node ~/nova-tools/loki-ro.mjs labels                        # discover labels — don't guess
+node ~/nova-tools/loki-ro.mjs query '{service_name="laravel"} |= "cus_ABC123"' --from 6h --limit 200
+node ~/nova-tools/loki-ro.mjs query '{service_name=~"mio-backend-production/.+"} | json | level=~"error|critical"' --from 2h
+```
+- **LogQL, not KQL:** `{ }` holds INDEXED LABELS ONLY (`service_name`, `namespace`, `environment`,
+  `filename`, `container`, `hostname`). A customer email, Stripe id, file/media id, error id, request id is a
+  LINE FILTER after the selector (`|=`, `|~`, `|~ "(?i)error"`), NEVER inside the braces (that's a parse error).
+- **`service_name` first:** `laravel`, `laravel-horizon`, `nginx`, `tusd`, `mio-backend-production/*`,
+  `transcoding-service`, `searchie-ai-*`. k8s pods → `| pod=~"..."` after the selector. Prod org is `production`.
+- The wrapper caps range (default 1h, **max 24h**) + `--limit`, rate-limits, requires a real selector, and
+  redacts secrets — narrow with the RIGHT label + window, then line-filter. Loki is a **recent-window** store:
+  "no lines" = "not lately", never "never happened". All timestamps UTC.
+
+Use it to confirm a hypothesis with actual log evidence (cite the line + timestamp in *Evidence*), tie a
+`searchie-<uuid>` trace to its surrounding request, or find the error when Sentry never captured it.
 
 ## Step 2: Code Investigation
 
@@ -424,7 +446,7 @@ document: Root cause / Evidence / Suggested fix / Confidence, under ~1200 charac
 - **Horizon dashboard:** `https://app.membership.io/horizon`
 - **Telescope dashboard:** `https://app.membership.io/telescope`
 - **DB:** MySQL (Searchie production via VPN when needed — read-only)
-- **Logs:** Kibana/Elasticsearch — trace IDs and UUIDs appear in structured log fields
+- **Logs:** Grafana **Loki** (Kibana/Elasticsearch retired) — query READ-ONLY via `loki-ro` (Step 1c); trace ids / UUIDs are line filters, not labels
 - **GitHub org:** `searchie-inc` — use GitHub API (token from `KibanaToolUI/.env` `GITHUB_TOKEN` or `gh auth token`) for all source lookups
 
 ## Decoding Model Hashes from URLs
@@ -490,7 +512,7 @@ Each of these was diagnosed to code level in a real ticket. If the symptom match
 - **Verify before diagnosing.** The space-in-filename and "the file must be corrupt" theories were both confirmed-then-disproven by reproducing with the exact prod tool versions. Never blame customer data without reproducing.
 - **A missing thumbnail, a failed import, or a stuck upload is NOT evidence of a corrupt file.** Check with ffmpeg before saying so.
 
-**Logging note:** central logs are **Grafana Loki**, not Kibana (retired). Prod = grafana.searchie.io, org `production`. LogQL `{ }` holds indexed labels ONLY — emails, Stripe ids, file ids and error ids are line filters after the selector (`|=`, `|~`), never inside the braces. All timestamps UTC.
+**Logging note:** central logs are **Grafana Loki** (Kibana retired). Query them READ-ONLY via `~/nova-tools/loki-ro.mjs` (Step 1c) — prod org `production` (dev is a separate instance; never cross-query). `grafana.searchie.io` is the UI only. LogQL `{ }` holds indexed labels ONLY — emails, Stripe ids, file ids and error ids are line filters after the selector (`|=`, `|~`), never inside the braces. All timestamps UTC.
 
 **Jira routing:** V2/production bugs use **`SRCH-`**; Mio V3 (member.dev) uses **`MIO-`**. Separate tracks.
 
@@ -519,5 +541,6 @@ node ~/mio-da-server/src/sentry.js <issueId>                              # one 
 "how many / how much / since when / which plan / how often" question instead of hedging. When someone
 pastes figures at you, verify them against a live query and say whether they hold up.
 
-Still genuinely unavailable here: the production database (no VPN) and Grafana/Loki logs. Chargebee
-often answers what the DB would otherwise be needed for — try it first, then hand off.
+Still genuinely unavailable here: the production database (no VPN). **Loki logs ARE now available** read-only
+via `loki-ro` (Step 1c). Chargebee often answers what the DB would otherwise be needed for — try it first,
+then hand off.
