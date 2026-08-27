@@ -23,6 +23,7 @@ const WIRED = [
   { name: "sentry (single issue detail)", file: "src/sentry.js", token: "sentry.js" },
   { name: "jira (read-only issue lookup + search)", file: "src/jira.js", token: "jira.js" },
   { name: "loki-ro (read-only Grafana Loki logs)", file: "../nova-tools/loki-ro.mjs", token: "loki-ro" },
+  { name: "github-ro (read-only searchie-inc source)", file: "../nova-tools/github-ro.mjs", token: "github-ro" },
   { name: "unsubscribe worker", file: "src/unsubscribe.js", token: "8790" },
   { name: "community scraper", file: "src/communityScraper.js", token: "communityScraper" },
   { name: "HubSpot ticket/attachment reads", file: "src/hubspotClient.js", token: "HUBSPOT_TOKEN" },

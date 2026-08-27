@@ -186,6 +186,21 @@ node ~/nova-tools/loki-ro.mjs query '{service_name="laravel"} |= "cus_ABC123"' -
 - For a refund's "did they use it" USAGE signal prefer the Nova **team record** (`created_at`/`updated_at`/
   `quota_used`); reach for Loki for behaviour, errors, traces, and "what actually happened at time T".
 
+### GitHub source (searchie-inc) — READ-ONLY via `github-ro` ✅ deep
+Read the platform source to ground a diagnosis in the actual code — through the guarded wrapper, **never raw
+`gh`/curl with the token** (the wrapper holds the token, enforces GET-only, host-pins, and rate-limits):
+```bash
+node ~/nova-tools/github-ro.mjs file    searchie app/Jobs/ProcessFileToMedia.php [ref]   # file source at default branch / a branch / a sha
+node ~/nova-tools/github-ro.mjs search  "ProcessFileToMedia" [searchie]                    # code search (org-wide unless a repo is given)
+node ~/nova-tools/github-ro.mjs commits searchie <path> --limit 5                          # recent commits on a file (the message often names the SRCH ticket)
+node ~/nova-tools/github-ro.mjs commit  searchie <sha>                                     # one commit: message + files + patch
+node ~/nova-tools/github-ro.mjs pr      searchie <number>                                  # a PR: meta + changed files
+```
+Org `searchie-inc`, primary repo `searchie`. **READ-ONLY** — it cannot open/merge PRs, push, delete, or
+comment; a code change is always a recommendation for a human. Use it in the engineer path to turn a Sentry
+`file:line` or a `searchie-<uuid>` culprit into the real code + the commit that introduced it. Don't paste
+big diffs into Slack — cite `file:line` + the commit sha.
+
 ### membership.io internal API — `api()` / `sapi()`
 Owner-scoped bearer token; the helper + full endpoint reference is in
 `/Users/brandon/mio-da-server/mio-va/CLAUDE.md` (Credentials) and

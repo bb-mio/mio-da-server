@@ -242,13 +242,18 @@ Use it to confirm a hypothesis with actual log evidence (cite the line + timesta
 
 **Always do this before forming a hypothesis.** Stack traces name files and lines — fetch the real code so the diagnosis includes exact code context, not guesses.
 
-### Credentials
+### Read source via `github-ro` (READ-ONLY, guarded — use this, NOT raw `curl`/`gh` with a token)
 
+`github-ro` holds the token, enforces **GET-only** (it cannot push, open/merge PRs, or comment), and is
+host-pinned, bounded, and rate-limited. Org `searchie-inc`, primary repo `searchie`:
 ```bash
-source <(grep -E '^GITHUB_TOKEN' /Users/brandon/Documents/Projects/KibanaToolUI/.env 2>/dev/null)
-# Falls back to gh CLI token if GITHUB_TOKEN not set:
-export GITHUB_TOKEN=${GITHUB_TOKEN:-$(gh auth token 2>/dev/null)}
+node ~/nova-tools/github-ro.mjs file    searchie app/Jobs/ProcessFileToMedia.php [ref]   # source (default branch, or a branch/sha)
+node ~/nova-tools/github-ro.mjs search  "<symbol or \"error text\">" searchie             # code search (org-wide if repo omitted)
+node ~/nova-tools/github-ro.mjs commits searchie <path> --limit 5                          # recent commits on a file (sha/date/author/msg — often names the SRCH ticket)
+node ~/nova-tools/github-ro.mjs commit  searchie <sha>                                     # one commit: message + files + patch
+node ~/nova-tools/github-ro.mjs pr      searchie <number>                                  # a PR: meta + changed files
 ```
+It's READ-ONLY: a code change is always a recommendation for a human, never something you perform.
 
 ### Path Mapping (Sentry → GitHub)
 
@@ -262,7 +267,10 @@ Sentry reports absolute server paths. Strip the release prefix to get the repo-r
 
 The primary repository is **`searchie-inc/searchie`**. If a path starts with `resources/js/` it may be in a frontend repo — check `searchie-inc` org for a matching repo name.
 
-### Fetch a File at a Specific Line
+### Legacy raw-curl reference (PREFER the `github-ro` commands above — they enforce read-only + bounds)
+
+The blocks below are kept only as a reference for the request shapes. In this headless context, use
+`github-ro` (above) instead — it holds the token, so you never handle it, and it can't be made to write.
 
 ```bash
 # Fetch file content (base64-encoded, decoded below)
