@@ -508,6 +508,9 @@ function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thin
         // limited) account, defeating primary/backup. Auth comes from the config dir.
         const e = { ...process.env, MAX_THINKING_TOKENS: String(thinkTokens), ...(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}) };
         delete e.CLAUDE_CODE_OAUTH_TOKEN;
+        // Prepend the DA write-guard shims so the agent's git/gh/curl resolve to versions
+        // that BLOCK + alert on a GitHub write (read-only policy). Scoped to the DA's spawn.
+        e.PATH = "/Users/brandon/nova-tools/da-shims:" + (e.PATH || process.env.PATH || "");
         return e;
       })(),
     });
