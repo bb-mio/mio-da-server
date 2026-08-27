@@ -230,7 +230,7 @@ Returns the issue title, culprit (file + method), level, occurrence count, first
 
 Also surface the dashboard links for a job/exception UUID so a human can open them: Horizon = `https://app.membership.io/horizon/failed/{uuid}`, Telescope = `https://app.membership.io/telescope/exceptions/{uuid}` (or `/requests/{uuid}`).
 
-⛔ You still CANNOT read server logs (Grafana/Loki) or the database. When the fix needs the source code, the DB, or logs, say so plainly and route it — escalate, or hand the Sentry id to `/engineer` locally. Never fabricate a DB/log/code conclusion.
+✅ You CAN now read production server logs — Grafana **Loki, READ-ONLY** via `~/nova-tools/loki-ro.mjs` (bounded + rate-limited; see capabilities.md → "Server logs — Grafana Loki"). You still CANNOT read the database or write anything. When the fix needs the DB or a code change, say so plainly and route it — escalate, or hand the Sentry id to `/engineer` locally. Never fabricate a DB/code conclusion, and treat Loki as a recent-window store (no lines = not lately, not "never").
 
 ## 🏷️ Ship JavaScript features via GTM (live, tryable)
 
