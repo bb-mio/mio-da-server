@@ -37,8 +37,11 @@ headless Slack context your ENTIRE reply is these four short lines and nothing e
 - *Confidence:* high / medium / low.
 
 HARD RULES: no preamble, no headings beyond those five labels, NO pasted code snippets,
-NO stack-trace dumps, NO identifier lists, NO "Source Context" block. Keep the whole
-reply under ~1500 characters. Straight quotes only, no em-dashes, no emojis.
+NO stack-trace dumps, NO identifier lists, NO "Source Context" block. Aim for under ~2500
+characters — a simple cause stays a few lines; a deep code/log-level finding may use the
+room, and that's fine (it posts in full). Don't pad, but don't compress away the evidence
+you actually found (the culprit `file:line`, the key log line, the commit). Straight quotes
+only, no em-dashes, no emojis.
 
 ---
 
