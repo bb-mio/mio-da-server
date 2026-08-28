@@ -55,27 +55,25 @@ const log = (...a) => console.log(new Date().toISOString(), "[engineer-worker]",
     // Backstop: even with the concise-output instructions, hard-cap the Slack post so a
     // verbose run can never dump a wall of text into the channel.
     if (usageId && Object.keys(toolTally).length) { try { const { createStore } = require("./store"); const p2 = require("path"); const s = createStore(process.env.STORE_PATH || p2.join(__dirname, "..", "data", "state.db")); s.setMeta("tools:uid:" + usageId, JSON.stringify(toolTally)); s.close(); } catch (e) { log("tools store failed: " + e.message); } }
-    // A deep Loki/GitHub investigation is worth reading in FULL — don't chop a real
-    // code-level root cause to a stub. Post the whole thing, SPLIT into readable Slack
-    // messages on line boundaries; only guard against a truly runaway wall of text.
-    const PART_CHARS = Number(process.env.ENGINEER_PART_CHARS || 3800); // per Slack message
-    const MAX_PARTS = Number(process.env.ENGINEER_MAX_PARTS || 3);      // ~11k chars total ceiling
+    // A deep Loki/GitHub investigation is worth reading in FULL — never chop a real
+    // code-level root cause to a stub. Post a readable preview in-thread; if it's long,
+    // stash the FULL findings and add a "Show full findings" button that opens them in a
+    // modal (Slack has no inline accordion — a click-to-open modal is the reliable one).
+    const PREVIEW_CHARS = Number(process.env.ENGINEER_PREVIEW_CHARS || 2600);
     const body = slackifyLinks(findings || "(no findings returned)");
-    const chunk = (text, size) => {
-      const parts = []; let cur = "";
-      for (const line of text.split("\n")) {
-        if (line.length > size) { if (cur) { parts.push(cur); cur = ""; } for (let i = 0; i < line.length; i += size) parts.push(line.slice(i, i + size)); continue; }
-        if (cur.length + line.length + 1 > size && cur) { parts.push(cur); cur = ""; }
-        cur += (cur ? "\n" : "") + line;
-      }
-      if (cur) parts.push(cur);
-      return parts;
-    };
-    let parts = chunk(body, PART_CHARS);
-    if (parts.length > MAX_PARTS) { parts = parts.slice(0, MAX_PARTS); parts[MAX_PARTS - 1] += "\n\n_…this investigation ran long; ask if you want the rest._"; }
-    // Replace the status message with the report header, then post the findings.
-    if (statusTs) await slack.update({ ts: statusTs, text: `🔎 *Mio DA — findings* _(${secs()}s)_${parts.length > 1 ? ` · ${parts.length} parts` : ""}` }).catch(() => {});
-    for (const part of parts) await slack.post({ text: part, thread_ts: thread_ts || statusTs });
+    const key = thread_ts || statusTs || String(Date.now());
+    try { const { createStore } = require("./store"); const p3 = require("path"); const s3 = createStore(process.env.STORE_PATH || p3.join(__dirname, "..", "data", "state.db")); s3.setMeta("findings:" + key, body); s3.close(); } catch (e) { log("findings store failed: " + e.message); }
+    if (statusTs) await slack.update({ ts: statusTs, text: `🔎 *Mio DA — findings* _(${secs()}s)_` }).catch(() => {});
+    if (body.length <= PREVIEW_CHARS) {
+      await slack.post({ text: body, thread_ts: thread_ts || statusTs });
+    } else {
+      let cut = body.lastIndexOf("\n", PREVIEW_CHARS); if (cut < PREVIEW_CHARS * 0.5) cut = PREVIEW_CHARS;
+      const preview = body.slice(0, cut).trim() + "\n\n_…truncated for the thread — tap Show full findings for the rest._";
+      await slack.post({ text: preview, thread_ts: thread_ts || statusTs, blocks: [
+        { type: "section", text: { type: "mrkdwn", text: preview } },
+        { type: "actions", elements: [{ type: "button", text: { type: "plain_text", text: "📄 Show full findings", emoji: true }, action_id: "show_findings", value: key }] },
+      ] });
+    }
     // Refresh the thread context the Draft/Replicate buttons read. These findings
     // SUPERSEDE the earlier answer — without this the buttons keep re-asserting
     // whatever the first pass said, including anything just disproved.

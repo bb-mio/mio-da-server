@@ -966,6 +966,20 @@ async function main() {
         } catch (e) { log("show_body error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
 
+      // "Show full findings" → open a modal with the complete engineer investigation
+      // (stored in meta by the engineer worker when it's too long for the thread).
+      boltApp.action("show_findings", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const key = body.actions[0].value;
+          const full = (store.getMeta && store.getMeta(`findings:${key}`)) || "(full findings not found — they may have expired)";
+          await client.views.open({ trigger_id: body.trigger_id, view: {
+            type: "modal", title: { type: "plain_text", text: "Mio DA — full findings" },
+            close: { type: "plain_text", text: "Close" }, blocks: bodyBlocks(full),
+          } });
+        } catch (e) { log("show_findings error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
       // Customer info → auto-lookup Chargebee by the sender's email, then let the
       // agent search by customer ID / another email (team member, different acct).
       // Open a loading modal fast (trigger_id is valid ~3s), then update with data.
