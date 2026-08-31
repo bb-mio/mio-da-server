@@ -1007,6 +1007,29 @@ async function main() {
         } catch (e) { log("show_findings error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
 
+      // Escalate → open a modal listing the channels the DA is a member of; on
+      // submit, post a THREAD header in the chosen channel + a dossier reply (with
+      // any thread screenshots), then confirm back here. See src/escalate.js.
+      boltApp.action("escalate", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const escalate = require("./escalate");
+          const thread_ts = (body.actions[0] && body.actions[0].value) || (body.message && (body.message.thread_ts || body.message.ts));
+          await escalate.openModal({ client, trigger_id: body.trigger_id, sourceChannel: body.channel.id, thread_ts, user: body.user.id, log });
+        } catch (e) { log("escalate open error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+      boltApp.view("escalate_submit", async ({ ack, view, client }) => {
+        await ack();
+        try {
+          const escalate = require("./escalate");
+          const r = await escalate.runEscalation({ client, view, hubspot, log });
+          log(`escalation posted → ${r.target} (${r.uploaded} image(s))`);
+        } catch (e) {
+          log("escalate submit error: " + (e.data ? JSON.stringify(e.data) : e.message));
+          try { const meta = JSON.parse(view.private_metadata || "{}"); if (meta.sourceChannel && meta.thread_ts) await client.chat.postMessage({ channel: meta.sourceChannel, thread_ts: meta.thread_ts, text: `🚨 Escalation failed: ${e.message}` }); } catch {}
+        }
+      });
+
       // Customer info → auto-lookup Chargebee by the sender's email, then let the
       // agent search by customer ID / another email (team member, different acct).
       // Open a loading modal fast (trigger_id is valid ~3s), then update with data.

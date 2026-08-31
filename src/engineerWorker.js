@@ -7,6 +7,7 @@ require("./env");
 const { createSlackClient } = require("./slackClient");
 const { runEngineer } = require("./engineerRunner");
 const { slackifyLinks } = require("./format");
+const { escalateButton } = require("./escalate");
 const usage = require("./usage");
 
 const usageId = Number(process.env.MIODA_USAGE_ID || 0) || null;
@@ -64,14 +65,21 @@ const log = (...a) => console.log(new Date().toISOString(), "[engineer-worker]",
     const key = thread_ts || statusTs || String(Date.now());
     try { const { createStore } = require("./store"); const p3 = require("path"); const s3 = createStore(process.env.STORE_PATH || p3.join(__dirname, "..", "data", "state.db")); s3.setMeta("findings:" + key, body); s3.close(); } catch (e) { log("findings store failed: " + e.message); }
     if (statusTs) await slack.update({ ts: statusTs, text: `🔎 *Mio DA — findings* _(${secs()}s)_` }).catch(() => {});
+    const escTs = thread_ts || statusTs;
     if (body.length <= PREVIEW_CHARS) {
-      await slack.post({ text: body, thread_ts: thread_ts || statusTs });
+      await slack.post({ text: body, thread_ts: escTs, blocks: [
+        { type: "markdown", text: body },
+        { type: "actions", elements: [escalateButton(escTs)] },
+      ] });
     } else {
       let cut = body.lastIndexOf("\n", PREVIEW_CHARS); if (cut < PREVIEW_CHARS * 0.5) cut = PREVIEW_CHARS;
       const preview = body.slice(0, cut).trim() + "\n\n_…truncated for the thread — tap Show full findings for the rest._";
-      await slack.post({ text: preview, thread_ts: thread_ts || statusTs, blocks: [
+      await slack.post({ text: preview, thread_ts: escTs, blocks: [
         { type: "section", text: { type: "mrkdwn", text: preview } },
-        { type: "actions", elements: [{ type: "button", text: { type: "plain_text", text: "📄 Show full findings", emoji: true }, action_id: "show_findings", value: key }] },
+        { type: "actions", elements: [
+          { type: "button", text: { type: "plain_text", text: "📄 Show full findings", emoji: true }, action_id: "show_findings", value: key },
+          escalateButton(escTs),
+        ] },
       ] });
     }
     // Refresh the thread context the Draft/Replicate buttons read. These findings

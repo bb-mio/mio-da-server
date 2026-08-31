@@ -9,6 +9,7 @@ require("./env");
 const { createSlackClient } = require("./slackClient");
 const { runMioVaAsk, offersDraft, humanizeReply } = require("./mioVaRunner");
 const { slackifyLinks } = require("./format");
+const { escalateButton } = require("./escalate");
 const usage = require("./usage");
 
 // index.js opens the usage row and hands us its id, because only this process
@@ -121,6 +122,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
         { type: "actions", elements: [
           { type: "button", text: { type: "plain_text", text: "📋 Copy reply", emoji: true }, action_id: "copy_reply", value: thread_ts, style: "primary" },
           { type: "button", text: { type: "plain_text", text: "💬 Add context", emoji: true }, action_id: "va_add_ctx", value: `draft:${thread_ts}` },
+          escalateButton(thread_ts),
         ] },
       ] });
     } else if (mode === "replicate" && thread_ts) {
@@ -132,6 +134,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
         { type: "actions", elements: [
           { type: "button", text: { type: "plain_text", text: "✅ Draft reply", emoji: true }, action_id: "va_draft", value: thread_ts, style: "primary" },
           { type: "button", text: { type: "plain_text", text: "💬 Add context", emoji: true }, action_id: "va_add_ctx", value: `replicate:${thread_ts}` },
+          escalateButton(thread_ts),
         ] },
       ] });
     } else {
@@ -149,6 +152,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
           blocks.push({ type: "actions", elements: [
             { type: "button", text: { type: "plain_text", text: "▶️ Build it in the sandbox", emoji: true }, action_id: "va_build", value: thread_ts, style: "primary" },
             { type: "button", text: { type: "plain_text", text: "💬 Add feedback", emoji: true }, action_id: "va_feedback", value: thread_ts },
+            escalateButton(thread_ts),
           ] });
         } catch (e) { log("plan store failed: " + e.message); }
       } else if (thread_ts && (mode === "answer" || mode === "chat" || mode === "community" || !mode)) {
@@ -175,7 +179,10 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
         // the ticket and replies in this same thread (same DA voice, no separate user).
         // Only shown once the capability is configured (ENGINEER_DIR set on the server).
         if (process.env.ENGINEER_DIR) actions.push({ type: "button", text: { type: "plain_text", text: "🔎 Investigate deeper", emoji: true }, action_id: "da_investigate", value: thread_ts });
-        if (actions.length) blocks.push({ type: "actions", elements: actions });
+        // Escalate is mandatory on every DA thread reply — always present, even when
+        // there's nothing else to offer.
+        actions.push(escalateButton(thread_ts));
+        blocks.push({ type: "actions", elements: actions });
       }
       await slack.post({ text: "Mio DA", thread_ts, blocks });
     }
