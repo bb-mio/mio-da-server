@@ -10,6 +10,25 @@ const os = require("os");
 const path = require("path");
 const { bodyBlocks } = require("./ticket");
 
+// Curated escalation targets — a small allowlist, NOT every channel the DA can
+// see. Override with DA_ESCALATE_CHANNELS = "C123=#label,C456=#label2".
+const DEFAULT_ESCALATE_CHANNELS = [
+  { id: "C069EHJBV8W", label: "#8-mio-engineer-support" },
+  { id: "C01HZ86F0D6", label: "#8-mio-support-team" },
+  { id: "C01DC9CKYCA", label: "#8-mio-expansion" },
+  { id: "C075KKQHSHW", label: "#8-mio-success-questions" },
+];
+function escalateTargets() {
+  const raw = process.env.DA_ESCALATE_CHANNELS;
+  if (!raw) return DEFAULT_ESCALATE_CHANNELS;
+  return raw.split(",").map((s) => s.trim()).filter(Boolean).map((pair) => {
+    const i = pair.indexOf("=");
+    const id = (i >= 0 ? pair.slice(0, i) : pair).trim();
+    const label = (i >= 0 ? pair.slice(i + 1).trim() : "") || id;
+    return { id, label };
+  });
+}
+
 const HAIKU_MODEL = process.env.MIOVA_HAIKU_MODEL || "haiku";
 const CONFIG_DIR = process.env.MIOVA_CLAUDE_CONFIG_DIR;
 const TITLE_TIMEOUT_MS = Number(process.env.ESCALATE_TITLE_TIMEOUT_MS || 45000);
@@ -55,54 +74,28 @@ function oneLineTitle(threadText, fallback) {
   });
 }
 
-// ---- channel picker: the channels THIS bot is a member of ---------------------
-// Needs channels:read + groups:read. If the token lacks them, users.conversations
-// throws missing_scope and we fall back to Slack's native picker (no scope needed).
-async function botChannels(client) {
-  const out = [];
-  let cursor;
-  do {
-    const r = await client.users.conversations({ types: "public_channel,private_channel", exclude_archived: true, limit: 200, cursor });
-    for (const c of (r.channels || [])) if (c.id && c.name && !c.is_archived) out.push({ id: c.id, name: c.name });
-    cursor = r.response_metadata && r.response_metadata.next_cursor;
-  } while (cursor);
-  out.sort((a, b) => a.name.localeCompare(b.name));
-  return out;
-}
-
 // ---- open the modal -----------------------------------------------------------
+// The picker is a static list of the curated escalation targets (no channels:read
+// needed — static options aren't enumerated). The DA must be a member of a target
+// to post there; if it isn't, submit reports it cleanly (not_in_channel).
 async function openModal({ client, trigger_id, sourceChannel, thread_ts, user, log }) {
-  // Prefer a static list of the DA's OWN channels (exactly "channels the DA has
-  // access to"). If that scope isn't granted, use the native conversations picker.
-  let options = null;
-  try {
-    const chans = await botChannels(client);
-    options = chans.filter((c) => c.id !== sourceChannel).slice(0, 100)
-      .map((c) => ({ text: { type: "plain_text", text: `#${c.name}`.slice(0, 75) }, value: c.id }));
-    if (!options.length) options = null; // only in the source channel → let them pick any
-  } catch (e) {
-    if (log) log("escalate: users.conversations unavailable (" + (e.data ? e.data.error : e.message) + ") — native picker");
-    options = null;
-  }
-
-  const picker = options
-    ? { type: "static_select", action_id: "esc_channel", placeholder: { type: "plain_text", text: "Pick a channel" }, options }
-    : { type: "conversations_select", action_id: "esc_channel", placeholder: { type: "plain_text", text: "Pick a channel" }, filter: { include: ["public", "private"], exclude_bot_users: true } };
-
-  const blocks = [
-    { type: "section", text: { type: "mrkdwn", text: "*Escalate this thread* to another channel. The DA will post a header there and reply with the full dossier" + " + any screenshots, then confirm back here." } },
-    { type: "input", block_id: "esc_channel_block", label: { type: "plain_text", text: "Escalate to channel" }, element: picker },
-    { type: "input", block_id: "esc_note_block", optional: true, label: { type: "plain_text", text: "Add a note (optional)" },
-      element: { type: "plain_text_input", action_id: "esc_note", multiline: true, max_length: 1500 } },
-  ];
-  if (!options) blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: "Pick a channel the DA is a member of — if it isn't, I'll tell you to add it." }] });
+  const options = escalateTargets()
+    .filter((c) => c.id !== sourceChannel) // escalating to the same channel is a no-op
+    .slice(0, 100)
+    .map((c) => ({ text: { type: "plain_text", text: c.label.slice(0, 75) }, value: c.id }));
 
   await client.views.open({ trigger_id, view: {
     type: "modal", callback_id: "escalate_submit",
     title: { type: "plain_text", text: "Escalate thread" },
     submit: { type: "plain_text", text: "Escalate" }, close: { type: "plain_text", text: "Cancel" },
     private_metadata: JSON.stringify({ sourceChannel, thread_ts, user }),
-    blocks,
+    blocks: [
+      { type: "section", text: { type: "mrkdwn", text: "*Escalate this thread.* The DA will post a header in the chosen channel and reply with the full dossier + any screenshots, then confirm back here." } },
+      { type: "input", block_id: "esc_channel_block", label: { type: "plain_text", text: "Escalate to" },
+        element: { type: "static_select", action_id: "esc_channel", placeholder: { type: "plain_text", text: "Pick a channel" }, options } },
+      { type: "input", block_id: "esc_note_block", optional: true, label: { type: "plain_text", text: "Add a note (optional)" },
+        element: { type: "plain_text_input", action_id: "esc_note", multiline: true, max_length: 1500 } },
+    ],
   } });
 }
 
