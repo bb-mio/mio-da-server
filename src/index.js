@@ -871,6 +871,33 @@ async function main() {
             return;
           }
 
+          // "@DA jira" — deterministic per-owner SRCH rundown (NO LLM, NO sandbox).
+          // Groups the team's HubSpot-linked SRCH tickets by the SUPPORT PERSON who
+          // owns them (owner of the linked HubSpot ticket, not the Jira assignee/dev).
+          // Clickable Jira key + HubSpot "Ticket Link". See src/jiraRundown.js.
+          // NB: keep AFTER the jira-audit branch so "jira-audit" never falls here.
+          if (/^\s*jira\b/i.test(effectiveAsk)) {
+            (async () => {
+              try {
+                const jiraRundown = require("./jiraRundown");
+                const result = await jiraRundown.runRundown();
+                const blocks = jiraRundown.rundownBlocks(result);
+                const text = `SRCH rundown — ${result.total} tickets`;
+                if (statusTs) {
+                  await client.chat.update({ channel, ts: statusTs, text, blocks })
+                    .catch(() => client.chat.postMessage({ channel, thread_ts: rootTs, text, blocks }));
+                } else {
+                  await client.chat.postMessage({ channel, thread_ts: rootTs, text, blocks });
+                }
+                log(`jira rundown posted for ${rootTs} (${result.total} linked / ${result.scanned} scanned)`);
+              } catch (e) {
+                log("jira rundown error: " + e.message);
+                try { await client.chat.postMessage({ channel, thread_ts: rootTs, text: `jira rundown failed: ${e.message}` }); } catch {}
+              }
+            })();
+            return;
+          }
+
           // "@DA remember: <X>" — an explicit lesson. Distill + propose it for the
           // human Keep-gate; don't run a normal investigation. (docs/lessons-loop.md)
           if (/^\s*remember[:,]/i.test(effectiveAsk)) {
