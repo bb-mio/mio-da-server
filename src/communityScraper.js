@@ -105,12 +105,18 @@ function createScraper({ email, password } = {}) {
   async function authenticate() {
     if (!email || !password) throw new Error("COMMUNITY_EMAIL or COMMUNITY_PASSWORD not set");
     const jar = {};
+    // The login page seeds the session cookies. It used to 302-redirect (so cookies
+    // arrived on the error response under maxRedirects:0); it now returns 200 and
+    // sets them directly — AND adds CloudFront signed cookies the API host requires.
+    // Parse set-cookie off whatever it returns (2xx or 3xx); only a real network
+    // failure (no response) means the community is unreachable.
+    let loginResp;
     try {
-      await axios.get(`${COMMUNITY_BASE}/login`, { maxRedirects: 0, timeout: 15000 });
+      loginResp = await axios.get(`${COMMUNITY_BASE}/login`, { maxRedirects: 0, timeout: 15000, validateStatus: () => true });
     } catch (err) {
-      if (!err.response) throw new Error(`Community unreachable: ${err.message}`);
-      parseCookies(err.response.headers["set-cookie"], jar);
+      throw new Error(`Community unreachable: ${err.message}`);
     }
+    parseCookies(loginResp.headers["set-cookie"], jar);
     const rawXsrf = jar["XSRF-TOKEN"];
     if (!rawXsrf || !jar["membershipio_session"]) throw new Error("Failed to obtain community session cookies");
     const xsrf = decodeURIComponent(rawXsrf);
