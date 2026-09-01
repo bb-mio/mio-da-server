@@ -209,6 +209,7 @@ node ~/nova-tools/github-ro.mjs commits searchie <path> --limit 5               
 node ~/nova-tools/github-ro.mjs commit  searchie <sha>                                     # one commit: message + files + patch
 node ~/nova-tools/github-ro.mjs pr      searchie <number>                                  # a PR: meta + changed files
 ```
+⚠️ The `gh` CLI and `git` are **blocked shims** for the DA — `gh search code`, `gh api …`, and `git push` all fail with exit 13 (and a write attempt pages the team). For code search use `github-ro search` above, **never `gh`**.
 Org `searchie-inc`, primary repo `searchie`. **READ-ONLY** — it cannot open/merge PRs, push, delete, or
 comment; a code change is always a recommendation for a human. Use it in the engineer path to turn a Sentry
 `file:line` or a `searchie-<uuid>` culprit into the real code + the commit that introduced it. Don't paste
