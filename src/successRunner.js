@@ -51,6 +51,14 @@ async function main() {
     log("cannot post status: " + (e.data ? e.data.error : e.message));
   }
 
+  // Guard the mention: a missing/empty clicker id must not post a literal
+  // "<@null>" — degrade to an unaddressed "your draft's ready" instead.
+  const mention = clickerUserId ? `<@${clickerUserId}> ` : "";
+  // Once the run finished OK we've already recorded usage(ok); a later Slack post
+  // failure must NOT re-run usage.finish(error) or post a "couldn't finish" note
+  // over a genuine success.
+  let finishedOk = false;
+
   try {
     let usedTier = null;
     const toolTally = {};
@@ -65,6 +73,7 @@ async function main() {
       model: usedTier ? usedTier.model : (process.env.MIOVA_SUCCESS_MODEL || process.env.MIOVA_MODEL || "sonnet"),
       fallback_tier: usedTier ? usedTier.n : null,
     });
+    finishedOk = true;
     if (usageId && Object.keys(toolTally).length) {
       try { const { createStore } = require("./store"); const path = require("path"); const s = createStore(process.env.STORE_PATH || path.join(__dirname, "..", "data", "state.db")); s.setMeta("tools:uid:" + usageId, JSON.stringify(toolTally)); s.close(); }
       catch (e) { log("tools store failed: " + e.message); }
@@ -74,7 +83,7 @@ async function main() {
     const url = extractTicketUrl(answer);
     if (statusTs) await slack.update({ ts: statusTs, text: `✅ *Draft ready* — ${secs()}s` }).catch(() => {});
     if (url) {
-      await slack.post({ thread_ts: sourceTs, text: `<@${clickerUserId}> your draft's ready 👉 ${url}` });
+      await slack.post({ thread_ts: sourceTs, text: `${mention}your draft's ready 👉 ${url}` }).catch(() => {});
       log("draft ready — ticket url posted: " + url);
     } else {
       // No confirmed ticket link (couldn't create it, or a tool-less backup drafted
@@ -82,12 +91,15 @@ async function main() {
       const md = slackifyLinks(String(answer))
         .replace(/^\s*TICKET_URL=.*$/gim, "")
         .replace(/\n{3,}/g, "\n\n").trim().slice(0, 11000);
-      await slack.post({ thread_ts: sourceTs, text: `<@${clickerUserId}> your draft's ready, but I couldn't confirm the HubSpot ticket link — here it is inline:` });
-      await slack.post({ thread_ts: sourceTs, text: md || "(no draft produced)", blocks: [{ type: "markdown", text: md || "(no draft produced)" }] });
+      await slack.post({ thread_ts: sourceTs, text: `${mention}your draft's ready, but I couldn't confirm the HubSpot ticket link — here it is inline:` }).catch(() => {});
+      await slack.post({ thread_ts: sourceTs, text: md || "(no draft produced)", blocks: [{ type: "markdown", text: md || "(no draft produced)" }] }).catch(() => {});
       log("draft ready — no ticket url, posted inline");
     }
   } catch (e) {
     if (heartbeat) clearInterval(heartbeat);
+    // If the run already finished OK, this can only be a post-success slip
+    // (e.g. a Slack call) — never overwrite the success with an error row/message.
+    if (finishedOk) { log("post-success step failed (ignored): " + e.message); process.exit(0); }
     usage.finish(usageId, { status: "error", duration_ms: Date.now() - usageStart, error: e.message });
     log("success run failed: " + e.message);
     const msg = `⚠️ Success Bot couldn't finish (${String(e.message).slice(0, 120)}).`;

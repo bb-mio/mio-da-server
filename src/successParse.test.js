@@ -19,3 +19,12 @@ test("returns null when no url", () => {
 test("treats TICKET_URL=none as null", () => {
   assert.equal(extractTicketUrl("TICKET_URL=none"), null);
 });
+
+test("takes the LAST final-line sentinel, ignoring an earlier narrated one", () => {
+  const out = [
+    "I'll finish by printing TICKET_URL=https://app.hubspot.com/contacts/1/record/0-5/111 as the last line.",
+    "…created the ticket and staged the note…",
+    "TICKET_URL=https://app.hubspot.com/contacts/23365482/record/0-5/48143467173",
+  ].join("\n");
+  assert.equal(extractTicketUrl(out), "https://app.hubspot.com/contacts/23365482/record/0-5/48143467173");
+});
