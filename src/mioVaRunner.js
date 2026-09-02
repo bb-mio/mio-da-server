@@ -700,4 +700,33 @@ async function runMioVaAsk(text, opts = {}) {
   return run.then(async (r) => { await rehome(); return r; }, async (e) => { await rehome(); throw e; });
 }
 
-module.exports = { endpointOf, buildPrompt, buildAskPrompt, runMioVaForTicket, runMioVaAsk, runMioVaRaw, describeTool, redact, cleanDraft, extractReply, stripMarkdown, humanizeReply, offersDraft, pickModel, MIOVA_DIR };
+// Success surface (/mio-success): run the DFY / sales-outreach flow for ONE
+// inquiry on its own claude surface. The persona + skills + the TICKET_URL
+// sentinel rule are auto-loaded from success/CLAUDE.md via the spawn cwd, so this
+// stays a thin wrapper over the same spawn/retry/fallback machinery as every
+// other surface — it just points cwd at success/ and feeds the raw inquiry.
+// Returns the FULL answer text; the caller pulls the ticket URL out of it with
+// successParse.extractTicketUrl.
+const SUCCESS_DIR = require("path").join(__dirname, "..", "success");
+function runSuccess(inquiryText, { onProgress, onTool, onFallback } = {}) {
+  const model = process.env.MIOVA_SUCCESS_MODEL || SONNET;
+  const prompt = [
+    `A new Membership.io sales / DFY / mobile-app inquiry is below. Run the full flow exactly as your loaded instructions and skills specify: verify the live Chargebee plan by domain before any credit talk, create the HubSpot ticket in the Mio - Customer Success pipeline, and stage the draft reply as a note on BOTH the ticket and the contact. Do NOT send email and do NOT pin or delete notes.`,
+    `When you are finished, your FINAL line of output MUST be exactly \`TICKET_URL=<the hubspot ticket record url>\` so the caller can post the link. If you could not create a ticket, output \`TICKET_URL=none\` with the draft text above it.`,
+    ``,
+    `Inquiry:`,
+    inquiryText,
+  ].join("\n");
+  // Success is desk-level work (uses HubSpot/Chargebee tools, no internal-API team
+  // switching), so no team guard. Fallback stays ON like the ask path: if the
+  // primary is limited, the backup can still draft the reply (it just can't create
+  // the ticket, so it emits TICKET_URL=none and successRunner posts the draft inline).
+  return runMioVaRaw(withLessons(prompt, "success"), {
+    onProgress, onTool, onFallback,
+    model,
+    fallbackText: inquiryText,
+    cwd: SUCCESS_DIR,
+  });
+}
+
+module.exports = { endpointOf, buildPrompt, buildAskPrompt, runMioVaForTicket, runMioVaAsk, runMioVaRaw, runSuccess, describeTool, redact, cleanDraft, extractReply, stripMarkdown, humanizeReply, offersDraft, pickModel, MIOVA_DIR, SUCCESS_DIR };
