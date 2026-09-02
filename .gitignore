@@ -22,3 +22,4 @@ node_modules/
 reg-preview.out
 *.out
 .worktrees/
+success/skills/
