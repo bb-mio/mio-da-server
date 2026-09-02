@@ -712,6 +712,7 @@ async function main() {
           const sourceTs = body.actions[0].value;
           const channel = body.channel.id;
           const clicker = body.user.id;
+          const card = buildCard(sourceTs);          // reused to restore the button on any abort
           // One draft per inquiry, survives restarts.
           if (successState.isGenerated(store, sourceTs)) return;
           successState.markGenerated(store, sourceTs);
@@ -721,15 +722,27 @@ async function main() {
             text: "⏳ Generating the draft…",
             blocks: [{ type: "section", text: { type: "mrkdwn", text: `⏳ *Generating the draft…* _(started by <@${clicker}>)_` } }],
           }).catch(() => {});
-          // Pull the original inquiry text off the source message.
-          const src = await client.conversations.history({ channel, latest: sourceTs, inclusive: true, limit: 1 });
-          const inquiryText = (src.messages && src.messages[0] && src.messages[0].text) || "";
+          // Recover the inquiry text stashed when we carded it — no conversations.history
+          // (that needs a channels:history scope we do not provision, which would silently hang).
+          const inquiryText = successState.getText(store, sourceTs);
           if (!inquiryText) {
-            await client.chat.postMessage({ channel, thread_ts: sourceTs, text: "⚠️ Couldn't read the inquiry text — nothing to generate from." }).catch(() => {});
+            // Nothing to generate from → roll back so the button works again on a retry.
+            successState.clearGenerated(store, sourceTs);
+            await client.chat.update({ channel, ts: body.message.ts, text: card.text, blocks: card.blocks }).catch(() => {});
+            await client.chat.postMessage({ channel, thread_ts: sourceTs, text: "⚠️ I couldn't recover the inquiry text, please re-post the inquiry and try again." }).catch(() => {});
             return;
           }
-          // Seed a live status in the thread; hand its ts to the runner to morph.
-          const statusTs = (await client.chat.postMessage({ channel, thread_ts: sourceTs, text: "🔎 Success Bot is working on this…" })).ts;
+          // Seed a live status in the thread; hand its ts to the runner to morph. If even
+          // this fails, roll back (restore the button) rather than stranding a burned key.
+          let statusTs;
+          try {
+            statusTs = (await client.chat.postMessage({ channel, thread_ts: sourceTs, text: "🔎 Success Bot is working on this…" })).ts;
+          } catch (e) {
+            successState.clearGenerated(store, sourceTs);
+            await client.chat.update({ channel, ts: body.message.ts, text: card.text, blocks: card.blocks }).catch(() => {});
+            log("gen_success_response status-seed failed, rolled back: " + (e.data ? JSON.stringify(e.data) : e.message));
+            return;
+          }
           const usageId = usage.record({
             source: "button", action: "gen_success_response", user_id: clicker,
             channel, mode: "success", prompt: inquiryText.slice(0, 500), thread_ts: sourceTs,
@@ -764,6 +777,7 @@ async function main() {
           const card = buildCard(event.ts);
           await client.chat.postMessage({ channel: event.channel, thread_ts: event.ts, text: card.text, blocks: card.blocks });
           successState.markCarded(store, event.ts);
+          successState.stashText(store, event.ts, event.text);   // recover in the action handler without an API call
           log(`success: carded DFY inquiry ${event.ts}`);
         } catch (e) { log("success message watcher error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
