@@ -31,6 +31,10 @@ const { cleanBody } = require("./format");
 const { detectSpam, senderParts, FREE_PROVIDERS } = require("./spam");
 const { createChargebeeClient } = require("./chargebeeClient");
 const { customerModalView } = require("./customerInfo");
+const { isDfyInquiry } = require("./successMatch");
+const { buildCard } = require("./successCard");
+const successState = require("./successState");
+const SUCCESS_CHANNEL = process.env.SUCCESS_CHANNEL_ID || "C07KVC68Y6Q";
 
 // Bounded worker pool. Each worker is a separate node process running a mostly
 // network-bound claude stream (inference is server-side, not on this Mac), so
@@ -697,6 +701,22 @@ async function main() {
           log(`Run DA button clicked for ticket ${ticketId}`);
           enqueueDraft({ ticket, slack: ticketSlack, store, log, statusTs });
         } catch (e) { log("run_va handler error: " + e.message); }
+      });
+
+      // #mio-success-inquiries watcher — Zapier posts a "New DFY Inquiry"; we
+      // thread a "Generate Response" button under it. Idempotent via successState
+      // so a restart never double-cards. Our own card is self-rejected by isDfyInquiry.
+      boltApp.event("message", async ({ event, client }) => {
+        try {
+          if (event.channel !== SUCCESS_CHANNEL) return;
+          if (event.thread_ts) return;               // only top-level inquiry posts, not thread replies
+          if (!isDfyInquiry(event)) return;
+          if (successState.isCarded(store, event.ts)) return;   // idempotent, survives restart
+          const card = buildCard(event.ts);
+          await client.chat.postMessage({ channel: event.channel, thread_ts: event.ts, text: card.text, blocks: card.blocks });
+          successState.markCarded(store, event.ts);
+          log(`success: carded DFY inquiry ${event.ts}`);
+        } catch (e) { log("success message watcher error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
 
       // /mio-da <prompt> — free-form ask. Announce it in-channel, then run mio-da
