@@ -703,6 +703,51 @@ async function main() {
         } catch (e) { log("run_va handler error: " + e.message); }
       });
 
+      // "Generate Response" clicked on a DFY inquiry card → spawn successRunner
+      // for that one inquiry and ping the clicker. Idempotent via successState so
+      // a double-click (or restart) never fires two drafts.
+      boltApp.action("gen_success_response", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const sourceTs = body.actions[0].value;
+          const channel = body.channel.id;
+          const clicker = body.user.id;
+          // One draft per inquiry, survives restarts.
+          if (successState.isGenerated(store, sourceTs)) return;
+          successState.markGenerated(store, sourceTs);
+          // Swap the button out so it can't be clicked again.
+          await client.chat.update({
+            channel, ts: body.message.ts,
+            text: "⏳ Generating the draft…",
+            blocks: [{ type: "section", text: { type: "mrkdwn", text: `⏳ *Generating the draft…* _(started by <@${clicker}>)_` } }],
+          }).catch(() => {});
+          // Pull the original inquiry text off the source message.
+          const src = await client.conversations.history({ channel, latest: sourceTs, inclusive: true, limit: 1 });
+          const inquiryText = (src.messages && src.messages[0] && src.messages[0].text) || "";
+          if (!inquiryText) {
+            await client.chat.postMessage({ channel, thread_ts: sourceTs, text: "⚠️ Couldn't read the inquiry text — nothing to generate from." }).catch(() => {});
+            return;
+          }
+          // Seed a live status in the thread; hand its ts to the runner to morph.
+          const statusTs = (await client.chat.postMessage({ channel, thread_ts: sourceTs, text: "🔎 Success Bot is working on this…" })).ts;
+          const usageId = usage.record({
+            source: "button", action: "gen_success_response", user_id: clicker,
+            channel, mode: "success", prompt: inquiryText.slice(0, 500), thread_ts: sourceTs,
+          });
+          // Spawn the runner in its own process — mirrors enqueueAsk's node bin / cwd / env.
+          const { spawn } = require("child_process");
+          const args = [path.join(__dirname, "successRunner.js"), channel, sourceTs, inquiryText, clicker, statusTs];
+          log(`spawning success runner in ${channel} for ${sourceTs}…`);
+          const child = spawn(process.execPath, args, {
+            cwd: path.join(__dirname, ".."),
+            env: { ...process.env, MIODA_USAGE_ID: String(usageId) },
+            stdio: "inherit",
+          });
+          child.on("exit", (code) => { log(`success runner exited (${code})`); if (usageId && code !== 0) usage.finish(usageId, { status: "error", error: `worker exited ${code}` }); });
+          child.on("error", (e) => { log(`success runner spawn error: ${e.message}`); if (usageId) usage.finish(usageId, { status: "error", error: e.message }); });
+        } catch (e) { log("gen_success_response error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
       // #mio-success-inquiries watcher — Zapier posts a "New DFY Inquiry"; we
       // thread a "Generate Response" button under it. Idempotent via successState
       // so a restart never double-cards. Our own card is self-rejected by isDfyInquiry.
