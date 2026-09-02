@@ -21,3 +21,4 @@ node_modules/
 *_tmp.js
 reg-preview.out
 *.out
+.worktrees/
