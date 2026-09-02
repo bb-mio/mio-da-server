@@ -706,6 +706,10 @@ async function main() {
       // #mio-success-inquiries watcher — Zapier posts a "New DFY Inquiry"; we
       // thread a "Generate Response" button under it. Idempotent via successState
       // so a restart never double-cards. Our own card is self-rejected by isDfyInquiry.
+      // Unlike app_mention (which drops event.bot_id || event.subtype), this watcher
+      // INTENTIONALLY accepts bot messages: the Zapier DFY inquiry arrives as a bot_message.
+      // Non-text subtypes (message_changed/deleted, text under event.message.text) fall out
+      // safely via the typeof ev.text !== "string" guard inside isDfyInquiry.
       boltApp.event("message", async ({ event, client }) => {
         try {
           if (event.channel !== SUCCESS_CHANNEL) return;
