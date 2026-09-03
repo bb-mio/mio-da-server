@@ -770,6 +770,30 @@ async function main() {
       // safely via the typeof ev.text !== "string" guard inside isDfyInquiry.
       boltApp.event("message", async ({ event, client }) => {
         try {
+          // --- Direct message to the DA (message.im) → run the answer flow, reply in the DM.
+          // In a 1:1 bot DM Slack sends message.im (NOT app_mention), so this is the only path
+          // that works there. REQUIRES (Slack app config): the Messages Tab enabled in App Home,
+          // the `im:history` scope, and the `message.im` event subscribed — without all three
+          // Slack never delivers this event, so a DM silently does nothing.
+          if (event.channel_type === "im") {
+            if (event.bot_id || event.subtype) return;          // ignore the bot's own msgs, edits, joins
+            const ask = String(event.text || "").replace(/<@[A-Z0-9]+>/g, "").trim();
+            if (!ask) return;
+            const rootTs = event.thread_ts || event.ts;
+            const chatSession = (store.getMeta && store.getMeta(`chatsession:${rootTs}`)) || null;
+            let statusTs = null;
+            try { statusTs = (await client.chat.postMessage({ channel: event.channel, thread_ts: rootTs, text: "⏳ Requesting Mio DA…" })).ts; } catch {}
+            const usageId = usage.record({ source: "dm", action: "message.im", user_id: event.user, channel: event.channel, mode: chatSession ? "chat" : "answer", prompt: ask, thread_ts: rootTs });
+            log(`DM from ${event.user}: ${ask.slice(0, 80)}`);
+            if (chatSession) {
+              enqueueAsk({ prompt: ask || "(continue)", channel: event.channel, thread_ts: rootTs, mode: "chat", resume: chatSession, log, statusTs, usageId });
+            } else {
+              const linked = await fetchLinkedTickets(ask, hubspot, log).catch(() => "");
+              enqueueAsk({ prompt: `A support agent messaged me directly (DM) and asked: "${ask}"\nAnswer their request directly.` + linked, channel: event.channel, thread_ts: rootTs, mode: "answer", log, statusTs, usageId });
+            }
+            return;
+          }
+
           if (event.channel !== SUCCESS_CHANNEL) return;
           if (event.thread_ts) return;               // only top-level inquiry posts, not thread replies
           if (!isDfyInquiry(event)) return;
