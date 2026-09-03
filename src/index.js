@@ -831,6 +831,18 @@ async function main() {
             return;
           }
           const mode = looksLikeBuild(prompt) ? "research" : "answer";
+          // Guest-accessible channel → keep the whole slash interaction PRIVATE: the slash
+          // invocation is already hidden from others; respond ephemerally (no public announce),
+          // and let the worker post the answer ephemerally (no responseUrl → ephemeral branch).
+          const slashEphemeral = (process.env.DA_EPHEMERAL_CHANNELS || "").split(",").map((s) => s.trim()).filter(Boolean).includes(command.channel_id);
+          if (slashEphemeral) {
+            await respond({ response_type: "ephemeral", text: "⏳ Requesting Mio DA… _(only visible to you)_" }).catch(() => {});
+            log(`/mio-da from ${command.user_id} [${mode}] (ephemeral): ${prompt.slice(0, 80)}`);
+            const usageId = usage.record({ source: "slash", action: "/mio-da", user_id: command.user_id, user_name: command.user_name, channel: command.channel_name || command.channel_id, mode, prompt, thread_ts: null });
+            const linked = await fetchLinkedTickets(prompt, hubspot, log) + await fetchLinkedSlackThreads(prompt, slackReader, log);
+            enqueueAsk({ prompt: prompt + linked, channel: command.channel_id, thread_ts: null, mode, log, usageId, ephemeralUser: command.user_id });
+            return;
+          }
           const tag = mode === "research" ? " _(researching first — I'll propose a plan to approve)_" : "";
           const announce = `:mag: *Mio DA* — <@${command.user_id}> asked:\n>${prompt.slice(0, 700)}${tag}`;
           let thread_ts = null;
