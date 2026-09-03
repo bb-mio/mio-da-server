@@ -59,7 +59,9 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
   // Try to post a live status into the channel; if the bot can't, switch to
   // response_url mode (single "working" note, then the answer). If an entry point
   // pre-posted a "Requesting Mio DA…" message, morph THAT one (no duplicate).
-  try {
+  // Ephemeral mode (guest channel): SKIP all channel status — the handler already posted
+  // an ephemeral ack and the answer posts ephemerally; a public "working…" line would leak.
+  if (!EPHEMERAL_USER) try {
     if (preStatusTs) {
       statusTs = preStatusTs;
       await slack.update({ ts: statusTs, text: render() }).catch(() => {});
