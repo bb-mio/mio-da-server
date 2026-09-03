@@ -27,6 +27,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
   const mode = process.argv[6] || "answer"; // answer | research | execute | chat
   const preStatusTs = process.argv[7] || null; // pre-posted "Requesting…" msg to morph
   const resumeSession = process.argv[8] || null; // claude session id to resume (chat threads)
+  const EPHEMERAL_USER = process.env.MIODA_EPHEMERAL_USER || null; // guest-channel private reply → post ephemerally to this user
   if (!channel || !prompt) { log("usage: askWorker.js <channel> <thread_ts> <prompt> [response_url] [mode] [statusTs] [resumeSession]"); process.exit(1); }
 
   // Local per-thread memory (the Mac has plenty of disk): remember the claude
@@ -101,7 +102,27 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
     // Display: strip the raw LOGIN_ markers, append a clean copyable login block.
     let md = slackifyLinks(answer).replace(/^\s*LOGIN_(?:EMAIL|PASSWORD):.*$/gim, "").replace(/\n{3,}/g, "\n\n").trim().slice(0, 11000);
     if (login) md += `\n\n🔑 *Test login* (to view the build):\n\`\`\`\nEmail:    ${login.email}\nPassword: ${login.password}\n\`\`\``;
-    if (viaUrl) {
+    const ephemeral = !!EPHEMERAL_USER && !viaUrl;
+    if (ephemeral) {
+      // Guest-accessible channel → reply PRIVATELY to the asker ("Only visible to you").
+      // Text-only: no live status, no screenshots, no buttons. The actions this answer
+      // would offer as buttons are rendered as a numbered text menu; the asker invokes
+      // one by @mentioning the DA again with the action word (handled in index.js).
+      try {
+        const store = openStore();
+        const sess = store.getMeta(`chatsession:${thread_ts}`) || null;
+        store.setMeta(`draftctx:${thread_ts}`, JSON.stringify({ prompt: prompt.slice(0, 8000), channel, resume: sess || null }));
+        store.close();
+      } catch (e) { log("ephemeral ctx store failed: " + e.message); }
+      const acts = [];
+      if ((mode === "answer" || mode === "chat" || !mode) && offersDraft(answer)) acts.push("Draft a customer reply", "Replicate the issue");
+      if ((mode === "answer" || mode === "chat" || !mode) && process.env.ENGINEER_DIR) acts.push("Investigate deeper");
+      acts.push("Escalate to another channel");
+      const menu = "\n\n———\n*Actions* — reply by @mentioning me with the action word (e.g. `@Membership.io Digital Assistant draft`):\n" +
+        acts.map((a, i) => `${i + 1}. ${a}`).join("\n");
+      await slack.postEphemeral({ user: EPHEMERAL_USER, thread_ts, text: (md + menu).slice(0, 38000) });
+      log(`answer posted EPHEMERAL to ${EPHEMERAL_USER} [${mode}]`);
+    } else if (viaUrl) {
       await respondUrl({ response_type: "in_channel", text: gfmToMrkdwn(md).slice(0, 38000) });
     } else if (mode === "draft" && thread_ts) {
       // A produced customer-facing reply → store it (so Copy reply works) and post
@@ -191,7 +212,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
     // Visual proof: if mio-da built anything in a hub, screenshot the live
     // preview URL(s) and post them as replies (channel path only — file uploads
     // need channel access; response_url can't upload).
-    if (!viaUrl && process.env.MIOVA_SCREENSHOTS !== "0") {
+    if (!ephemeral && !viaUrl && process.env.MIOVA_SCREENSHOTS !== "0") {
       // The answer/@mention path can now run the SAME visual directives as the
       // ticket-draft path (draft.js): plain preview, SHOT_CLICK navigation, and
       // IMPERSONATE. Before this, an "@Mio DA impersonate X" landed here and had

@@ -147,17 +147,17 @@ function isRerunRequest(text) {
   return /\b(re-?run|run it( again)?|build it( again)?|rebuild|re-?execute|redo|do it again|try again)\b/i.test(String(text || ""));
 }
 
-function enqueueAsk({ prompt, channel, thread_ts, responseUrl, mode, log, statusTs, resume, usageId }) {
+function enqueueAsk({ prompt, channel, thread_ts, responseUrl, mode, log, statusTs, resume, usageId, ephemeralUser }) {
   // Execute builds are the only writes → cap them to one at a time (isBuild).
   return scheduleWorker(mode === "execute", (done) => {
     const { spawn } = require("child_process");
     const args = [path.join(__dirname, "askWorker.js"), channel, thread_ts || "", prompt, responseUrl || "", mode || "answer", statusTs || "", resume || ""];
-    log(`spawning ask worker in ${channel} [${mode || "answer"}]${resume ? " (resume)" : ""}…`);
+    log(`spawning ask worker in ${channel} [${mode || "answer"}]${resume ? " (resume)" : ""}${ephemeralUser ? " (ephemeral)" : ""}…`);
     const child = spawn(process.execPath, args, {
       cwd: path.join(__dirname, ".."),
       // The worker closes out its own usage row — it is the only side that knows
       // the outcome and whether the backup LLM was used.
-      env: { ...process.env, MIODA_USAGE_ID: usageId ? String(usageId) : "" },
+      env: { ...process.env, MIODA_USAGE_ID: usageId ? String(usageId) : "", MIODA_EPHEMERAL_USER: ephemeralUser || "" },
       stdio: "inherit",
     });
     // Safety net: a worker that dies before finishing (crash, OOM, kill) would
@@ -952,6 +952,11 @@ async function main() {
           const effectiveAsk = ask || forwarded;
           const channel = event.channel;
           const rootTs = event.thread_ts || event.ts;
+          // Guest-accessible channels (DA_EPHEMERAL_CHANNELS): a single-channel guest can't
+          // DM the DA, so they @mention it here — but answers must stay PRIVATE to the asker.
+          // Reply ephemerally ("Only visible to you"); the worker renders actions as text.
+          const EPHEMERAL_CHANNELS = (process.env.DA_EPHEMERAL_CHANNELS || "").split(",").map((s) => s.trim()).filter(Boolean);
+          const ephemeralUser = EPHEMERAL_CHANNELS.includes(channel) ? event.user : null;
           // Loop guard: cap how many times an allowlisted BOT can drive one thread, so a
           // bot that reacts to the DA's own replies can't spin forever. Humans are uncapped.
           // The DA never @mentions the bot back, so this only trips a bot that self-loops.
@@ -962,9 +967,14 @@ async function main() {
             if (n > Number(process.env.DA_BOT_MAX_TURNS || 8)) { log(`allowlisted bot ${event.user} hit the per-thread cap on ${rootTs} — ignoring`); return; }
             log(`app_mention from ALLOWLISTED BOT ${event.user} on ${rootTs} (turn ${n})`);
           }
-          // Immediate ack (before the thread + HubSpot fetches below).
+          // Immediate ack (before the thread + HubSpot fetches below). In an ephemeral
+          // channel the ack is ephemeral too (can't be morphed later, so statusTs stays null).
           let statusTs = null;
-          try { statusTs = (await client.chat.postMessage({ channel, thread_ts: rootTs, text: "⏳ Requesting Mio DA…" })).ts; } catch {}
+          if (ephemeralUser) {
+            try { await client.chat.postEphemeral({ channel, user: ephemeralUser, thread_ts: rootTs, text: "⏳ Requesting Mio DA… _(only visible to you)_" }); } catch {}
+          } else {
+            try { statusTs = (await client.chat.postMessage({ channel, thread_ts: rootTs, text: "⏳ Requesting Mio DA…" })).ts; } catch {}
+          }
           // jira-audit capability: "@DA jira-audit" runs the SRCH desk-triage and posts
           // an interactive summary (per-category "See full list" → "Check Tickets" modal
           // → GitHub fix-history check). Server-side + deterministic; no LLM, no sandbox
@@ -1047,7 +1057,7 @@ async function main() {
           if (chatSession) {
             log(`app_mention from ${event.user} on ${rootTs} [chat] (resume ${chatSession.slice(0, 8)}…): ${effectiveAsk.slice(0, 80)}`);
             const usageId = usage.record({ source: "mention", action: "app_mention", user_id: event.user, channel, mode: "chat", prompt: effectiveAsk, thread_ts: rootTs });
-            enqueueAsk({ prompt: effectiveAsk || "(continue)", channel, thread_ts: rootTs, mode: "chat", resume: chatSession, log, statusTs, usageId });
+            enqueueAsk({ prompt: effectiveAsk || "(continue)", channel, thread_ts: rootTs, mode: "chat", resume: chatSession, log, statusTs, usageId, ephemeralUser });
             return;
           }
           // (3) FIRST turn in this thread → read it once to seed context; the worker
@@ -1084,7 +1094,7 @@ async function main() {
           const mode = looksLikeBuild(effectiveAsk) ? "research" : "answer";
           log(`app_mention from ${event.user} on ${rootTs} [${mode}]: ${effectiveAsk.slice(0, 80)}`);
           const usageId = usage.record({ source: "mention", action: "app_mention", user_id: event.user, channel, mode, prompt: effectiveAsk, thread_ts: rootTs });
-          enqueueAsk({ prompt, channel, thread_ts: rootTs, mode, log, statusTs, usageId });
+          enqueueAsk({ prompt, channel, thread_ts: rootTs, mode, log, statusTs, usageId, ephemeralUser });
         } catch (e) { log("app_mention error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
 

@@ -54,6 +54,16 @@ function createSlackClient({ token, channel, dryRun = false, log = console.log }
       await web.chat.update({ channel: resolvedChannel || channel, ts, text: text || "Membership.io Digital Assistant", blocks: blocksFor(markdown) });
     },
 
+    // Ephemeral message — visible ONLY to `user` in the channel ("Only visible to you").
+    // Transient (not persisted, can't be edited/threaded like a normal message). Used for
+    // guest-accessible channels where replies must stay private to the asker.
+    async postEphemeral({ user, text, thread_ts, markdown, blocks }) {
+      if (dryRun) { log(`[dry-run] ephemeral→${user}: ${String(markdown || text).replace(/\s+/g, " ").slice(0, 120)}`); return { ts: `dry-eph` }; }
+      const r = await web.chat.postEphemeral({ channel: resolvedChannel || channel, user, thread_ts,
+        text: text || "Membership.io Digital Assistant", blocks: blocks || blocksFor(markdown) });
+      return { ts: r.message_ts };
+    },
+
     async uploadImage({ path: filePath, thread_ts, title, comment }) {
       if (dryRun) { log(`[dry-run] upload ${filePath}${thread_ts ? " -> " + thread_ts : ""}`); return; }
       const fs = require("fs");
