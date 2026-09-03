@@ -768,6 +768,11 @@ async function main() {
       // INTENTIONALLY accepts bot messages: the Zapier DFY inquiry arrives as a bot_message.
       // Non-text subtypes (message_changed/deleted, text under event.message.text) fall out
       // safely via the typeof ev.text !== "string" guard inside isDfyInquiry.
+      // DM light-guard state: coalesce a rapid-fire burst into ONE run, and skip pure
+      // acknowledgements ("thanks"/"ok"). Per-DM in-memory buffer (lost on restart — fine).
+      const dmBurst = new Map(); // channel -> { texts:[], user, firstTs, timer }
+      const DM_DEBOUNCE_MS = Number(process.env.DA_DM_DEBOUNCE_MS || 3500);
+      const DM_ACK_RE = /^(?:ok(?:ay)?|k|thx|thanks|thank you|ty|got ?it|great|perfect|nice|cool|awesome|sounds good|will do|no worries|👍|🙏|👌|✅|🙌)[\s!.]*$/i;
       boltApp.event("message", async ({ event, client }) => {
         try {
           // --- Direct message to the DA (message.im) → run the answer flow, reply in the DM.
@@ -779,18 +784,26 @@ async function main() {
             if (event.bot_id || event.subtype) return;          // ignore the bot's own msgs, edits, joins
             const ask = String(event.text || "").replace(/<@[A-Z0-9]+>/g, "").trim();
             if (!ask) return;
-            const rootTs = event.thread_ts || event.ts;
-            const chatSession = (store.getMeta && store.getMeta(`chatsession:${rootTs}`)) || null;
-            let statusTs = null;
-            try { statusTs = (await client.chat.postMessage({ channel: event.channel, thread_ts: rootTs, text: "⏳ Requesting Mio DA…" })).ts; } catch {}
-            const usageId = usage.record({ source: "dm", action: "message.im", user_id: event.user, channel: event.channel, mode: chatSession ? "chat" : "answer", prompt: ask, thread_ts: rootTs });
-            log(`DM from ${event.user}: ${ask.slice(0, 80)}`);
-            if (chatSession) {
-              enqueueAsk({ prompt: ask || "(continue)", channel: event.channel, thread_ts: rootTs, mode: "chat", resume: chatSession, log, statusTs, usageId });
-            } else {
-              const linked = await fetchLinkedTickets(ask, hubspot, log).catch(() => "");
-              enqueueAsk({ prompt: `A support agent messaged me directly (DM) and asked: "${ask}"\nAnswer their request directly.` + linked, channel: event.channel, thread_ts: rootTs, mode: "answer", log, statusTs, usageId });
-            }
+            if (DM_ACK_RE.test(ask)) { log(`DM ack ignored from ${event.user}: ${ask.slice(0, 40)}`); return; } // don't spawn a run for "thanks"/"ok"
+            // Debounce: coalesce a rapid-fire burst (messages < DM_DEBOUNCE_MS apart) into ONE run,
+            // threaded on the first message. Each burst is still an independent investigation.
+            const ch = event.channel;
+            let b = dmBurst.get(ch);
+            if (!b) { b = { texts: [], user: event.user, firstTs: event.ts, timer: null }; dmBurst.set(ch, b); }
+            b.texts.push(ask); b.user = event.user;
+            if (b.timer) clearTimeout(b.timer);
+            b.timer = setTimeout(() => {
+              dmBurst.delete(ch);
+              const combined = b.texts.join("\n").slice(0, 6000);
+              (async () => {
+                let statusTs = null;
+                try { statusTs = (await client.chat.postMessage({ channel: ch, thread_ts: b.firstTs, text: "⏳ Requesting Mio DA…" })).ts; } catch {}
+                const usageId = usage.record({ source: "dm", action: "message.im", user_id: b.user, channel: ch, mode: "answer", prompt: combined, thread_ts: b.firstTs });
+                log(`DM from ${b.user}${b.texts.length > 1 ? ` (${b.texts.length} msgs coalesced)` : ""}: ${combined.slice(0, 80)}`);
+                const linked = await fetchLinkedTickets(combined, hubspot, log).catch(() => "");
+                enqueueAsk({ prompt: `A support agent messaged me directly (DM) and asked: "${combined}"\nAnswer their request directly.` + linked, channel: ch, thread_ts: b.firstTs, mode: "answer", log, statusTs, usageId });
+              })().catch((e) => log("DM run error: " + e.message));
+            }, DM_DEBOUNCE_MS);
             return;
           }
 
