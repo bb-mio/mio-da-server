@@ -121,6 +121,12 @@ segments/attributes cross-team needs owner-impersonation (`impersonate-view` / i
 NOT a guess. Only after this verification is "it's the creator's content" a valid conclusion — and even then,
 say WHICH rule/attribute is mismatched so they can fix it.
 
+🛑 **CORRECTIONS from the Buffy Owens ticket (2026-09-04) — the DA got all of these wrong:**
+- **A community poster's audience record is NOT their hub.** Someone asking in the membership.io community has a community-MEMBER `audience` row; that team is the community, not their business. Resolve their OWN team by **owner email → `users.current_team_id`** (`SELECT id,current_team_id FROM users WHERE email='<their email>'`) — their hub lives there. (The DA identified Buffy's hub as the community she posted in, team 52821, instead of her real team 93650, then declared it "couldn't investigate.")
+- **Cross-team segment CONFIG *is* readable — don't punt.** The segment rules live in the DB: `segments`(team_id, logic, type) + `segment_groups`(logic, per-group AND/OR) + `segment_conditions`(condition, operator, value, type). Read them via `/database` before saying "I can't reach another team's segment data." (Nova genuinely has no segments resource — that part was right — but the DB does.)
+- **Playlist completion IS a native segment condition.** `type="hub_playlist_activity"`, `operator="completed"`, `value=<playlistId>` = "has completed this whole playlist"; `hub_file_activity` is the file-level equivalent. So "complete N playlists → segment" = N `hub_playlist_activity`/completed conditions with AND. NEVER tell a customer they must gate individual files because "playlists can't be completion-gated" — that is false.
+- **Match cause to symptom.** Over-inclusion (a member in a completion segment WITHOUT completing) is NOT explained by a dropped-completion bug (SRCH-7665) — that causes UNDER-inclusion. Likely real causes: group logic is OR not AND, an inverted operator (Has Not Completed), a stray/empty condition, or the segment is actually tag/email-based (not completion) despite its name.
+
 ### Refund investigation — GATHER the full dossier (you do NOT decide the refund)
 When asked to look into a possible refund — including by **Refund Detective** (the allowlisted bot; see ACT →
 "answer an allowlisted bot"), whose whole reason for asking is that it has no billing access — your job is to
