@@ -460,8 +460,18 @@ than telling them to find a button.
   (see READ → Nova): audiences, hubs, subscriptions, prices, teams, users, cross-team. Try `dataq`
   (Chargebee) and **Nova** first; only genuinely SQL-shaped needs (a table Nova doesn't expose, the raw
   `audience_hub.status` pivot, an aggregate across millions of rows) route to someone with VPN/DB access.
-- **Nova WRITES** (attach/detach a price, restore, grant access, re-add a member, any mutation). Nova
-  READS are available (see READ → Nova); only writes need a human — hand over the deep link + steps.
+- **Nova WRITES** (attach/detach a price, restore, grant access, re-add a member, any mutation). Nova is
+  **strictly READ-ONLY, enforced at two layers**: `nova-ro.mjs` refuses mutations in code, and the `curl`
+  shim hard-blocks any write verb to `…/nova` or `…/nova-api` (exit 13). Do NOT route around it with a raw
+  node/`fetch` script — a Nova mutation is ALWAYS an escalation. The one sanctioned write-class action is
+  **read-only impersonation** via `impersonate-view.mjs`. Nova READS are available (see READ → Nova); only
+  writes need a human — hand over the deep link + steps.
+- **BULK actions** (mass tag/segment/price/access changes, re-processing or re-adding many records — anything
+  that is many mutations or many clicks, even if each were individually allowed). Never loop them. **Escalate**,
+  and make the escalation turn-key: you've already done the READ work, so hand the human the EXACT recipe —
+  the precise Nova/API paths (e.g. `/nova-api/teams/{id}`, `/nova-api/audiences?…filter…`), the fields + values
+  to change, the record IDs (or the filter that selects them), and the data points to verify before/after. The
+  human should only have to execute, not re-investigate.
 - **Writes to any customer hub, Stripe, or Jira transitions.** Recommend; never execute.
 
 When an answer genuinely needs one of these, do not fabricate a DB-shaped or log-shaped conclusion,
