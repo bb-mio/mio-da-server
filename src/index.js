@@ -703,6 +703,49 @@ async function main() {
         } catch (e) { log("run_va handler error: " + e.message); }
       });
 
+      // "Re-auth Mio DA" button (from the authWatch reminder DM). claude's own
+      // login can't be driven headlessly, so we run the OAuth exchange ourselves:
+      // this opens a modal with the approve-link + a code box; the submit handler
+      // exchanges the code and installs the credential (backed up + verified, so a
+      // bad exchange can't break a working login). See src/reauth.js.
+      boltApp.action("reauth_da", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const reauth = require("./reauth");
+          const { url } = reauth.beginReauth();
+          await client.views.open({
+            trigger_id: body.trigger_id,
+            view: {
+              type: "modal", callback_id: "reauth_modal",
+              title: { type: "plain_text", text: "Re-auth Mio DA" },
+              submit: { type: "plain_text", text: "Finish" },
+              close: { type: "plain_text", text: "Cancel" },
+              blocks: [
+                { type: "section", text: { type: "mrkdwn", text: `*1.* Open this link and approve as *brandon.b*:\n<${url}|:key: Approve Mio DA login>` } },
+                { type: "section", text: { type: "mrkdwn", text: "*2.* The page shows a code — copy it." } },
+                { type: "input", block_id: "code", label: { type: "plain_text", text: "3. Paste the code here, then hit Finish" },
+                  element: { type: "plain_text_input", action_id: "code", placeholder: { type: "plain_text", text: "paste the code from the approval page" } } },
+              ],
+            },
+          });
+        } catch (e) { log("reauth_da open error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+      boltApp.view("reauth_modal", async ({ ack, body, view, client }) => {
+        await ack(); // Slack needs a response in 3s; the exchange runs after and reports via DM.
+        const user = body.user.id;
+        const dm = async (text) => { try { const im = await client.conversations.open({ users: user }); await client.chat.postMessage({ channel: im.channel.id, text }); } catch (e) { log("reauth dm error: " + e.message); } };
+        try {
+          const code = (view.state.values.code && view.state.values.code.code && view.state.values.code.code.value) || "";
+          const reauth = require("./reauth");
+          const r = await reauth.completeReauth(code);
+          log(`reauth: success for ${r.email}`);
+          await dm(`:white_check_mark: *Mio DA re-authed* as ${r.email}. The next run uses the new login automatically — no restart needed.`);
+        } catch (e) {
+          log("reauth submit error: " + e.message);
+          await dm(`:x: *Re-auth didn't complete:* ${e.message}\nYour previous login is untouched. Try the button again, or re-auth manually: \`ssh mio-air-ts\` → \`CLAUDE_CONFIG_DIR=/Users/brandon/.claude-brandonb claude\` → \`/login\`.`);
+        }
+      });
+
       // "Generate Response" clicked on a DFY inquiry card → spawn successRunner
       // for that one inquiry and ping the clicker. Idempotent via successState so
       // a double-click (or restart) never fires two drafts.
