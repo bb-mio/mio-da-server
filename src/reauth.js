@@ -87,6 +87,8 @@ async function exchange(code, state, verifier) {
     err.nonSecret = true;
     throw err;
   }
+  // Non-secret diagnostics (NO token values) so we can tell what the exchange granted.
+  console.log(`reauth: exchange OK — http=${r.status} token_type=${json.token_type || "?"} expires_in=${json.expires_in || "?"} scope=${JSON.stringify(json.scope || json.scopes || null)} account=${JSON.stringify((json.account && json.account.email_address) || json.email || null)} keys=[${Object.keys(json).join(",")}]`);
   return json;
 }
 
@@ -97,28 +99,50 @@ function credFrom(tok, priorSub) {
       accessToken: tok.access_token,
       refreshToken: tok.refresh_token,
       expiresAt: now + (Number(tok.expires_in) || 3600) * 1000,
-      // claude rewrites this precisely on its next auto-refresh; estimate 30d so
-      // authWatch has something to warn on until then.
-      refreshTokenExpiresAt: now + 30 * 86400000,
+      // Use the real refresh-token lifetime from the exchange when present so
+      // authWatch warns on the right day; fall back to a 30d estimate.
+      refreshTokenExpiresAt: now + (Number(tok.refresh_token_expires_in) || 30 * 86400) * 1000,
       scopes: (tok.scope ? String(tok.scope).split(/\s+/) : SCOPES.split(/\s+/)),
       subscriptionType: priorSub || "max",
     },
   };
 }
 
-// Verify a config dir authenticates. Returns { loggedIn, email } (no secrets).
-// Async so it never blocks the DA server's event loop during the button flow.
+// Run claude with stdin IGNORED (/dev/null). Passing the prompt as a -p arg while
+// leaving stdin an open pipe makes claude wait for piped input ("no stdin data
+// received in 3s") and mis-behave — so we detach stdin explicitly.
+function runClaude(args, env, timeoutMs) {
+  return new Promise((resolve) => {
+    const { spawn } = require("child_process");
+    const child = spawn(CLAUDE_BIN, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "", err = "";
+    child.stdout.on("data", (d) => { out += d; });
+    child.stderr.on("data", (d) => { err += d; });
+    const t = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, timeoutMs);
+    child.on("close", (code) => { clearTimeout(t); resolve({ code, stdout: out, stderr: err }); });
+    child.on("error", (e) => { clearTimeout(t); resolve({ code: -1, stdout: out, stderr: String(e.message) }); });
+  });
+}
+
+// Verify the credential by doing what the DA actually does — a real inference
+// turn — NOT `claude auth status`, which is flaky in the launchd server process
+// (the "session-context-specific" failure from the 2026-08 incident). Mirror the
+// DA's spawn env: strip CLAUDE_CODE_OAUTH_TOKEN so the config-dir credential we
+// just wrote is the one exercised.
 async function verifyConfigDir(dir) {
-  try {
-    const { stdout } = await pexecFile(CLAUDE_BIN, ["auth", "status", "--json"], {
-      env: { ...process.env, CLAUDE_CONFIG_DIR: dir },
-      timeout: 30000,
-    });
-    const s = JSON.parse(stdout);
-    return { loggedIn: !!s.loggedIn, email: s.email || null };
-  } catch (e) {
-    return { loggedIn: false, error: e.message };
-  }
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: dir };
+  delete env.CLAUDE_CODE_OAUTH_TOKEN;
+  env.HOME = process.env.MIODA_CLAUDE_HOME || "/Users/brandon/.mioda-home"; // skip the login keychain (unreachable in the launchd daemon) → use the file cred
+  const r = await runClaude(
+    ["-p", "Reply with the single word OK", "--model", "sonnet", "--dangerously-skip-permissions",
+      "--output-format", "json", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}'],
+    env, 90000);
+  let s = null; try { s = JSON.parse(r.stdout); } catch {}
+  if (s && s.is_error === false) return { loggedIn: true, error: null };
+  const detail = (s && s.is_error) ? `inference error: ${String(s.result || s.subtype || "").slice(0, 150)}`
+    : (r.stderr ? r.stderr.replace(/\s+/g, " ").trim().slice(0, 300) : `exit ${r.code}, no JSON output`);
+  console.log(`reauth: verify(inference) failed — code=${r.code} — ${detail}`);
+  return { loggedIn: false, error: detail };
 }
 
 function priorSub(dir) {
@@ -137,6 +161,7 @@ async function completeReauth(pasted, { configDir = CONFIG_DIR } = {}) {
   if (!code) { const e = new Error("no code found in what you pasted"); e.nonSecret = true; throw e; }
 
   const tok = await exchange(code, state || pending.state, pending.verifier);
+  const email = (tok.account && (tok.account.email_address || tok.account.email)) || null;
   const cred = credFrom(tok, priorSub(configDir));
 
   const credPath = path.join(configDir, ".credentials.json");
@@ -158,7 +183,7 @@ async function completeReauth(pasted, { configDir = CONFIG_DIR } = {}) {
     throw e;
   }
   try { fs.rmSync(PENDING, { force: true }); } catch {}
-  return { ok: true, email: v.email, expiresAt: cred.claudeAiOauth.expiresAt };
+  return { ok: true, email, expiresAt: cred.claudeAiOauth.expiresAt };
 }
 
 module.exports = { beginReauth, completeReauth, CONFIG_DIR };
@@ -182,8 +207,12 @@ if (require.main === module) {
       const configDir = ci >= 0 ? rest[ci + 1] : "/tmp/reauth-test";
       const out = await completeReauth(code, { configDir });
       console.log("OK", JSON.stringify({ ...out, expiresAt: new Date(out.expiresAt).toISOString(), configDir }));
+    } else if (cmd === "verify") {
+      const dir = rest.find((a) => !a.startsWith("--")) || CONFIG_DIR;
+      const v = await verifyConfigDir(dir);
+      console.log("verify:", JSON.stringify(v));
     } else {
-      console.log("usage: reauth.js url | check-url | exchange <code> [--config DIR]");
+      console.log("usage: reauth.js url | check-url | exchange <code> [--config DIR] | verify [DIR]");
     }
   })().catch((e) => { console.error("ERR:", e.message); process.exit(1); });
 }

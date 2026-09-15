@@ -51,6 +51,7 @@ function oneLineTitle(threadText, fallback) {
     try {
       const env = { ...process.env, ...(CONFIG_DIR ? { CLAUDE_CONFIG_DIR: CONFIG_DIR } : {}) };
       delete env.CLAUDE_CODE_OAUTH_TOKEN;
+      env.HOME = process.env.MIODA_CLAUDE_HOME || "/Users/brandon/.mioda-home"; // skip the login keychain (unreachable in the launchd daemon) → use the file cred
       child = spawn("claude", ["-p", "--dangerously-skip-permissions", "--model", HAIKU_MODEL], { shell: true, env });
     } catch { return finish(fb); }
     const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} finish(fb); }, TITLE_TIMEOUT_MS);

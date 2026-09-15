@@ -94,12 +94,10 @@ function messageFor(level, why, c) {
     try {
       const web = new WebClient(process.env.SLACK_BOT_TOKEN);
       const im = await web.conversations.open({ users: BRANDON });
-      // section (Slack mrkdwn) + a one-click "Re-auth" button handled by com.mioda.server.
+      // Text-only reminder: the manual /login steps live in messageFor(). (An in-Slack
+      // re-auth button isn't viable — claude rejects hand-minted OAuth tokens and its
+      // own login needs a real tty; the reminder + 60s manual /login is the path.)
       const blocks = [{ type: "section", text: { type: "mrkdwn", text: messageFor(level, why, c) } }];
-      blocks.push({ type: "actions", elements: [
-        { type: "button", action_id: "reauth_da", style: level === "CRITICAL" ? "danger" : "primary",
-          text: { type: "plain_text", text: "Re-auth Mio DA", emoji: true } },
-      ] });
       await web.chat.postMessage({ channel: im.channel.id, text: `Mio DA login: ${why}`, blocks });
       console.log("authwatch: DM sent to", BRANDON);
     } catch (e) {

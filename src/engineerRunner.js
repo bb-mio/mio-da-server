@@ -47,7 +47,7 @@ function spawnOnce(promptString, { onProgress, onTool } = {}) {
     const child = spawn(
       "claude",
       ["-p", "--dangerously-skip-permissions", "--model", MODEL, "--output-format", "stream-json", "--verbose", "--include-partial-messages"],
-      { cwd: ENGINEER_DIR, shell: true, env: (() => { const e = { ...process.env, MAX_THINKING_TOKENS: String(MAX_THINKING), ...(CLAUDE_CONFIG_DIR_ENG ? { CLAUDE_CONFIG_DIR: CLAUDE_CONFIG_DIR_ENG } : {}) }; delete e.CLAUDE_CODE_OAUTH_TOKEN; e.PATH = "/Users/brandon/nova-tools/da-shims:" + (e.PATH || process.env.PATH || ""); return e; })() }
+      { cwd: ENGINEER_DIR, shell: true, env: (() => { const e = { ...process.env, MAX_THINKING_TOKENS: String(MAX_THINKING), ...(CLAUDE_CONFIG_DIR_ENG ? { CLAUDE_CONFIG_DIR: CLAUDE_CONFIG_DIR_ENG } : {}) }; delete e.CLAUDE_CODE_OAUTH_TOKEN; e.HOME = process.env.MIODA_CLAUDE_HOME || "/Users/brandon/.mioda-home"; e.PATH = "/Users/brandon/nova-tools/da-shims:" + (e.PATH || process.env.PATH || ""); return e; })() }
     );
 
     let buf = "", err = "", result = null, curTool = null, done = false;
