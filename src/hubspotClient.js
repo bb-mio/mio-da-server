@@ -36,6 +36,14 @@ function resolveNames(ticket, pipelines) {
   return ticket;
 }
 
+// Ticket-search filters. Without a pipelineId this is byte-identical to what the
+// DA has always sent, so its poll is unchanged.
+function buildTicketSearchFilters(sinceMs, pipelineId) {
+  const filters = [{ propertyName: "createdate", operator: "GTE", value: sinceMs }];
+  if (pipelineId) filters.push({ propertyName: "hs_pipeline", operator: "EQ", value: String(pipelineId) });
+  return filters;
+}
+
 function createHubspotClient({ token } = {}) {
   token = token || process.env.HUBSPOT_TOKEN;
   let pipelinesCache = null; // { labels, stages }
@@ -110,7 +118,7 @@ function createHubspotClient({ token } = {}) {
   // All tickets created at/after `sinceIso`, oldest-first, paginated. Guarantees
   // no gap misses: on resume after downtime, this backfills everything since the
   // watermark regardless of volume. `cap` bounds a runaway first-run backfill.
-  async function fetchTicketsSince(sinceIso, { cap = 300 } = {}) {
+  async function fetchTicketsSince(sinceIso, { cap = 300, pipelineId = null } = {}) {
     if (!token) throw new Error("HUBSPOT_TOKEN not set");
     const axios = require("axios");
     const pipelines = await ensurePipelines(axios).catch(() => ({ labels: {}, stages: {} }));
@@ -121,7 +129,7 @@ function createHubspotClient({ token } = {}) {
       const resp = await axios.post(
         SEARCH_API,
         {
-          filterGroups: [{ filters: [{ propertyName: "createdate", operator: "GTE", value: sinceMs }] }],
+          filterGroups: [{ filters: buildTicketSearchFilters(sinceMs, pipelineId) }],
           sorts: [{ propertyName: "createdate", direction: "ASCENDING" }],
           properties: PROPERTIES,
           limit: 100,
@@ -334,4 +342,4 @@ function createHubspotClient({ token } = {}) {
   return { fetchRecentTickets, fetchTicketsSince, fetchTicket, getTicketEmails, fetchTicketExtras, fetchOpenTickets, fetchOwners, fetchTierAcv };
 }
 
-module.exports = { createHubspotClient, normalize, resolveNames };
+module.exports = { createHubspotClient, normalize, resolveNames, buildTicketSearchFilters };
