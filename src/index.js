@@ -665,12 +665,26 @@ async function main() {
       return;
     }
     if (r.code === 4) {
-      // Genuine 2FA-session expiry — this really does need a human OTP re-login.
+      // Genuine 2FA-session expiry. FIRST try to self-heal via auto-TOTP (no human);
+      // only page a human if that is unavailable or fails.
       novaSoftFails = 0;
+      try {
+        const novaReauth = require("./novaReauth");
+        if (novaReauth.hasTotp()) {
+          log("⚠️  Nova session EXPIRED (code 4) — auto-re-authing via TOTP…");
+          const res = await novaReauth.autoLogin();
+          if (res && res.ok) {
+            log(`Nova session AUTO-re-authed ✅ (${res.verified ? "verified" : "saved, unverified"})`);
+            if (novaExpiredAlerted) { novaExpiredAlerted = false; try { await ticketSlack.post({ text: "✅ *Nova session auto-re-authed* — cross-team reads are back (no action needed)." }); } catch {} }
+            return;
+          }
+          log("Nova auto-re-auth returned no success — falling back to a human alert.");
+        }
+      } catch (e) { log("Nova auto-re-auth failed (" + e.message + ") — falling back to a human alert."); }
       if (!novaExpiredAlerted) {
         novaExpiredAlerted = true;
-        log("⚠️  Nova session EXPIRED (code 4) — alerting #mio-da for OTP re-auth");
-        try { await ticketSlack.post({ text: "🔑 *Nova session expired* — the DA's cross-team reads (Nova + Horizon) are down. From your Mac, run `~/Documents/Projects/nova-tools/reauth.sh` and enter the OTP to restore it." }); }
+        log("⚠️  Nova session EXPIRED (code 4) — auto-re-auth unavailable/failed, alerting #mio-da");
+        try { await ticketSlack.post({ text: "🔑 *Nova session expired* and auto-re-auth is unavailable/failed — the DA's cross-team reads (Nova + Horizon) are down. Tap *Re-auth Nova* in your DM, or run `~/Documents/Projects/nova-tools/reauth.sh`." }); }
         catch (e) { log("nova expiry alert failed: " + e.message); }
       }
       return;
@@ -710,6 +724,22 @@ async function main() {
       const boltApp = new App({
         token: process.env.SLACK_BOT_TOKEN, appToken: process.env.SLACK_APP_TOKEN,
         socketMode: true, logLevel: "error",
+      });
+      // "Re-auth Nova" one-tap button (DM'd on demand / by the expiry alert): the DA
+      // generates its OWN OTP (auto-TOTP) and re-logins Nova headlessly — nothing to
+      // type. A manual override; the keepalive also self-heals on a real expiry.
+      boltApp.action("nova_reauth", async ({ ack, body, client }) => {
+        await ack();
+        const user = body.user.id;
+        const dm = async (text) => { try { const im = await client.conversations.open({ users: user }); await client.chat.postMessage({ channel: im.channel.id, text }); } catch (e) { log("nova_reauth dm error: " + e.message); } };
+        try {
+          const novaReauth = require("./novaReauth");
+          if (!novaReauth.hasTotp()) { await dm(":warning: Nova auto-re-auth isn't configured yet (no TOTP seed on the Air)."); return; }
+          await dm(":hourglass_flowing_sand: Re-authing Nova… (headless login, ~15s)");
+          const res = await novaReauth.autoLogin();
+          if (res && res.ok) { log("Nova manual re-auth ✅ (button)"); await dm(`:white_check_mark: *Nova re-authed* — cross-team reads restored${res.verified ? " (verified)" : ""}.`); }
+          else { await dm(":x: Nova re-auth didn't complete — tap again, or run reauth.sh from your Mac."); }
+        } catch (e) { log("nova_reauth error: " + e.message); await dm(`:x: *Nova re-auth failed:* ${e.message}`); }
       });
       boltApp.action("run_va", async ({ ack, body }) => {
         await ack();
