@@ -28,7 +28,12 @@ async function main() {
   const preStatusTs = process.argv[6] || null; // pre-posted status msg to morph
   if (!channel || !sourceTs || !inquiryText) { log("usage: successRunner.js <channel> <sourceTs> <inquiryText> <clickerUserId> [preStatusTs]"); process.exit(1); }
 
-  const slack = createSlackClient({ channel });
+  // Spawned by the standalone Success app → post under ITS identity, not the DA's.
+  // Unset (the Zapier button path) falls back to SLACK_BOT_TOKEN as before.
+  const slack = createSlackClient({
+    channel,
+    token: process.env.SUCCESS_AS_BOT === "1" ? process.env.SLACK_SUCCESS_BOT_TOKEN : undefined,
+  });
   const steps = [];
   const start = Date.now();
   const secs = () => Math.round((Date.now() - start) / 1000);

@@ -630,34 +630,59 @@ async function main() {
   // an id → name via the API — we reuse names seen on button/slash/community rows).
   { const n = usage.syncNames(); log(`usage names: seeded ${n.seeded} user(s), backfilled ${n.backfilled} row(s)`); }
 
-  // Nova session keepalive + proactive expiry alert. The 2FA session dies server-side
-  // (the cookie itself is good for 30 days) and the headless Air can't re-2FA itself.
-  // Two jobs, every NOVA_KEEPALIVE_MS: (1) TOUCH the session (nova-recover hits /api/v2/me),
-  // which holds it if the timeout is idle-based and also auto-recovers a stuck
-  // impersonation; (2) the moment a read stops working, PING #mio-da ONCE so it's
-  // re-authed in minutes (reauth.sh) instead of discovered mid-investigation. Each tick
-  // logs the state so we can learn the real lifetime (idle vs absolute) over time.
+  // Nova session keepalive + expiry alert. nova-recover exits 0 = clean admin,
+  // 4 = a GENUINELY dead 2FA session (needs a human OTP re-login), anything else =
+  // a transient blip (CloudFront/5xx/25s-timeout) that self-heals next tick. The old
+  // logic paged "session expired — re-auth" on ANY non-zero exit, so a routine blip
+  // (e.g. the 03:10→03:29 self-recovery seen 2026-09-14) looked like an expiry and
+  // spammed #mio-da. Now: retry within the tick, page for OTP re-auth ONLY on code 4,
+  // and treat transient failures as soft — surfaced (with a different, non-"expired"
+  // message) only if they persist for hours.
   const NOVA_KEEPALIVE_MS = Number(process.env.NOVA_KEEPALIVE_MS || 20 * 60 * 1000);
-  let novaWasDown = false, novaLastOkAt = Date.now();
-  async function novaKeepalive() {
+  const NOVA_SOFT_FAIL_ALERT = Number(process.env.NOVA_SOFT_FAIL_ALERT || 6); // ticks (~2h at 20m) of straight soft-fails before surfacing
+  let novaExpiredAlerted = false, novaLastOkAt = Date.now(), novaSoftFails = 0;
+  function novaRecoverOnce() {
     const { execFileSync } = require("child_process");
     const NODE = process.env.NOVA_NODE || "/usr/local/bin/node";
     const RECOVER = process.env.NOVA_RECOVER || path.join(process.env.HOME || "/Users/brandon", "nova-tools", "nova-recover.mjs");
-    let code = 0, out = "";
-    try { out = execFileSync(NODE, [RECOVER], { timeout: 25000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); }
-    catch (e) { code = e.status || 1; out = String((e.stdout || "") + (e.stderr || "")); }
-    if (code === 0) {
+    try { const out = execFileSync(NODE, [RECOVER], { timeout: 25000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); return { code: 0, out }; }
+    catch (e) { return { code: e.status || 1, out: String((e.stdout || "") + (e.stderr || "")) }; }
+  }
+  async function novaKeepalive() {
+    // Retry before believing a failure — a transient blip clears in seconds.
+    let r = { code: 0, out: "" };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      r = novaRecoverOnce();
+      if (r.code === 0 || r.code === 4) break; // success or a definitive expiry — retrying won't change it
+      if (attempt < 2) await new Promise((res) => setTimeout(res, 5000));
+    }
+    if (r.code === 0) {
       const heldMin = Math.round((Date.now() - novaLastOkAt) / 60000);
       novaLastOkAt = Date.now();
-      if (novaWasDown) { novaWasDown = false; log("Nova session recovered ✅ (keepalive)"); }
-      else log(`Nova keepalive OK (held ${heldMin}m)${/recovered/i.test(out) ? " — auto-recovered a stuck impersonation" : ""}`);
-    } else if (!novaWasDown) {
-      novaWasDown = true;
-      const heldMin = Math.round((Date.now() - novaLastOkAt) / 60000);
-      log(`⚠️  Nova session DOWN after ~${heldMin}m (code ${code}) — alerting #mio-da for re-auth`);
-      try {
-        await ticketSlack.post({ text: "🔑 *Nova session expired* — the DA's cross-team reads (Nova + Horizon) are down. From your Mac, run `~/Documents/Projects/nova-tools/reauth.sh` and enter the OTP to restore it." });
-      } catch (e) { log("nova expiry alert failed: " + e.message); }
+      if (novaExpiredAlerted || novaSoftFails) log("Nova session recovered ✅ (keepalive)");
+      else log(`Nova keepalive OK (held ${heldMin}m)${/recovered/i.test(r.out) ? " — auto-recovered a stuck impersonation" : ""}`);
+      novaExpiredAlerted = false; novaSoftFails = 0;
+      return;
+    }
+    if (r.code === 4) {
+      // Genuine 2FA-session expiry — this really does need a human OTP re-login.
+      novaSoftFails = 0;
+      if (!novaExpiredAlerted) {
+        novaExpiredAlerted = true;
+        log("⚠️  Nova session EXPIRED (code 4) — alerting #mio-da for OTP re-auth");
+        try { await ticketSlack.post({ text: "🔑 *Nova session expired* — the DA's cross-team reads (Nova + Horizon) are down. From your Mac, run `~/Documents/Projects/nova-tools/reauth.sh` and enter the OTP to restore it." }); }
+        catch (e) { log("nova expiry alert failed: " + e.message); }
+      }
+      return;
+    }
+    // Transient failure that didn't clear after retries — do NOT tell Brandon to
+    // re-auth (it almost always self-heals). Only surface it if it PERSISTS.
+    novaSoftFails++;
+    log(`Nova keepalive soft-fail #${novaSoftFails} (code ${r.code}) — transient, not paging${novaSoftFails >= NOVA_SOFT_FAIL_ALERT ? "" : " (self-heals next tick)"}`);
+    if (novaSoftFails === NOVA_SOFT_FAIL_ALERT) {
+      const downMin = Math.round((Date.now() - novaLastOkAt) / 60000);
+      try { await ticketSlack.post({ text: `⚠️ *Nova reads have been failing ~${downMin}m* (${novaSoftFails} checks straight) — not necessarily an expiry, Nova/CloudFront may be unreachable. If it doesn't clear on its own, re-auth from your Mac: \`~/Documents/Projects/nova-tools/reauth.sh\`.` }); }
+      catch (e) { log("nova soft-fail alert failed: " + e.message); }
     }
   }
   setTimeout(() => { novaKeepalive().catch(() => {}); }, 60 * 1000);       // catch a boot-time expiry within a minute
@@ -1760,6 +1785,147 @@ async function main() {
     }
   } else if (process.env.SLACK_COMMUNITY_BOT_TOKEN && process.env.SLACK_BUTTONS !== "0") {
     log("Ask DA button present on community cards but inactive — set SLACK_COMMUNITY_APP_TOKEN (enable Socket Mode + Interactivity on the community app)");
+  }
+
+  // ── Success Bot — a SEPARATE Slack app (mio_success_helper), not the DA.
+  // Own Socket Mode connection, own poller over the Mio - Customer Success
+  // pipeline, own action handlers: a button this app posts comes back on THIS
+  // app's socket, so boltApp's handlers can never serve it. No-ops entirely
+  // unless both tokens are set, so DA is unaffected when they're absent.
+  if (process.env.SLACK_SUCCESS_BOT_TOKEN && process.env.SLACK_SUCCESS_APP_TOKEN) {
+    try {
+      const { App } = require("@slack/bolt");
+      const { buildTicketCard } = require("./successCard");
+      const { unseenTickets, nextWatermark, seedWatermark } = require("./successPoll");
+      const SUCCESS_PIPELINE = process.env.SUCCESS_PIPELINE_ID || "27082084";
+      const SUCCESS_CHANNEL = process.env.SLACK_SUCCESS_CHANNEL || process.env.SLACK_CHANNEL || "#mio-da";
+      const SUCCESS_POLL_MS = Number(process.env.SUCCESS_POLL_INTERVAL_MS || 120000);
+      const WM_KEY = "success:pollwatermark";
+
+      const successApp = new App({
+        token: process.env.SLACK_SUCCESS_BOT_TOKEN,
+        appToken: process.env.SLACK_SUCCESS_APP_TOKEN,
+        socketMode: true, logLevel: "error",
+      });
+      const successSlack = createSlackClient({ token: process.env.SLACK_SUCCESS_BOT_TOKEN, channel: SUCCESS_CHANNEL, dryRun: DRY_RUN, log });
+
+      // One /mio-success run. Shared by the card button and app_mention.
+      // SUCCESS_AS_BOT makes successRunner post under this app's identity.
+      const runSuccessFor = ({ inquiryText, channel, threadTs, userId, source }) => {
+        const usageId = usage.record({
+          source, action: "success", user_id: userId, channel, mode: "success",
+          prompt: String(inquiryText).slice(0, 500), thread_ts: threadTs,
+        });
+        const { spawn } = require("child_process");
+        const args = [path.join(__dirname, "successRunner.js"), channel, threadTs, inquiryText, userId || "", ""];
+        log(`spawning success runner in ${channel} for ${threadTs} (${source})…`);
+        const child = spawn(process.execPath, args, {
+          cwd: path.join(__dirname, ".."),
+          env: { ...process.env, MIODA_USAGE_ID: String(usageId), SUCCESS_AS_BOT: "1" },
+          stdio: "inherit",
+        });
+        child.on("exit", (code) => { log(`success runner exited (${code})`); if (usageId && code !== 0) usage.finish(usageId, { status: "error", error: `worker exited ${code}` }); });
+        child.on("error", (e) => { log(`success runner spawn error: ${e.message}`); if (usageId) usage.finish(usageId, { status: "error", error: e.message }); });
+      };
+
+      successApp.event("app_mention", async ({ event, client }) => {
+        try {
+          if (event.bot_id || event.subtype) return;
+          const ask = String(event.text || "").replace(/<@[A-Z0-9]+>/g, "").trim();
+          const channel = event.channel;
+          const rootTs = event.thread_ts || event.ts;
+          let inquiryText = ask;
+          // Mentioned bare inside a thread → the inquiry is the PARENT message.
+          // Reading it is what channels:history/groups:history buys us.
+          if (!inquiryText && event.thread_ts) {
+            try {
+              const rep = await client.conversations.replies({ channel, ts: rootTs, limit: 5 });
+              inquiryText = String((rep.messages && rep.messages[0] && rep.messages[0].text) || "").trim();
+            } catch (e) { log("success app_mention thread read failed: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+          }
+          if (!inquiryText) {
+            await client.chat.postMessage({ channel, thread_ts: rootTs, text: "Paste the inquiry, or mention me in the thread under it, and I'll verify the plan and stage the ticket." }).catch(() => {});
+            return;
+          }
+          if (successState.isGenerated(store, rootTs)) return;
+          successState.markGenerated(store, rootTs);
+          runSuccessFor({ inquiryText, channel, threadTs: rootTs, userId: event.user, source: "mention" });
+        } catch (e) { log("success app_mention error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      successApp.action("gen_success_from_ticket", async ({ ack, body }) => {
+        await ack();
+        try {
+          const ticketId = body.actions[0].value;
+          const channel = body.channel.id;
+          if (successState.isGenerated(store, ticketId)) return;
+          successState.markGenerated(store, ticketId);
+          const t = await hubspot.fetchTicket(ticketId);
+          const inquiryText = [t.subject, t.senderEmail && `Email: ${t.senderEmail}`, t.body].filter(Boolean).join("\n");
+          runSuccessFor({ inquiryText, channel, threadTs: body.message.ts, userId: body.user.id, source: "button" });
+        } catch (e) { log("gen_success_from_ticket error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      successApp.action("success_show_body", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const t = await hubspot.fetchTicket(body.actions[0].value);
+          await client.views.open({
+            trigger_id: body.trigger_id,
+            view: { type: "modal", title: { type: "plain_text", text: "Full message" }, close: { type: "plain_text", text: "Close" }, blocks: bodyBlocks(t.body || "(no message body)") },
+          });
+        } catch (e) { log("success_show_body error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      // Mirrors boltApp's customer_info handler. Duplicated rather than extracted:
+      // sharing would mean editing the DA's live path for no behavioural gain.
+      successApp.action("success_plan", async ({ ack, body, client }) => {
+        await ack();
+        let viewId = null;
+        try {
+          const ticketId = body.actions[0].value;
+          let email = (store.getMeta && store.getMeta(`sender:${ticketId}`)) || "";
+          if (!email && hubspot) { try { email = (await hubspot.fetchTicket(ticketId)).senderEmail || ""; } catch {} }
+          const opened = await client.views.open({
+            trigger_id: body.trigger_id,
+            view: customerModalView({ result: { kind: "loading" }, ticketId, query: email }),
+          });
+          viewId = opened.view.id;
+          const result = email ? await createChargebeeClient().lookup({ email }) : { kind: "empty" };
+          await client.views.update({ view_id: viewId, view: customerModalView({ result, ticketId, query: email }) });
+        } catch (e) {
+          log("success_plan error: " + (e.data ? JSON.stringify(e.data) : e.message));
+          if (viewId) await client.views.update({ view_id: viewId, view: customerModalView({ result: { kind: "error", message: e.message }, query: "" }) }).catch(() => {});
+        }
+      });
+
+      const successTick = async () => {
+        try {
+          if (!hubspot) return;
+          let wm = store.getMeta(WM_KEY);
+          if (!wm) {
+            wm = seedWatermark();
+            store.setMeta(WM_KEY, wm);
+            log(`success poller seeded watermark at ${wm} (existing backlog intentionally skipped)`);
+            return;
+          }
+          const tickets = await hubspot.fetchTicketsSince(wm, { cap: 100, pipelineId: SUCCESS_PIPELINE });
+          for (const t of unseenTickets(tickets, (id) => successState.isCarded(store, id))) {
+            await successSlack.post(buildTicketCard(t));
+            successState.markCarded(store, String(t.id));
+            if (t.senderEmail && store.setMeta) store.setMeta(`sender:${t.id}`, t.senderEmail);
+            log(`success carded ticket ${t.id}`);
+          }
+          store.setMeta(WM_KEY, nextWatermark(wm, tickets));
+        } catch (e) { log("success poll error: " + (e.response ? e.response.status : e.message)); }
+      };
+
+      await successApp.start();
+      setInterval(successTick, SUCCESS_POLL_MS);
+      log(`Success Bot active (pipeline ${SUCCESS_PIPELINE} → ${SUCCESS_CHANNEL}, every ${SUCCESS_POLL_MS}ms)`);
+    } catch (e) {
+      log("Success Bot failed to start: " + e.message);
+    }
   }
 
   log(`mio-surface-server starting (dryRun=${DRY_RUN}, interval=${POLL_INTERVAL_MS}ms, community=${process.env.SLACK_COMMUNITY_CHANNEL || process.env.SLACK_CHANNEL || "#mio-da"}, tickets=${hubspot ? (process.env.SLACK_TICKET_CHANNEL || process.env.SLACK_CHANNEL || "#mio-da") : "off"})`);
