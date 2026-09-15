@@ -23,3 +23,7 @@ reg-preview.out
 *.out
 .worktrees/
 success/skills/
+
+# egress guard CA + leaf (private keys, machine-specific — regenerable)
+egress-proxy/certs/
+egress-proxy/*.log

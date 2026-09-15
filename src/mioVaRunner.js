@@ -513,6 +513,9 @@ function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thin
         // errors "OAuth session expired" instead of falling back. Point HOME at a
         // keychain-less dir so claude skips the keychain and uses .credentials.json.
         e.HOME = process.env.MIODA_CLAUDE_HOME || "/Users/brandon/.mioda-home";
+        // Route the spawn's tools through the egress guard + load the node write-guard so
+        // Nova writes are blocked tool-agnostically (see egress-proxy/egress-env.js).
+        require("../egress-proxy/egress-env")(e);
         // Prepend the DA write-guard shims so the agent's git/gh/curl resolve to versions
         // that BLOCK + alert on a GitHub write (read-only policy). Scoped to the DA's spawn.
         e.PATH = "/Users/brandon/nova-tools/da-shims:" + (e.PATH || process.env.PATH || "");
