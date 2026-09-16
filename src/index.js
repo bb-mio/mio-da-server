@@ -1940,21 +1940,29 @@ async function main() {
           const ask = String(event.text || "").replace(/<@[A-Z0-9]+>/g, "").trim();
           const channel = event.channel;
           const rootTs = event.thread_ts || event.ts;
-          let inquiryText = ask;
-          // Mentioned bare inside a thread → the inquiry is the PARENT message.
-          // Reading it is what channels:history/groups:history buys us.
-          if (!inquiryText && event.thread_ts) {
+          // Inside a thread the INQUIRY is the parent message and the mention text
+          // is an instruction ABOUT it ("try again", "handle this"). Reading the
+          // parent is what channels:history/groups:history buys us. Treating the
+          // mention text as the inquiry drafted a reply to the words "Try again".
+          let parentText = "";
+          if (event.thread_ts) {
             try {
-              const rep = await client.conversations.replies({ channel, ts: rootTs, limit: 5 });
-              inquiryText = String((rep.messages && rep.messages[0] && rep.messages[0].text) || "").trim();
+              const rep = await client.conversations.replies({ channel, ts: rootTs, limit: 1 });
+              parentText = String((rep.messages && rep.messages[0] && rep.messages[0].text) || "").trim();
             } catch (e) { log("success app_mention thread read failed: " + (e.data ? JSON.stringify(e.data) : e.message)); }
           }
+          const inquiryText = parentText
+            ? (ask ? `${parentText}\n\n[Note from <@${event.user}>: ${ask}]` : parentText)
+            : ask;
           if (!inquiryText) {
             await client.chat.postMessage({ channel, thread_ts: rootTs, text: "Paste the inquiry, or mention me in the thread under it, and I'll verify the plan and stage the ticket." }).catch(() => {});
             return;
           }
-          if (successState.isGenerated(store, rootTs)) return;
-          successState.markGenerated(store, rootTs);
+          // Keyed on THIS mention, not the thread root. Slack can redeliver an
+          // event, which is what the guard is for; keying on the root instead made
+          // every thread one-shot forever and needed a manual DB clear to retry.
+          if (successState.isGenerated(store, event.ts)) return;
+          successState.markGenerated(store, event.ts);
           runSuccessFor({ inquiryText, channel, threadTs: rootTs, userId: event.user, source: "mention" });
         } catch (e) { log("success app_mention error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
