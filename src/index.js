@@ -34,6 +34,7 @@ const { customerModalView } = require("./customerInfo");
 const { isDfyInquiry } = require("./successMatch");
 const { buildCard } = require("./successCard");
 const successState = require("./successState");
+const uptimeLog = require("./uptimeLog"); // dependency uptime history (Nova session, Claude OAuth) + owner alerts
 const SUCCESS_CHANNEL = process.env.SUCCESS_CHANNEL_ID || "C07KVC68Y6Q";
 
 // Bounded worker pool. Each worker is a separate node process running a mostly
@@ -659,7 +660,8 @@ async function main() {
     if (r.code === 0) {
       const heldMin = Math.round((Date.now() - novaLastOkAt) / 60000);
       novaLastOkAt = Date.now();
-      if (novaExpiredAlerted || novaSoftFails) log("Nova session recovered ✅ (keepalive)");
+      const downMs = uptimeLog.novaRecovered("keepalive"); // records only if we were in a down episode
+      if (novaExpiredAlerted || novaSoftFails) log(`Nova session recovered ✅ (keepalive${downMs != null ? `, was down ~${Math.round(downMs / 60000)}m` : ""})`);
       else log(`Nova keepalive OK (held ${heldMin}m)${/recovered/i.test(r.out) ? " — auto-recovered a stuck impersonation" : ""}`);
       novaExpiredAlerted = false; novaSoftFails = 0;
       return;
@@ -668,19 +670,22 @@ async function main() {
       // Genuine 2FA-session expiry. FIRST try to self-heal via auto-TOTP (no human);
       // only page a human if that is unavailable or fails.
       novaSoftFails = 0;
+      uptimeLog.novaLogout({ code: 4 }); // record the logout (edge-triggered; once per down episode)
       try {
         const novaReauth = require("./novaReauth");
         if (novaReauth.hasTotp()) {
           log("⚠️  Nova session EXPIRED (code 4) — auto-re-authing via TOTP…");
           const res = await novaReauth.autoLogin();
           if (res && res.ok) {
-            log(`Nova session AUTO-re-authed ✅ (${res.verified ? "verified" : "saved, unverified"})`);
+            const downMs = uptimeLog.novaSelfHeal({ verified: !!res.verified });
+            log(`Nova session AUTO-re-authed ✅ (${res.verified ? "verified" : "saved, unverified"}, healed in ~${Math.round(downMs / 1000)}s)`);
             if (novaExpiredAlerted) { novaExpiredAlerted = false; try { await ticketSlack.post({ text: "✅ *Nova session auto-re-authed* — cross-team reads are back (no action needed)." }); } catch {} }
             return;
           }
           log("Nova auto-re-auth returned no success — falling back to a human alert.");
         }
       } catch (e) { log("Nova auto-re-auth failed (" + e.message + ") — falling back to a human alert."); }
+      uptimeLog.novaPageHuman({ reason: "autologin_unavailable_or_failed" });
       if (!novaExpiredAlerted) {
         novaExpiredAlerted = true;
         log("⚠️  Nova session EXPIRED (code 4) — auto-re-auth unavailable/failed, alerting #mio-da");
@@ -695,12 +700,40 @@ async function main() {
     log(`Nova keepalive soft-fail #${novaSoftFails} (code ${r.code}) — transient, not paging${novaSoftFails >= NOVA_SOFT_FAIL_ALERT ? "" : " (self-heals next tick)"}`);
     if (novaSoftFails === NOVA_SOFT_FAIL_ALERT) {
       const downMin = Math.round((Date.now() - novaLastOkAt) / 60000);
+      uptimeLog.novaDegraded({ code: r.code, downMin, softFails: novaSoftFails });
       try { await ticketSlack.post({ text: `⚠️ *Nova reads have been failing ~${downMin}m* (${novaSoftFails} checks straight) — not necessarily an expiry, Nova/CloudFront may be unreachable. If it doesn't clear on its own, re-auth from your Mac: \`~/Documents/Projects/nova-tools/reauth.sh\`.` }); }
       catch (e) { log("nova soft-fail alert failed: " + e.message); }
     }
   }
   setTimeout(() => { novaKeepalive().catch(() => {}); }, 60 * 1000);       // catch a boot-time expiry within a minute
   setInterval(() => { novaKeepalive().catch(() => {}); }, NOVA_KEEPALIVE_MS);
+
+  // Claude OAuth watchdog — catch-all net. The mio-va spawn path detects auth
+  // failures inline (mioVaRunner), but engineer/escalate/lessons/keepalive spawns
+  // surface theirs only in the log. The daemon's stdout+stderr are redirected to
+  // data/server.log, so tail it for the CLI's OAuth-failure signature and route any
+  // match through uptimeLog (deduped record + cooldowned owner DM). Offset starts at
+  // EOF so we never re-alert on history; resets on rotation/truncate.
+  if (process.env.OAUTH_LOG_WATCH !== "0") {
+    const SRV_LOG = process.env.SERVER_LOG || path.join(process.env.HOME || "/Users/brandon", "mio-da-server", "data", "server.log");
+    let logPos = 0;
+    try { logPos = fs.statSync(SRV_LOG).size; } catch { logPos = 0; }
+    setInterval(() => {
+      let size;
+      try { size = fs.statSync(SRV_LOG).size; } catch { return; }
+      if (size < logPos) logPos = 0;               // rotated/truncated — re-baseline
+      if (size <= logPos) return;
+      let chunk = "";
+      try { const fd = fs.openSync(SRV_LOG, "r"); const buf = Buffer.alloc(size - logPos); fs.readSync(fd, buf, 0, buf.length, logPos); fs.closeSync(fd); chunk = buf.toString("utf8"); }
+      catch { return; }
+      logPos = size;
+      for (const line of chunk.split("\n")) {
+        // Skip our own watcher/alert lines to avoid a feedback loop.
+        if (!line || /uptimeLog|DA Claude auth/.test(line)) continue;
+        if (uptimeLog.looksLikeAuthFail(line)) uptimeLog.checkClaudeAuth(line, "server.log").catch(() => {});
+      }
+    }, Number(process.env.OAUTH_LOG_WATCH_MS || 60 * 1000)).unref();
+  }
 
   if (SEED_ONLY) {
     log("SEED_ONLY: baselining current state (no Slack posts)…");
@@ -737,7 +770,7 @@ async function main() {
           if (!novaReauth.hasTotp()) { await dm(":warning: Nova auto-re-auth isn't configured yet (no TOTP seed on the Air)."); return; }
           await dm(":hourglass_flowing_sand: Re-authing Nova… (headless login, ~15s)");
           const res = await novaReauth.autoLogin();
-          if (res && res.ok) { log("Nova manual re-auth ✅ (button)"); await dm(`:white_check_mark: *Nova re-authed* — cross-team reads restored${res.verified ? " (verified)" : ""}.`); }
+          if (res && res.ok) { uptimeLog.novaRecovered("button"); log("Nova manual re-auth ✅ (button)"); await dm(`:white_check_mark: *Nova re-authed* — cross-team reads restored${res.verified ? " (verified)" : ""}.`); }
           else { await dm(":x: Nova re-auth didn't complete — tap again, or run reauth.sh from your Mac."); }
         } catch (e) { log("nova_reauth error: " + e.message); await dm(`:x: *Nova re-auth failed:* ${e.message}`); }
       });
@@ -1781,10 +1814,53 @@ async function main() {
           const effectiveBody = (fullBody && fullBody.length > bodyText.length) ? fullBody : bodyText;
           const post = [title && `Title: ${title}`, author && `Posted by: ${author}`, effectiveBody].filter(Boolean).join("\n")
             || "(the post content is in the thread above)";
+
+          // Attachments (screenshots/videos/files) are NOT in the feed body — they
+          // live only on the show endpoint's `attachments` relation. Fetch them, post
+          // the images into the thread so a human can see them, and hand the DA the
+          // local file paths so it can READ (see) them instead of guessing. Segment-
+          // gated spaces 404 for the bot until the scraper account has segment access.
+          let attachNote = "";
+          if (askId && askId !== "community") {
+            try {
+              const at = await scraper.fetchAttachments(askId);
+              if (at.ok && at.attachments.length) {
+                const os = require("os");
+                const localPaths = [];
+                for (const a of at.attachments.filter((x) => x.isImage)) {
+                  try {
+                    const p = path.join(os.tmpdir(), `capost-${askId}-${a.id}.png`);
+                    await scraper.downloadAttachment(a, p);
+                    localPaths.push({ a, p });
+                  } catch (e2) { log("attachment download failed (" + a.id + "): " + e2.message); }
+                }
+                // Post ALL images as ONE consolidated message (not one per image).
+                if (localPaths.length) {
+                  const names = localPaths.map(({ a }) => a.fileName).join(", ");
+                  const comment = `📎 ${localPaths.length} attachment${localPaths.length > 1 ? "s" : ""} on this post: *${names}*`;
+                  try { await slack.uploadImages({ files: localPaths.map(({ a, p }) => ({ path: p, title: a.fileName })), thread_ts: threadTs, comment }); }
+                  catch (e2) { log("attachment upload failed: " + e2.message); }
+                }
+                if (localPaths.length) {
+                  attachNote += "\n\nATTACHMENTS ON THIS POST — the member included these image(s). Use the Read tool on each path below to SEE the screenshot before answering; never claim the post has no attachments:\n"
+                    + localPaths.map(({ a, p }) => `- ${p}  (${a.fileName})`).join("\n");
+                }
+                const others = at.attachments.filter((x) => !x.isImage);
+                if (others.length) attachNote += "\nNon-image attachments (link only): " + others.map((a) => `${a.fileName} [${a.type}] ${a.url}`).join(", ");
+                log(`Ask DA: surfaced ${localPaths.length} image + ${others.length} other attachment(s) for ${askId}`);
+              } else if (at.gated) {
+                attachNote += "\n\nNOTE: this post is in a segment-gated space; the community bot can't fetch its attachments (they exist but access is blocked). Do NOT claim the post has no attachments — say they couldn't be retrieved due to space access.";
+                try { await slack.post({ thread_ts: threadTs, text: "🔒 This post has attachments in a segment-gated space the bot can't open yet, so I can't pull them in. (Grant the scraper account segment access to enable this.)" }); } catch {}
+                log(`Ask DA: attachments gated for ${askId}`);
+              }
+            } catch (e) { log("ask_da attachments error: " + e.message); }
+          }
+          const postFull = post + attachNote;
+
           log(`Ask DA clicked on community thread ${threadTs}`);
           // "community" mode answers the member's post plainly — no draft/post offer.
-          const usageId = usage.record({ source: "community", action: "ask_da", user_id: body.user && body.user.id, user_name: body.user && body.user.name, channel, mode: "community", prompt: post, thread_ts: threadTs });
-          enqueueAsk({ prompt: post, channel, thread_ts: threadTs, mode: "community", log, usageId });
+          const usageId = usage.record({ source: "community", action: "ask_da", user_id: body.user && body.user.id, user_name: body.user && body.user.name, channel, mode: "community", prompt: postFull, thread_ts: threadTs });
+          enqueueAsk({ prompt: postFull, channel, thread_ts: threadTs, mode: "community", log, usageId });
         } catch (e) { log("ask_da handler error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
       // 📄 Full message → the untruncated post body, stashed under cbody:<hash>

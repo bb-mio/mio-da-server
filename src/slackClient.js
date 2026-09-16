@@ -77,6 +77,24 @@ function createSlackClient({ token, channel, dryRun = false, log = console.log }
       });
     },
 
+    // Upload MANY files in ONE message (single initial_comment) via uploadV2's
+    // file_uploads array — so N attachments post as one consolidated message
+    // instead of N separate uploads. `files` = [{ path, title? }].
+    async uploadImages({ files, thread_ts, comment }) {
+      const list = (files || []).filter((f) => f && f.path);
+      if (!list.length) return;
+      if (list.length === 1) return this.uploadImage({ path: list[0].path, thread_ts, title: list[0].title, comment });
+      if (dryRun) { log(`[dry-run] upload ${list.length} files${thread_ts ? " -> " + thread_ts : ""}`); return; }
+      const fs = require("fs");
+      const basename = require("path").basename;
+      await web.files.uploadV2({
+        channel_id: resolvedChannel || channel,
+        thread_ts,
+        initial_comment: comment,
+        file_uploads: list.map((f) => ({ file: fs.createReadStream(f.path), filename: basename(f.path), title: f.title })),
+      });
+    },
+
     async react({ thread_ts, emoji }) {
       if (dryRun) {
         log(`[dry-run] react :${emoji}: on ${thread_ts}`);

@@ -6,6 +6,13 @@ const axios = require("axios");
 
 const COMMUNITY_BASE = "https://community.membership.io";
 const HUB_PATH = "/api/hub/gVJ4wv5Rxb";
+// Post attachments (screenshots/videos/files) are NOT in the feed body — they live
+// only on the single-post SHOW endpoint's `attachments` relation, and that endpoint
+// is scoped to the post's OWN hub hash (not the aggregator HUB_PATH above). For the
+// Membership.io Community (hub 30051) that hash is 54V7rOaR3m. Segment-gated spaces
+// (e.g. VIP Room) 404 unless the scraper account is a member of the segment.
+const SHOW_HUB_HASH = process.env.COMMUNITY_SHOW_HUB_HASH || "54V7rOaR3m";
+const ATTACH_INCLUDE = "include[]=attachments&include[]=embeds";
 // Which Spaces to mirror. Empty/unset = ALL Spaces the scraper bot can see
 // (it is a hub moderator, so the discussions feed also returns segment-gated
 // Spaces such as Mobile App Bootcamp that the Spaces sidebar hides from it).
@@ -72,6 +79,26 @@ function extractMentionHashes(body) {
   } catch {
     return [];
   }
+}
+
+// Normalize one attachment from the show endpoint's `attachments` relation.
+//   {id, file_name, mime_type, url, type:"image"|"video"|..., size, poster,
+//    optimized_image:{big,small}}  →  a flatter shape the callers use.
+function normalizeAttachment(a) {
+  a = a || {};
+  const opt = a.optimized_image || {};
+  return {
+    id: a.id,
+    fileName: a.file_name || `attachment-${a.id}`,
+    mime: a.mime_type || "",
+    type: a.type || (String(a.mime_type || "").split("/")[0] || "file"),
+    size: a.size || 0,
+    url: a.url || null,                 // full-resolution original (may contain spaces)
+    small: opt.small || null,
+    big: opt.big || null,
+    poster: a.poster || null,
+    isImage: a.type === "image" || /^image\//.test(a.mime_type || ""),
+  };
 }
 
 // Shared normalizer for a comment or a reply.
@@ -143,6 +170,46 @@ function createScraper({ email, password } = {}) {
       headers: { Cookie: session.cookieStr }, timeout: 15000,
     });
     return resp.data;
+  }
+
+  // Attachments (screenshots/videos/files) for one discussion. Uses the SHOW
+  // endpoint under the post's own hub hash with `include[]=attachments` — the only
+  // place they exist (the feed body carries none). Returns:
+  //   {ok:true, attachments:[...], embeds:[...], bodyText}
+  //   {ok:false, gated:true}   — 404: segment-gated space the bot can't open
+  //   {ok:false, status}       — any other non-200
+  // Never throws — attachment fetching is best-effort enrichment.
+  async function fetchAttachments(hash, { hubHash = SHOW_HUB_HASH } = {}) {
+    try {
+      await ensureSession();
+      const url = `${COMMUNITY_BASE}/api/hub/${hubHash}/discussions/${hash}?${ATTACH_INCLUDE}`;
+      const resp = await axios.get(url, {
+        headers: { Cookie: session.cookieStr, Accept: "application/json", "X-Requested-With": "XMLHttpRequest" },
+        timeout: 15000, validateStatus: () => true,
+      });
+      if (resp.status === 404) return { ok: false, gated: true, status: 404 };
+      if (resp.status !== 200) return { ok: false, status: resp.status };
+      const d = (resp.data && resp.data.data) || resp.data || {};
+      return {
+        ok: true,
+        attachments: (d.attachments || []).map(normalizeAttachment),
+        embeds: d.embeds || [],
+        bodyText: extractBodyText(d.body),
+      };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  }
+
+  // Download one attachment to destPath. Prefers the full-resolution original;
+  // the CDN is public (no cookies needed). Filenames can contain spaces → encode.
+  async function downloadAttachment(att, destPath, { preferSmall = false } = {}) {
+    const src = preferSmall ? (att.small || att.url || att.big) : (att.url || att.big || att.small);
+    if (!src) throw new Error("attachment has no downloadable url");
+    const resp = await axios.get(src.replace(/ /g, "%20"), { responseType: "arraybuffer", timeout: 30000, validateStatus: () => true });
+    if (resp.status !== 200) throw new Error(`download ${att.id} -> HTTP ${resp.status}`);
+    require("fs").writeFileSync(destPath, Buffer.from(resp.data));
+    return destPath;
   }
 
   // New posts to mirror: discussions in the tracked categories.
@@ -229,10 +296,11 @@ function createScraper({ email, password } = {}) {
   return {
     fetchDiscussions, fetchDiscussion, fetchComments,
     fetchReplies, fetchReactions, fetchNotifications,
+    fetchAttachments, downloadAttachment,
   };
 }
 
 module.exports = {
-  createScraper, extractBodyText, extractMentionHashes, isStaff, normalizeComment,
+  createScraper, extractBodyText, extractMentionHashes, isStaff, normalizeComment, normalizeAttachment,
   COMMUNITY_BASE, HUB_PATH,
 };

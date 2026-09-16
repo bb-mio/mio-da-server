@@ -2,6 +2,7 @@
 // The prompt is piped via stdin to avoid Windows arg-quoting issues.
 
 const fallback = require("./fallbackLlm");
+const uptimeLog = require("./uptimeLog"); // OAuth-failure detection + owner alert (see checkClaudeAuth)
 
 const MIOVA_DIR = process.env.MIOVA_DIR || "C:\\mio-surface-server\\mio-va";
 // Two surfaces, two contexts. A month of usage showed ~90% of traffic is support-desk
@@ -612,9 +613,24 @@ async function runMioVaRaw(promptString, opts = {}) {
         console.log(new Date().toISOString(), `[mioda] usage limit hit — ${lastErr.message}`);
         break; // retrying is pointless; the limit does not clear in seconds
       }
+      // An OAuth failure sometimes comes back AS the answer (exit 0, a ~2s stub like
+      // "Failed to authenticate: OAuth session expired…"). Left alone it gets posted
+      // to Slack as the reply. Detect it, alert the owner, and route to the backup
+      // account/LLM like any other outage — the word "authentication" in the message
+      // makes isApiOutage() treat it as one, so no fallbackLlm change is needed.
+      if (uptimeLog.looksLikeAuthFail(out)) {
+        await uptimeLog.checkClaudeAuth(out, "mioVaRunner:result").catch(() => {});
+        lastErr = new Error(`claude authentication failed (OAuth) — ${String(out).trim().replace(/\s+/g, " ").slice(0, 120)}`);
+        lastErr.authFail = true;
+        console.log(new Date().toISOString(), `[mioda] OAuth auth failure in result — ${lastErr.message}`);
+        break; // do not post an auth stub as the answer; fall through to backup
+      }
+      uptimeLog.noteClaudeOk("mioVaRunner"); // success — clears any prior auth-down state
       return out;
     } catch (e) {
       lastErr = e;
+      // A thrown auth error is already routed to backup by isApiOutage(); still alert.
+      if (uptimeLog.looksLikeAuthFail(e && e.message)) { await uptimeLog.checkClaudeAuth(e.message, "mioVaRunner:error").catch(() => {}); break; }
       // ONLY retry a genuine stall (hung first response). A timeout means it was
       // working but slow — retrying from scratch just wastes another full window.
       if (attempt >= MAX_ATTEMPTS || !e.stalled) break;
@@ -639,8 +655,9 @@ async function runMioVaRaw(promptString, opts = {}) {
         model: process.env.CLAUDE_BACKUP_MODEL || "sonnet",
         effort: process.env.CLAUDE_BACKUP_EFFORT || "xhigh",
       });
-      if (!fallback.looksLikeUsageLimit(out)) { console.log(new Date().toISOString(), "[mioda] backup account answered"); return out; }
-      console.log(new Date().toISOString(), "[mioda] backup account ALSO usage-limited — dropping to Gemini/Ollama");
+      if (uptimeLog.looksLikeAuthFail(out)) { await uptimeLog.checkClaudeAuth(out, "mioVaRunner:backup").catch(() => {}); console.log(new Date().toISOString(), "[mioda] backup account ALSO auth-failing — dropping to Gemini/Ollama"); }
+      else if (!fallback.looksLikeUsageLimit(out)) { console.log(new Date().toISOString(), "[mioda] backup account answered"); return out; }
+      else console.log(new Date().toISOString(), "[mioda] backup account ALSO usage-limited — dropping to Gemini/Ollama");
     } catch (be) {
       console.log(new Date().toISOString(), `[mioda] backup account failed (${be.message}) — dropping to Gemini/Ollama`);
     }

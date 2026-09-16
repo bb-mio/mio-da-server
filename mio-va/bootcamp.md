@@ -1,7 +1,7 @@
 # Mobile App Bootcamp — membership.io
 
 > Source: https://community.membership.io/app-bootcamp (members-only hub page)
-> Extracted 2026-08-10 via internal hub API. Instructions for setting up and publishing a mobile app on membership.io.
+> Extracted 2026-09-16 via internal hub API. Instructions for setting up and publishing a mobile app on membership.io.
 > Transcripts are wrapped at ~110 chars so this file stays greppable.
 
 ---
@@ -54,13 +54,16 @@ Ready to dive in? Jump to Part 1 Step 1 to get started. 👉
 
 NOTE: Only persons with full authority in your business/organization should complete this step. This step is not something that you can outsource to a team member as you'll be asked to confirm that you have the power to bind your organization to agreements and contracts.
 
-**For support with your Play Console account, **please see the Play Console Help page. The Membership.io team is not able to assist with your Play Console account configuration as our team does not get access to your account here.
+**Step 1: D-U-N-S Number**
+**To begin publishing a Mobile App, you need to get a D-U-N-S number** for your organization before you can configure your Play Console developer account. It is essential that you register as an organization vs. yourself.
+Get Your D-U-N-S number here: **https://www.dnb.com/**
 
-You’ll be asked to enroll an existing Gmail account for the developer account. If you don’t already have one, then you’ll first need to create a Gmail account. You can create a Gmail account at https://accounts.google.com/.
+You’ll also be asked to enroll an existing Gmail account for the developer account. If you don’t already have one, then you’ll first need to create a Gmail account. You can create a Gmail account at https://accounts.google.com/.
 
-Create an **Organization** Play Console developer account at https://play.google.com/console/u/0/signup.
+**Step 2: Create an Organization Play Console developer account **
+You can create your organizations Play Console developer account here: https://play.google.com/console/u/0/signup.
 
-From there, you'll need to follow along with the Google Play Console onboarding to complete the following requirements:
+**Ensure you complete the Google Play Console onboarding requirements:**
 
 **Two-Step Verification** (2SV) which is mandatory on the Google account before you can access Play Console at all.
 
@@ -76,28 +79,17 @@ A **government-issued photo ID **for identity verification — Google will verif
 
 This typically takes 24–48 hours after submission. Your app cannot be published until verification is complete, so don't leave this to the last minute.
 
-**Important Note:** If you did not complete a D-U-N-S number, then you have not completed registering as an organization. You can double check by head into Google Play Console: https://play.google.com/console
+**Important Notes:**
 
-Go to **Settings** (left sidebar) > **Developer account** > scroll up to find **Account details**
-
-In the **Website** field, enter your website URL and click **Send verification request**
-
-This will prompt you to verify ownership in Google Search Console. Head to: https://search.google.com/search-console
-
-Click **Add property**, select **URL prefix**, enter your full website URL, and click **Continue**
-
-On the **Verify ownership** screen choose a way toverify your site. If you have a custom domain, the easiest route is to scroll down to **Other verification methods** and expand **Domain name provider**
-
-If your domain is managed through **Cloudflare**, it will appear as the default option. Click **Start Verification** and log into your Cloudflare account when prompted. Keep the tab open and wait for verification to complete.
-
-Once verified, return to Google Play Console > Settings > Developer account > Account details and your website will now show as verified.
+If you did not complete a D-U-N-S number, then you have not completed registering as an organization. You can double check by head into Google Play Console: https://play.google.com/console
 
 Here is additional documentation on how to create your Developer Account.
 
-Get Your D-U-N-S number here: **https://www.dnb.com/**
+**For support with your Play Console account, **please see the Play Console Help page. The Membership.io team is not able to assist with your Play Console account configuration as our team does not get access to your account here.
 
 ### Part 1 Step 2: Configuring your Apple developer account
 
+**Step 1: Configure your Apple Developer account**
 Enroll in an Apple Developer account at https://developer.apple.com/programs/enroll.
 
 You’ll enroll an existing Apple account for the developer account. If you don’t already have one, then you’ll need to create an Apple account. You can do so at https://account.apple.com/account.
@@ -124,9 +116,11 @@ Provide a form of payment for the account fee
 
 ### Part 1 Step 3: Finalize and Audit your Hub
 
-**NOTE: Watch the video above** 👆 to see how to audit your Hub's mobile responsiveness and make any tweaks as needed. You also have the option to create sections that are only viewable on desktop or on mobile.
+**Step 1: Audit your Hub**
 
-Before your app goes live, there's one step that will save you a lot of headaches later — and that's making sure your Hub is ready.
+**Watch the video above** 👆 to see how to audit your Hub's mobile responsiveness and make any tweaks as needed. You also have the option to create sections that are only viewable on desktop or on mobile.
+
+Before your app goes live, there's one step that will save you a lot of headaches later and that's making sure your Hub is ready.
 
 Here's the thing: **your** **app** **is** **a** **direct** **reflection** **of** **your** **Hub.** Every page, every section, every piece of content you have in your Hub will appear exactly the same way in your app. That means if something looks off on mobile now, it'll look off in your app too.
 
@@ -134,9 +128,9 @@ This is your chance to fix it before anyone sees it.
 
 Why This Step Matters
 
-Most members build their Hub on desktop and never check how it looks on a phone. Mobile is where your members will actually be spending time — scrolling through content, watching videos, completing lessons — all from their pocket.
+Most members build their Hub on desktop and never check how it looks on a phone. Mobile is where your members will actually be spending time scrolling through content, watching videos, completing lessons all from their pocket.
 
-Your Hub audit is how you make sure that experience is seamless.
+**Your Hub audit is how you make sure that experience is seamless.**
 
 What to Do
 
@@ -214,7 +208,7 @@ Once your Hub is open, toggle on the Mobile FIRST Chrome extension. Open the **C
 
 3 - Tablet: iPad Air 4
 
-Open **Configuration** at the bottom by clicking the  ⚙️ icon and toggle on the following options under **Terminal **as shown below:
+Open **Configuration** at the bottom by clicking the  ⚙️ icon and under OS Display, **click the middle option** that says 'Hides the browser but keeps the OS status bar.
 
 Once your screen is ready, open the **📷 Take a screenshot **menu and click **Generate a capture. **Save the image as a PNG file.
 
@@ -236,7 +230,7 @@ Once your templates are done, keep them safe. You'll be needing them later on in
 
 ### Part 1 Step 5: Prepare your App Store details
 
-When your app is ready to submit, both the Apple App Store and Google Play Store will ask you to fill out your listing details — your app name, description, keywords, category, and contact info.
+When your app is ready to submit, both the Apple App Store and Google Play Store will ask you to fill out your listing details: your app name, description, keywords, category, and contact info.
 
 This step is about getting that information ready ahead of time so you're not staring at a blank form on submission day.
 
@@ -906,6 +900,14 @@ You'll see two groups under 'Set up your app':
 
 **Set privacy policy** — paste in your Hub's privacy policy URL
 
+**Sign-In Details** —
+
+Add sign-in details to help Google Play access the restricted parts of your app.
+**Part 1: Username and Password: **
+
+We recommend creating a **NEW** test account in your Membership.io Hub so you are not sharing your personal details. Make sure this test account has the set requirements to view all content in your account.
+**Part 2: Sign-In Details: **This asks you if any part of your app is restricted. **Select YES.**
+
 **App access** — declare that parts of your app require login. Provide demo credentials (use the same dedicated test member you created for Apple).
 
 **Ads** — most Membership.io apps don't have ads. Declare accordingly.
@@ -1016,9 +1018,7 @@ Before you generate the key, double-check that your Bundle ID has Push Notificat
 
 5. Confirm "Push Notifications" is CHECKED. If it isn't, check it and click "Save" in the top right
 
-[Bundle ID detail page with "Push Notifications" capability checked]
-
-Now generate the key:
+**Now generate the key:**
 
 6. Back in "Certificates, Identifiers & Profiles", click "Keys" in the sidebar
 
@@ -1033,8 +1033,6 @@ Now generate the key:
 11. On the next screen, click "Download", this saves a file called "AuthKey_XXXXXXXXXX.p8" to your computer
 
 12. Copy the "Key ID" shown on this page (10 characters, uppercase + numbers). Paste it into a notes doc, you'll need it in 1B.
-
-[Apple Developer "Register a New Key" success page with Key ID visible and Download button]
 
 **WARNING:** The .p8 file can ONLY be downloaded once. If you lose it, you'll have to generate a new key. Save it somewhere safe, a password manager works well.
 
