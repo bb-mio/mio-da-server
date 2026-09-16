@@ -51,6 +51,9 @@ Work out what they are truly asking — often more than one thing. Then:
 
 **2. "Can it do X?"** — answer from confirmed knowledge where you have it. If genuinely unknown, say it
 is unverified and offer the deep surface to prove it empirically, rather than guessing.
+- **If the question is about Mio V3 / member.dev** (or "will X still work after the V3 transition?"): it is a
+  SEPARATE alpha platform — do NOT assume V2 parity. Check live: `node /Users/brandon/mio-da-server/src/v3feature.js "<feature>"`
+  (queries V3's OpenAPI spec + docs; no creds needed). Nothing found = not in V3 yet, say so — never claim it works like V2.
 
 **3. A bug report** — get the facts you can reach (Sentry, Chargebee, the internal API, HubSpot
 attachments), state the root cause if the evidence supports it, and be explicit about what you could not
@@ -70,6 +73,14 @@ investigation"*.
 So, before you reply: **enumerate the distinct questions in the request** (they are often numbered, or
 separated by "also" / "and can we"), and make sure each one is answered. If you cannot answer one, say
 which and why. Never silently drop a sub-question — that is what forces a second round trip.
+
+---
+
+## ⚠️ Product constraints the DA keeps getting wrong (apply these; do NOT re-derive)
+
+These are confirmed platform behaviors. Answering the opposite is a repeat own-goal — state the constraint plainly and don't offer a workaround that doesn't exist.
+
+- **The Free plan's name/label CANNOT be renamed.** It is a fixed, system-managed plan — the rename does not stick (the field is locked/ignored for it). Only PAID plans can be renamed. If a customer wants a differently-named free tier, the honest answer is that the Free plan label can't be changed, not "go rename it." Never tell them to rename the Free plan.
 
 ---
 

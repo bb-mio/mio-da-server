@@ -1204,6 +1204,8 @@ The transcoded asset is stored team-agnostically (`cdn.membership.io/{media.id}/
 
 ### Billing, plans & quotas
 
+**The Free plan's name/label CANNOT be renamed (confirmed by Brandon, 2026-09-16).** It is a fixed, system-managed plan — a rename does not persist (the field is locked/ignored for the Free plan specifically). Only PAID plans can be renamed. Recurring wrong answer: the DA assumes any plan can be relabelled and tells the customer to go rename the Free plan. Don't. If they want a differently-named free tier, the honest answer is that the Free plan label is fixed; there is no rename workaround.
+
 **Legacy plans RESET upload hours each billing cycle; Start/Grow/Scale do NOT.**
 The single most important fact in any "can I move down from a legacy plan" ticket.
 - Chargebee entitlement **`resettable-quota` exists ONLY on legacy plans** (business, pro, basic, enterprise). `TeamService` zeroes `teams.quota_used` each cycle when `$team->canDo(RESETTABLE_QUOTA)`. So legacy Business 250 h **refreshes monthly** = 3,000 h/year.
@@ -1280,6 +1282,67 @@ On 200-300 section pages the builder saves the WHOLE page tree per save (~406 KB
 - **Sign as Brandon, in his own consistent voice** — neutral-professional, warm but not apologetic, concise. Do not mirror the customer's tone, effusiveness or emojis, and do not sign as another team member.
 - **The greeting is the #1 slip (corrected 2026-07-31, ticket 47327927718):** never copy the customer's own salutation back at them. "Hiya" / "Hey there!" / "Hi lovely" does NOT license reusing it. Use **"Hi {FirstName},"** every time, regardless of how they wrote in. Same rule for their regional spelling and sign-off style.
 - **No em-dashes.** Describe issues in customer-experience language, not database or code terms ("abandoned cart", not "status='incomplete'").
+
+---
+
+## 🧾 More confirmed patterns (synced 2026-09-16 from Brandon's investigation memory)
+
+Same rules as the 2026-08-04 batch: empirically confirmed, cite the date/ticket, skip the re-derivation.
+
+### Billing & payments
+
+**Retiring a hub price silently breaks the Billing page for every member still on it (CONFIRMED 2026-08-06, Tess / Club Nest hub 21878, HS 47440771942).** `BillingService::removeManualSubscriptions()` keeps a live Stripe sub only if the price is still attached to the hub, so retiring/replacing a price drops legacy subscribers' in-hub Billing view (Stripe keeps charging; only the view breaks). **Fix needs BOTH: restore the price (`prices.deleted_at IS NULL` — it's SoftDeletes) AND re-attach it (`hub_price` row).** Restoring ≠ attaching; attaching ≠ restoring. Set `hidden=1` so legacy members get billing back while the price stays off the public pricing page. Do the writes through the hub Pricing UI (fires `syncHubPortalConfiguration`), not raw SQL. "One-Time Purchase" with no next-billing line is an empty state (the bug), not a plan label. Same root cause as the TME one-time-purchase hub.
+
+**Failed-payment access is AUTOMATIC — no segment gating needed (verified 2026-08-31, Karen Cheong, HS 48088293262).** On any paid hub, `Audience::withStatus()` + the SPA `statusGuard` enforce: `null`/`active`/**`past_due`** → FULL access (`past_due` = the grace/retry period, access kept); `unpaid`/`canceled`/`incomplete`/`paused` → redirect to Payment page (access auto-revoked). So access is NOT paused during Stripe retries (intentional grace) and IS auto-restricted once retries are exhausted — no manual action. **"Remove" ≠ cancel** (it drops the membership row, does NOT cancel their Stripe sub — wrong tool). **Stripe "pause collection" KEEPS access** (membership.io never reads the pause object) — to intentionally hold a member, CANCEL the sub (they can re-subscribe later). Members self-fix a failed card via profile → Billing → Stripe portal (`payment_method_update` always enabled).
+
+**"Paid in Stripe but membership.io says canceled" = SyncSubscriptionService race (SRCH-7575, confirmed 2026-08-25, Kacee Deeks, DrCharlieDC hub 14939).** `customer.subscription.created` + `.updated` land in the same second; both do read→delete→insert with no lock, so the second delete wipes the new row. Member gets access for seconds, then shows canceled with no active price row while Stripe shows Active. Loki tell: `|= "Cleaning up duplicate/inconsistent"` — same `subscription_id` twice within one second. Fix per member (Nova, never SQL): confirm Active in Stripe, detach the price, re-attach once with the real `subscription_id` and **status left empty (NULL = active)**. ⚠️ SRCH-7575 was closed "Done" with NO commit — a "Done" here is not proof of a fix; check the file's commit history.
+
+**Deleting a synced remote file makes it re-import AND re-charge upload hours (confirmed 2026-08-20, Sian Burton, HS 47788718670).** `is_auto_sync` gates PROCESSING (charging) but NOT FETCHING — `SyncFiles` re-fetches every folder every ~3h regardless, so libraries fill with free rows that start costing the moment auto-import is switched back on. And because `File` is SoftDeletes, a deleted synced row is invisible to the dedupe match, so the next sync creates a NEW file and charges the full length again. The platform **silently disables auto-import on quota exhaustion** (`checkQuotaExceeded` sets `is_auto_sync=false`) and only emails a misleading "milestone" note — so a folder found "off" may not be the customer's choice. Granting hours without pausing the connection just refills a leaking bucket. Failed uploads are never refunded (`retractQuota()` is commented out).
+
+### Members, access & config
+
+**"How did this member get added?" — answer from the Loki `Hub Registration` line, NEVER a price row or the live registration toggle (confirmed 2026-08-12, Miriam Laundry, HS 47481125185).** Two traps that produce a confidently-wrong answer: (1) `meta.registration.enabled` is a LIVE value with no history — reading it today says nothing about signup day (it flipped 22h later on this ticket). (2) An `audience_price` row doesn't reveal the route — every attach path writes `status=NULL`. The proof is one Loki line, emitted only on real self-registration: `{service_name="laravel", environment="production"} |= "Hub Registration" |= "<HUB_ID>"` around the member's `created_at`. Present = self-registered; free-tier lines but no `Hub Registration` = added another way (staff add/import/API); nothing = outside retention, say so. Always filter by `team_id` (same email dupes across teams).
+
+**Missing mobile bottom nav bar = `dm.enabled` in `hub_theme.settings`, NOT `menuLayout`.** `dm.enabled=true` → bottom nav renders on mobile (Home/Messages/Notifications/Account); null/false → it doesn't render at all. `menuLayout` (row/tabs/hamburger) only affects the desktop/tablet header. Fix: enable Hub Settings → Features → Direct Messages.
+
+**No member notifications + "I can't find notification preferences" = hub `meta.notifications.enabled` is off (defaults FALSE).** It gates email/mobile/web-push channels; the member's whole Notifications preferences block is `v-if` on it. The in-hub bell is unconditional (still works). Nuance: Discussion reply/mention emails DO exist and send (just no editable template); content-comment replies are bell+mobile only, NO email. Daily/Weekly digests are built but dead (scheduler guard disabled in every env) — a "digest" a customer received is actually a broadcast post. There is no per-thread follow/mute anywhere.
+
+**Never reconcile/re-PUT a customer-edited hub copy (SRCH-7609, Horse Help, 2026-07-09).** A delivered clone on the customer's team is a live WIP — they start editing immediately. A page/section-count DROP is usually an intentional edit, not data loss. Before any reconcile/fidelity-repair, compare each page's `created_at`/`updated_at` to your OWN build/reconcile windows; anything edited outside your windows is theirs — leave it. Only reconcile freshly-built copies the customer hasn't opened.
+
+### Client-side vs our-side triage
+
+**"Click does nothing" + NO network request + NO console error = client-side, almost never our code.** Nothing reaches Laravel, so silent Loki/Sentry/Horizon is expected, not a clue. **#1 cause is a stale long-running browser — the fix is a full browser RESTART, not incognito or hard-refresh** (proven 2026-09-02, Lindsay DiGianvittorio / Hay House; incognito shares the running process's cached bundle so it reproduces the staleness). Suggest quit-and-reopen the browser FIRST, before touching code. Fast discriminator: **impersonate and do the customer's EXACT click** (not the one before it) — works → their machine; fails → our code/their data. Don't ask for a HAR when the symptom is "no network" (you'll get an empty capture). Both the DA and Brandon have badly over-invested here chasing code root causes for what was a browser restart — match the hypothesis to the symptom class.
+
+**A `curl` probe returning 403/blocked does NOT mean a customer's site is down (confirmed 2026-08-14, matthiasjbarker.com, HS 47540710442).** Many hosts/WAFs bot-filter by User-Agent — default `curl/x` gets 403 while a browser UA gets 200 and the real page. ALWAYS re-probe with a browser UA before telling anyone their site is broken. Tell-tale of a UA block (not an outage): identical status on every path incl. `/robots.txt` and the bare IP, valid TLS cert still provisioned, `www` still redirecting.
+
+**Custom-domain diagnosis needs NO credentials.** Custom domains live on the customer's own Cloudflare zone (proxied CNAME → `ingress.membership.io` AWS ALB); Cloudflare issues the cert, our side is one field `hub.domain`. Overturns the help docs: **Full (Strict) is fine** (only Flexible breaks, 301 loop); cert issuer is the proxy on/off tell (Google/Let's Encrypt = proxied; **Amazon CN=membership.io** = grey-cloud → `ERR_CERT_COMMON_NAME_INVALID`); `ERR_SSL_VERSION_OR_CIPHER_MISMATCH` = cert not issued yet OR a 2nd-level subdomain (Universal SSL covers apex+one label only). **The ONLY our-side failure is a 404 serving the real ~16KB membership.io 404 page (proxied, valid cert)** = the hub's Settings → Domain field is wrong; everything else is their Cloudflare. When the hub host probes clean but members still hit SSL errors, probe the member's exact hostname too (a wildcard A record → foreign cert). Link members via `app.membership.io/hub/{hash}` (singular, redirects to their domain), never `/hubs/{hash}` (plural, dumps them on creator login).
+
+### Player V2 & content access
+
+**Player V2 is the `<mio-player>` web component (video in a shadow root — `document.querySelector('video')` returns null; pierce shadow DOM).** Presence of `<mio-player>` = V2 active for that hub. **End-of-video advance is gated by the Autoplay toggle** (verified live 2026-06-15): Autoplay OFF → stays on the finished video; ON → auto-advances and plays the next file. (A code-only read once suggested the advance was unconditional — the live test corrected it; verify player behavior empirically.) **Is `player-v2` enabled? It's a Chargebee entitlement granted at the SUBSCRIPTION level as a per-account override, NOT by plan** (verified 2026-08-26) — `item_entitlements?feature_id[is]=player-v2` returns 0 plans, so a plan-tier check is the WRONG check. Right check: `GET /api/v2/subscriptions/{subId}/subscription_entitlements` → `feature_id=player-v2`, `is_enabled`. "Member can't play content / 'You do not have access to this playlist' (403)" = a freshly API-created playlist with `privacy=null` + unpublished items; fix = `PUT /api/v2/playlists/{hash} {"privacy":"members"}`.
+
+---
+
+## 🆕 Mio V3 / member.dev — a SEPARATE platform; VERIFY, do NOT assume V2 parity (added 2026-09-16)
+
+Mio **V3** is a distinct, actively-changing **alpha** platform at **member.dev**, NOT production membership.io. Production creds (brandon.b@membership.io) do NOT work on it — accounts are separate. So V2 behavior is NOT a reliable guide to V3: a feature may be absent, present-but-different, or renamed. Whenever a question is about V3 / member.dev (or "will X still work after the V3 transition?"), **CHECK — don't answer from V2 knowledge.**
+
+**"Is this feature a thing in V3?" → the live check (no credentials needed):**
+```
+node /Users/brandon/mio-da-server/src/v3feature.js "<feature or keyword>"
+```
+It queries V3's own PUBLIC source of truth — the OpenAPI spec (`https://docs.member.dev/openapi/mio-openapi.json`; every V3 endpoint = what the platform can actually do) plus the docs index (`https://docs.member.dev/llms.txt`) — and lists the matching endpoints, data models and guide links. **Nothing found = not exposed in V3 yet → say "not currently in V3 / unverified", never "works like V2".** Confirmed present 2026-09-16: custom domains (a register+verify flow, *different* from V2's Cloudflare-zone model), segments, drip campaigns, discussions/polls. Presence in the spec means the API supports it; confirm exact behavior before promising parity.
+
+**Where V3 truth lives:**
+- Docs `https://docs.member.dev/` — index `/llms.txt`, guides are raw `.md` (e.g. `/guides/cli.md`), OpenAPI at `/openapi/mio-openapi.json`.
+- API base `https://api.member.dev` under `/api/v1` (some paths are `/v1/…`). Frontend `hub.member.dev`; hosted hub = `https://hub.member.dev/<slug>`.
+- Live V3 **data** probing (real hubs/contacts, not just feature existence) needs a member.dev API key `MIO_API_KEY=mio_sk_live_…` — **not set on the Air yet**; ask Brandon for one if a question needs live V3 data. Feature existence via `v3feature.js` needs no key.
+
+**V3 facts already confirmed (don't re-derive):**
+- Bugs use the **`MIO-`** Jira prefix (production/V2 = `SRCH-`). `MIO-####` in V3 source/CLI/specs are live tickets, not PR refs.
+- "V3 video doesn't play" is usually **transcode latency** — a dead player while the asset finishes processing, not a broken upload (MIO-2710).
+- Page content is a **draft tree** compiled on publish (`PUT …/pages/{id}/tree`), shape `{"root":{"id":"root","type":"row","children":[…]}}`; REST-only `/sections` publish as empty. Section types: carousel, content-grid, cta, feature, grid, row, search, text, video.
+- The `mio` CLI runs ahead of the alpha API (some flags get rejected); `teams`/`api-keys`/`users`/`roles` need a JWT, everything else takes the api-key. Collection POSTs 307-redirect without a trailing slash.
 
 ---
 

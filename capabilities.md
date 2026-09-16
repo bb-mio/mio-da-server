@@ -183,6 +183,14 @@ call new was already closed (and maybe regressed). **Reading is safe; do NOT cre
 that's the human's call (the `jira-audit` close flow is the one sanctioned write, human-driven). If the
 search returns nothing, say so — absence in Jira is a real signal, not a reason to stall.
 
+### Is a feature a thing in Mio V3 / member.dev? — `v3feature.js` (read-only) ✅ desk + deep
+V3 (member.dev) is a SEPARATE, actively-changing alpha platform — **do NOT assume V2/production parity.** For any "does V3 have X / will X work after the V3 move?" question, CHECK against V3's own live source of truth (no credentials needed):
+```bash
+node ~/mio-da-server/src/v3feature.js "custom domain"   # lists matching V3 API endpoints + data models + doc links
+node ~/mio-da-server/src/v3feature.js "drip campaigns"
+```
+It reads V3's public OpenAPI spec (`docs.member.dev/openapi/mio-openapi.json` — every endpoint = what the platform can do) + docs index. **Nothing found = not in V3 yet → say "not currently in V3 / unverified", never "works like V2".** Full V3 notes (docs/API URLs, tree shape, `MIO-` Jira, CLI) live in `mio-va/agent.md` → "Mio V3 / member.dev". Live V3 *data* probing needs a `MIO_API_KEY` (not set here yet) — feature existence does not.
+
 ### Server logs — Grafana Loki (READ-ONLY, bounded) via `loki-ro` ✅ desk + deep
 Production logs live in Grafana **Loki**. Query them READ-ONLY through the guarded wrapper — **never raw
 `logcli`** (the wrapper enforces the bounds; raw logcli doesn't). All timestamps are UTC.
