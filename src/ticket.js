@@ -106,9 +106,11 @@ function buildTicketBlocks(ticket, { store, spam: pre } = {}) {
   }
   actions.push({ type: "button", text: { type: "plain_text", text: "💳 Customer info", emoji: true }, action_id: "customer_info", value: ticket.id });
   actions.push({ type: "button", text: { type: "plain_text", text: "🚫 Mark as Spam", emoji: true }, action_id: "mark_spam", value: ticket.id });
-  // "unsubscribe me" tickets are a steady trickle — one click turns off community
-  // notification email + push for the sender instead of doing it by hand.
-  actions.push({ type: "button", text: { type: "plain_text", text: "🔕 Unsubscribe from Community", emoji: true }, action_id: "unsub_community", value: ticket.id });
+  // "unsubscribe me" tickets are a steady trickle. Two one-click controls for the
+  // sender: community notifications is a state-aware TOGGLE (on↔off); HubSpot email
+  // is one-way opt-out (HubSpot blocks programmatic re-subscribe — compliance).
+  actions.push({ type: "button", text: { type: "plain_text", text: "🔔 Toggle community notifications", emoji: true }, action_id: "unsub_community", value: ticket.id });
+  actions.push({ type: "button", text: { type: "plain_text", text: "🚫 Unsubscribe from all emails", emoji: true }, action_id: "unsub_email", value: ticket.id });
   actions.push({ type: "button", text: { type: "plain_text", text: "Open in HubSpot", emoji: true }, url: ticket.url });
   blocks.push({ type: "actions", elements: actions });
   return blocks;

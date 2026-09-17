@@ -59,13 +59,15 @@ async function call(path, body, fetchImpl = fetch) {
 }
 
 // dryRun hits /read so nothing is mutated — used to show current state.
-async function unsubscribe(email, { dryRun = false, fetchImpl = fetch, log } = {}) {
+// enable = the target state for a write (false = unsubscribe, true = re-subscribe);
+// defaults false so existing "unsubscribe" callers are unchanged.
+async function unsubscribe(email, { dryRun = false, enable = false, fetchImpl = fetch, log } = {}) {
   if (!email) throw new Error("email required");
   const out = [];
   for (const t of targets()) {
     const body = dryRun
       ? { team: t.team, hub: t.hub, email }
-      : { team: t.team, hub: t.hub, email, email_enabled: false, mobile_enabled: false };
+      : { team: t.team, hub: t.hub, email, email_enabled: enable, mobile_enabled: enable };
     try {
       const r = await call(dryRun ? "/read" : "/write", body, fetchImpl);
       if (!r.ok) {
@@ -107,4 +109,31 @@ function formatResults(email, results, by) {
   return lines.join("\n");
 }
 
-module.exports = { unsubscribe, formatResults, targets, DEFAULT_TARGETS };
+// State-aware ON/OFF toggle: read the member's current community-notification
+// state, then flip it (anything currently ON → turn all OFF; all OFF → turn ON).
+// Returns { results, enabled, member }. `enabled` is the state we set (null if
+// they aren't a member of any target hub, so nothing was changed).
+async function toggle(email, { fetchImpl = fetch, log } = {}) {
+  if (!email) throw new Error("email required");
+  const state = await unsubscribe(email, { dryRun: true, fetchImpl, log });
+  const members = state.filter((r) => r.status === "ok");
+  if (!members.length) return { results: state, enabled: null, member: false };
+  const anyOn = members.some((r) => r.email_enabled || r.mobile_enabled);
+  const enable = !anyOn; // currently on anywhere → turn off; all off → turn on
+  const results = await unsubscribe(email, { enable, fetchImpl, log });
+  return { results, enabled: enable, member: true };
+}
+
+// Slack summary for a toggle — leads with the new state, then the per-hub result.
+function formatToggle(email, { results, enabled, member }, by) {
+  if (!member) return `🔔 *Community notifications* — \`${email}\` isn't a member of the community hubs, nothing to toggle.`;
+  const lines = [`🔔 *Community notifications turned ${enabled ? "ON" : "OFF"}* — \`${email}\`${by ? ` _(by <@${by}>)_` : ""}`];
+  for (const r of results) {
+    if (r.status === "ok") lines.push(`• ${r.label} — email ${r.email_enabled ? "on" : "off"}, push ${r.mobile_enabled ? "on" : "off"}`);
+    else if (r.status === "not_a_member") lines.push(`• ${r.label} — ➖ not a member`);
+    else lines.push(`• ${r.label} — ❌ ${String(r.error || "failed").slice(0, 100)}`);
+  }
+  return lines.join("\n");
+}
+
+module.exports = { unsubscribe, toggle, formatResults, formatToggle, targets, DEFAULT_TARGETS };
