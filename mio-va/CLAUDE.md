@@ -148,9 +148,23 @@ Code-side, `src/teamGuard.js` re-homes the token before AND after every write-ca
 `ensureHomeTeam()` aborts the job if it cannot confirm team 66252. It cannot see the curl **you**
 run, so the two checks above are still yours to do.
 
-> If `$MIO_BEARER_TOKEN_FKW` is ever added to this server's `.env`, the dev environment
-> (`fkw1d1yjj47n6gp.membership.io`, account `brandon.b+testing`, team 4059) becomes the preferred
-> build target and the prompts switch to it automatically — dev cannot reach a customer team at all.
+### DEV (fkw) build access — `dapi` (the PREFERRED build target, added 2026-09-17)
+
+**fkw** (`fkw1d1yjj47n6gp.membership.io`) is a SEPARATE Membership.io instance — the dev/QA env, account `team+testing@membership.io` (user 4007, team 4059). Builds and destructive probes go here by default; it cannot reach a customer team at all, so it's safe. Unlike prod, fkw uses a **short-lived token minted on demand** via `authenticate-user` (creds live in this server's `.env`: `FKW_EMAIL` / `FKW_PASSWORD` / `FKW_BASE`):
+
+```bash
+FKW_BASE="${FKW_BASE:-https://fkw1d1yjj47n6gp.membership.io}"
+dapi () {  # dev (fkw) API — dapi <METHOD> <path> [curl args...]
+  local method="$1" path="$2"; shift 2
+  if [ -z "$FKW_TOKEN" ]; then
+    FKW_TOKEN="$(curl -s -X POST "$FKW_BASE/api/v2/authenticate-user" -H 'content-type: application/json' \
+      --data "{\"email\":\"$FKW_EMAIL\",\"password\":\"$FKW_PASSWORD\"}" \
+      | /usr/local/bin/node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).accessToken||"")}catch{}})')"
+  fi
+  curl -sg -X "$method" "$FKW_BASE$path" -H "Authorization: Bearer $FKW_TOKEN" -H 'accept: application/json' "$@"
+}
+```
+The token is cached in `$FKW_TOKEN` for the shell and is short-lived — if a call 401s, `unset FKW_TOKEN` and retry to re-mint. `/api/internal/v2/*` and `/api/v2/*` work on fkw exactly as on prod. **Keep the three straight: `$MIO_TOKEN`/`api` = production primary · `$SEC_TOKEN`/`sapi` = prod Stripe account · `dapi` = dev/fkw.** Never mix them in one call.
 
 ### Owner / team context (confirmed)
 
