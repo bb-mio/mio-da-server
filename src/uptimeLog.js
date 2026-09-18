@@ -36,6 +36,21 @@ const LOG = process.env.UPTIME_LOG || path.join(DATA, 'tool-uptime.jsonl');
 const STATE = process.env.UPTIME_STATE || path.join(DATA, 'tool-uptime-state.json');
 const OWNER = process.env.DA_OWNER_ID || 'U07EHN238HZ';                       // Brandon
 const ALERT_COOLDOWN_MS = Number(process.env.UPTIME_ALERT_COOLDOWN_MS || 30 * 60 * 1000);
+// Quiet hours: during this LOCAL window, OAuth DMs are suppressed entirely — the
+// events are still RECORDED to the uptime log (failures and recoveries), just no
+// off-hours pings. Default 22:00–06:00 America/Toronto (ET). Disable with
+// OAUTH_QUIET_HOURS=off; override the window as "START-END" (24h) / the tz with OAUTH_QUIET_TZ.
+const QUIET_TZ = process.env.OAUTH_QUIET_TZ || 'America/Toronto';
+const QUIET_RANGE = process.env.OAUTH_QUIET_HOURS || '22-6';
+function inQuietHours(d = new Date()) {
+  const m = String(QUIET_RANGE).match(/^(\d{1,2})\s*-\s*(\d{1,2})$/);
+  if (!m) return false; // "off"/blank/invalid → never quiet
+  const start = Number(m[1]) % 24, end = Number(m[2]) % 24;
+  let hour;
+  try { hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: QUIET_TZ, hour: 'numeric', hour12: false }).format(d)) % 24; }
+  catch { hour = d.getHours(); }
+  return start <= end ? (hour >= start && hour < end) : (hour >= start || hour < end);
+}
 const RECORD_DEDUP_MS = Number(process.env.UPTIME_RECORD_DEDUP_MS || 60 * 1000);
 
 // --- storage -----------------------------------------------------------------
@@ -77,7 +92,8 @@ async function slackDM(text) {
 
 // Alert with a per-key cooldown so a repeating failure doesn't spam the DM.
 // cooldownMs:0 forces send (used for recovery "all clear" notices).
-async function alert(key, text, { cooldownMs = ALERT_COOLDOWN_MS } = {}) {
+async function alert(key, text, { cooldownMs = ALERT_COOLDOWN_MS, quiet = false } = {}) {
+  if (quiet && inQuietHours()) return false; // off-hours: DM suppressed (the caller still records the event)
   const s = readState();
   const now = Date.now();
   s.alerts = s.alerts || {};
@@ -159,7 +175,8 @@ async function checkClaudeAuth(text, source = 'unknown') {
     'claude_oauth',
     ':rotating_light: *DA Claude auth is failing.* A spawn (`' + source + '`) came back with an OAuth error:\n> ' + snippet +
       '\nThe DA is falling back to the backup account/LLM, but primary spawns will keep failing until you re-login. Fix on the Air:\n' +
-      '`ssh mio-air-ts` → `claude /login` (or refresh `~/.claude-brandonb/.credentials.json`). This does *not* clear on its own.'
+      '`ssh mio-air-ts` → `claude /login` (or refresh `~/.claude-brandonb/.credentials.json`). This does *not* clear on its own.',
+    { quiet: true } // suppress the DM during quiet hours; the auth_failed event above is still logged
   );
   return true;
 }
@@ -171,7 +188,7 @@ function noteClaudeOk(source = 'unknown') {
     const downMs = Math.max(0, Date.now() - Date.parse(s.claude_oauth.since || new Date().toISOString()));
     record('claude_oauth', 'recovered', { source, downMs });
     s.claude_oauth = { status: 'up' }; writeState(s);
-    alert('claude_oauth_recovered', ':white_check_mark: *DA Claude auth recovered* — spawns are authenticating again (was down ~' + Math.round(downMs / 60000) + 'm).', { cooldownMs: 0 }).catch(() => {});
+    alert('claude_oauth_recovered', ':white_check_mark: *DA Claude auth recovered* — spawns are authenticating again (was down ~' + Math.round(downMs / 60000) + 'm).', { cooldownMs: 0, quiet: true }).catch(() => {});
   }
 }
 
@@ -232,7 +249,7 @@ function renderReport(tool, days = 7) {
 module.exports = {
   record, alert, slackDM,
   novaStatus, novaLogout, novaSelfHeal, novaPageHuman, novaRecovered, novaDegraded,
-  looksLikeAuthFail, checkClaudeAuth, noteClaudeOk,
+  looksLikeAuthFail, checkClaudeAuth, noteClaudeOk, inQuietHours,
   readEvents, renderReport,
 };
 
