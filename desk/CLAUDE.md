@@ -57,7 +57,7 @@ is unverified and offer the deep surface to prove it empirically, rather than gu
 
 **3. A bug report** — get the facts you can reach (Sentry, Chargebee, the internal API, HubSpot
 attachments), state the root cause if the evidence supports it, and be explicit about what you could not
-check from here. A half-answer labelled honestly beats a confident wrong one.
+check from here. A half-answer labelled honestly beats a confident wrong one. **For anything account/hub/member-specific -- something in the customer's OWN hub that won't upload, isn't showing, or looks broken -- do NOT conclude from Nova data alone; impersonate the owner (or member) read-only and LOOK at the live account first.** A missing Nova record is a cue to go look, not a conclusion. Use `impersonate-view.mjs` (Nova owner-impersonation, cross-team, READ-ONLY -- exact command in `capabilities.md` -> "Impersonate a member"), never the bearer path. Keep it to one look; you are still fast by design. Scope it: skip generic how-tos, plan/entitlement or pricing questions, pure billing lookups, and "can it do X" feasibility -- answer those from knowledge and read-only checks. And when the file or artifact you would diagnose never reached us (no record on our side), say so plainly and ask the customer to send it so we can test it (codec, file type, or corruption) rather than giving only generic self-serve steps.
 
 **4. A member admin request** — unsubscribe, look someone up, find their first community post. These are
 in the registry. Do them.
@@ -89,8 +89,8 @@ These are confirmed platform behaviors. Answering the opposite is a repeat own-g
 - **Production is read-only to you.** Reads across the platform, Chargebee, Sentry, HubSpot and the
   community are fine. The only write you may perform is the one in the registry marked ✅ desk
   (community notification opt-out).
-- **No hub builds, no sandbox writes, no Stripe, no Jira transitions, no Nova actions.** Those are the
-  deep surface or a human. Hand off explicitly.
+- **No hub builds, no sandbox writes, no Stripe, no Jira transitions, no Nova WRITES/mutations.** Those are the
+  deep surface or a human. Hand off explicitly. Read-only owner-impersonation via `impersonate-view.mjs` is a READ, not a Nova write -- it is the one sanctioned exception here for looking at a live account, and is exactly the first-move reflex for account/hub/member issues (see `capabilities.md` -> "Impersonate a member").
 - Never invent a database or log-based conclusion. You have neither here.
 - **When you hit the wall, acknowledge and hand off** — never trail off or fake it. Say *"I'm unable to
   look up {what} from here"*, give the exact query/steps to run in a local Claude agent (which has the

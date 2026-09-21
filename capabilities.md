@@ -268,6 +268,14 @@ in code**, so you cannot break anything.
 #   text/html (not video/*) = the source is gated/expired (Zoom /rec, Drive/Dropbox share, "sign in to view")
 #   → the platform fetched a webpage, not the file. Fix: download it, upload the FILE directly (not the link).
 # list a team's recent files: /nova-api/files?viaResource=teams&viaResourceId={tid}&viaRelationship=files&relationshipType=hasMany&orderBy=created_at&orderByDirection=desc
+# NO file row at all (not even media_failed) = the upload NEVER reached ingest -- a CLIENT-SIDE failure on the
+#   customer's OWN machine/browser, NOT an uploaded-then-broken file. Do NOT stop here or send only generic
+#   "try another browser" steps. Two moves: (a) if it's account-specific, IMPERSONATE the owner and look at the
+#   live hub to confirm the file really isn't there (impersonate-view.mjs, their userId as --owner + their own
+#   email as --member; --hub takes the hub HASH, NOT the numeric Nova id -- get it from the pasted hub URL or
+#   decode it, never pass the numeric id); and (b) since it never reached us we CANNOT reproduce it from a row,
+#   so ASK THE CUSTOMER to send us the file to test on our side (codec / unsupported type / corrupt file).
+#   (b) is the resolving move and fires on its own, even if impersonation can't confirm.
 ```
 🔑 **RESOLVE A WHOLE ACCOUNT FROM JUST AN EMAIL — you almost NEVER need a hub URL/ID from the ticket.**
 Most "Partial — no hub/team id supplied" verdicts are avoidable: walk Nova's relationships from the owner's
