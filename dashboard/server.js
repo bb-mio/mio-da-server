@@ -53,8 +53,8 @@ const toolCount = (id) => { const t = toolsFor(id); return t ? Object.values(t).
 // vars. Extend/correct without a code edit by dropping a channel-names.json here
 // ({"C0…":"#name"}); it merges over these defaults.
 const CHANNEL_NAMES = {
-  C0BER0XHD2S: "#mio-da",                 // SLACK_TICKET_CHANNEL
-  C09RU3EAJCF: "#mio-digital-assistant",  // SLACK_COMMUNITY_CHANNEL
+  C0BER0XHD2S: "#mio-digital-assistant",  // SLACK_TICKET_CHANNEL (tickets / Run DA / Success Bot)
+  C09RU3EAJCF: "#mio-community-alerts",    // SLACK_COMMUNITY_CHANNEL (community watcher / Ask DA)
   C069EHJBV8W: "#support-spy",            // SUPPORT_SPY_CHANNEL
   directmessage: "DM",
 };
