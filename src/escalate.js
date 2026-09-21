@@ -50,7 +50,7 @@ function oneLineTitle(threadText, fallback) {
     let child;
     try {
       const env = { ...process.env, ...(CONFIG_DIR ? { CLAUDE_CONFIG_DIR: CONFIG_DIR } : {}) };
-      delete env.CLAUDE_CODE_OAUTH_TOKEN;
+      require("./claudeAuthEnv")(env, { configDir: CONFIG_DIR });
       env.HOME = process.env.MIODA_CLAUDE_HOME || "/Users/brandon/.mioda-home"; // skip the login keychain (unreachable in the launchd daemon) → use the file cred
       require("../egress-proxy/egress-env")(env); // route tools through the egress guard + node write-guard (Nova writes blocked)
       child = spawn("claude", ["-p", "--dangerously-skip-permissions", "--model", HAIKU_MODEL], { shell: true, env });

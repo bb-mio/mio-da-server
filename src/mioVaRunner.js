@@ -504,11 +504,12 @@ function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thin
     console.log(new Date().toISOString(), `[mioda] spawn (model=${model}${effort ? ` effort=${effort}` : ""}${configDir ? " [BACKUP account]" : ""} MAX_THINKING_TOKENS=${thinkTokens}${resume ? ` resume=${String(resume).slice(0, 8)}…` : ""})`);
     const child = spawn("claude", ["-p", ...resumeArgs, ...effortArgs, "--dangerously-skip-permissions", "--model", model, "--output-format", "stream-json", "--verbose", "--include-partial-messages"], {
       cwd: cwd || MIOVA_DIR, shell: true, env: (() => {
-        // Build the spawn env, then STRIP any ambient CLAUDE_CODE_OAUTH_TOKEN: it
-        // overrides config-dir auth and can pin every spawn to a single (possibly
-        // limited) account, defeating primary/backup. Auth comes from the config dir.
+        // Auth: prefer the PRIMARY account's long-lived setup-token (CLAUDE_CODE_OAUTH_TOKEN)
+        // — it bypasses the launchd-unreachable keychain and has no refresh token to rotate,
+        // avoiding the refresh-reuse "OAuth token revoked" bug. claudeAuthEnv strips it for a
+        // backup config dir (so failover switches accounts) and when it's unset (file cred).
         const e = { ...process.env, MAX_THINKING_TOKENS: String(thinkTokens), ...(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}) };
-        delete e.CLAUDE_CODE_OAUTH_TOKEN;
+        require("./claudeAuthEnv")(e, { configDir });
         // claude 2.1.272 tries to open the login KEYCHAIN (which a launchd daemon can't
         // unlock — no login session) BEFORE falling back to the config-dir file cred, and
         // errors "OAuth session expired" instead of falling back. Point HOME at a
