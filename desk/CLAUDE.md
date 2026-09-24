@@ -81,6 +81,7 @@ which and why. Never silently drop a sub-question — that is what forces a seco
 These are confirmed platform behaviors. Answering the opposite is a repeat own-goal — state the constraint plainly and don't offer a workaround that doesn't exist.
 
 - **The Free plan's name/label CANNOT be renamed.** It is a fixed, system-managed plan — the rename does not stick (the field is locked/ignored for it). Only PAID plans can be renamed. If a customer wants a differently-named free tier, the honest answer is that the Free plan label can't be changed, not "go rename it." Never tell them to rename the Free plan.
+- **Hubs HAVE a native Terms of Service AND Privacy Policy, with member acceptance built in — never say "there's no native T&C / consent / sign-at-signup feature."** Each hub has customizable TOS + Privacy Policy legal documents (rich text, edited in Hub settings), and acceptance is a shipped flow: NEW members accept during registration, EXISTING members get a modal after login requiring acceptance (owners can force re-acceptance after updating the terms). That IS the "members must agree to my terms at sign-up" ask. Public read: `GET /api/hub/{hash}/policies` (types `tos`, `privacy_policy`). Only point to the True/False onboarding-attribute or a third-party e-signature workaround if they specifically need a signed, timestamped/audited contract, which the native acceptance is not. Full CRUD + acceptance flow in `mio-va/agent.md` -> "Hub Policies".
 
 ---
 

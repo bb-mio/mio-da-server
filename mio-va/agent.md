@@ -1176,6 +1176,17 @@ Everything here was **empirically confirmed** in a real ticket, with the date an
 
 Customer-facing wording stays in UI terms (no code, IDs, or table names) — see the help-article rule in Step 5.
 
+### Hub Policies — native Terms of Service + Privacy Policy WITH member acceptance ✅ (source + live-verified 2026-09-24, Jess Weiss ticket)
+**Every hub HAS two native, customizable legal documents — Terms of Service (`tos`) and Privacy Policy (`privacy_policy`) — AND a built-in member-acceptance flow. NEVER tell a customer "there is no native terms/consent/sign-at-signup feature": there is.** This is the answer to "I want members to agree to my Terms/T&C during sign-up." (The DA wrongly denied this twice on the Jess Weiss ticket.)
+- **Acceptance is shipped, not just a static page:** NEW members accept the policies **during registration**; EXISTING members are shown a **modal after login requiring acceptance**. An owner can force everyone to re-accept when they change the terms. It is an acceptance GATE, not a signed/audited e-signature with a timestamped certificate — only if the customer needs a legally-signed, audited contract do you fall back to a 3rd-party e-sign tool (DocuSign/etc.) or the True/False onboarding-attribute acknowledgment.
+- **Owner edits it in the hub SETTINGS** (Terms of Service / Privacy Policy editors, same area as Email Templates). Content is ProseMirror/TipTap rich text. `is_custom=false` = still the default boilerplate; saving sets `is_custom=true`; can revert to the default. No help-center article exists yet, so give the customer the UI steps, not a doc link.
+- **CRUD** (live-verified on sandbox KrplbarR18; `{type}` ∈ `tos`|`privacy_policy`; `{hash}` = hub HASH, NOT the numeric id; controller `Api\Hub\HubPolicyController`):
+  - **READ, public (no auth) — member-facing:** `GET /api/hub/{hash}/policies` → `{data:[{type,content,is_custom,updated_at}]}`; `GET /api/hub/{hash}/policies/{type}` (bad type → 404). Note singular `hub`.
+  - **READ, owner (auth):** `GET /api/hubs/{hash}/policies`, `GET /api/hubs/{hash}/policies/{type}`, defaults `GET /api/hubs/policies/default[?hub={hash}]`. Note plural `hubs`.
+  - **CREATE/UPDATE (auth, hub owner):** `PUT /api/hubs/{hash}/policies/{type}` — raw JSON body `{"content": <ProseMirror doc, required array>, "require_acceptance": <bool, optional>}`. Upserts (sets is_custom=true). `require_acceptance:true` forces all members to re-accept.
+  - **RESET to default (auth, hub owner):** `DELETE /api/hubs/{hash}/policies/{type}` (optional `require_acceptance`) → reverts to boilerplate, is_custom=false.
+  - Writes require `authorize('update', hub)` (hub owner). Reads are safe; a WRITE is a customer-hub change, so never perform it on a customer hub — hand the owner the UI steps.
+
 ### Uploads & media
 
 **Google Drive auto-sync silently skips un-thumbnailed videos (CONFIRMED 2026-07-28/29, George Whittam, HubSpot 47218495901).**
