@@ -20,22 +20,31 @@ const { reviewWithCodex } = require("./codexReviewer");
 
 const LOG_PATH = () => process.env.CODEX_REVIEW_LOG || path.join(__dirname, "..", "data", "codex-review.jsonl");
 
+// On when CODEX_REVIEW=1 and the chosen backend has what it needs: the ChatGPT-backed
+// CLI checks its own sign-in per run; the API backend needs a key.
 function enabled() {
-  return process.env.CODEX_REVIEW === "1" && !!process.env.CODEX_OPENAI_API_KEY;
+  if (process.env.CODEX_REVIEW !== "1") return false;
+  return (process.env.CODEX_REVIEW_BACKEND || "").toLowerCase() === "cli" || !!process.env.CODEX_OPENAI_API_KEY;
 }
 
 function record(entry) {
   try { fs.appendFileSync(LOG_PATH(), JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n"); } catch {}
 }
 
-// One DM (per day) when the reviewer is out of credits, so it doesn't fail silently.
-function alertIfOutOfCredits(review) {
-  if (!review || review.reason !== "OpenAI account has no API credits") return;
-  try {
-    require("./uptimeLog").alert("codex_credits",
-      "🧪 The DA's Codex reviewer is out of OpenAI API credits, so answers are going out unreviewed. Add credits at https://platform.openai.com/settings/organization/billing/",
-      { cooldownMs: 24 * 3600 * 1000, quiet: true });
-  } catch {}
+// One DM a day per cause when the reviewer is down, so it never fails silently.
+const DOWN_ALERTS = {
+  "OpenAI account has no API credits": ["codex_credits",
+    "🧪 The DA's Codex reviewer is out of OpenAI API credits, so answers are going out unreviewed. Add credits at https://platform.openai.com/settings/organization/billing/"],
+  "Codex ChatGPT sign-in expired": ["codex_signin",
+    "🧪 The DA's Codex reviewer lost its ChatGPT sign-in, so answers are going out unreviewed. Re-run the device login on the Air: `CODEX_HOME=~/.mioda-codex-chatgpt codex login --device-auth`, then approve the code from your browser."],
+  "ChatGPT Codex usage limit reached": ["codex_limit",
+    "🧪 The DA's Codex reviewer hit your ChatGPT plan's Codex usage limit, so answers go out unreviewed until it resets."],
+};
+
+function alertIfReviewerDown(review) {
+  const hit = review && DOWN_ALERTS[review.reason];
+  if (!hit) return;
+  try { require("./uptimeLog").alert(hit[0], hit[1], { cooldownMs: 24 * 3600 * 1000, quiet: true }); } catch {}
 }
 
 // The revision prompt: the critique goes back to the investigator (the GRR-style fix).
@@ -117,7 +126,7 @@ async function runReviewLoop({
     }
   }
 
-  alertIfOutOfCredits(review);
+  alertIfReviewerDown(review);
   record({
     ...base,
     outcome: review.status !== "ok" ? review.status : review.passed ? "pass" : "disputed",

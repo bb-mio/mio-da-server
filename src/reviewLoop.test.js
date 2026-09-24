@@ -123,3 +123,16 @@ test("critique and block formatting", () => {
   assert.ok(formatReviewBlock({ status: "inconclusive", reason: "could not parse the verdict" }).includes("inconclusive"));
   assert.ok(formatReviewBlock(ok({ verdict: "fail", passed: false, score: 10 })).includes("❌ disagrees"));
 });
+
+test("the ChatGPT-backed CLI counts as enabled without an API key", async () => {
+  const saved = { key: process.env.CODEX_OPENAI_API_KEY, b: process.env.CODEX_REVIEW_BACKEND };
+  delete process.env.CODEX_OPENAI_API_KEY;
+  process.env.CODEX_REVIEW_BACKEND = "cli";
+  const reviewer = stubReviewer([ok()]);
+  try { await runReviewLoop({ mode: "forced", ...CLEAN, reviewer }); }
+  finally {
+    process.env.CODEX_OPENAI_API_KEY = saved.key;
+    if (saved.b === undefined) delete process.env.CODEX_REVIEW_BACKEND; else process.env.CODEX_REVIEW_BACKEND = saved.b;
+  }
+  assert.strictEqual(reviewer.calls.length, 1);
+});
