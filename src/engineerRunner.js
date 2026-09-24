@@ -40,7 +40,7 @@ function describeTool(c) {
 }
 
 // One claude spawn. Rejects with a `.stalled` error if no output for stallMs.
-function spawnOnce(promptString, { onProgress, onTool } = {}) {
+function spawnOnce(promptString, { onProgress, onTool, onEvidence } = {}) {
   const { spawn } = require("child_process");
   return new Promise((resolve, reject) => {
     log(`spawn (model=${MODEL}${CLAUDE_CONFIG_DIR_ENG ? ` cfg=${CLAUDE_CONFIG_DIR_ENG}` : ""} MAX_THINKING_TOKENS=${MAX_THINKING})`);
@@ -52,7 +52,7 @@ function spawnOnce(promptString, { onProgress, onTool } = {}) {
 
     let buf = "", err = "", result = null, curTool = null, done = false;
     let lastProgress = Date.now();
-    const emit = (m) => { if (onProgress) { try { onProgress(m); } catch {} } }; const seenTools = new Set(); const tool = (id, name) => { if (!name) return; if (id) { if (seenTools.has(id)) return; seenTools.add(id); } if (onTool) { try { onTool(String(name)); } catch {} } };
+    const emit = (m) => { if (onProgress) { try { onProgress(m); } catch {} } }; const evid = (x) => { if (onEvidence) { try { onEvidence(x); } catch {} } }; const seenTools = new Set(); const tool = (id, name) => { if (!name) return; if (id) { if (seenTools.has(id)) return; seenTools.add(id); } if (onTool) { try { onTool(String(name)); } catch {} } };
     const finish = (fn, arg) => { if (done) return; done = true; clearTimeout(timer); clearInterval(stall); try { child.kill("SIGKILL"); } catch {} fn(arg); };
     const timer = setTimeout(() => finish(reject, new Error("engineer run timed out")), TIMEOUT_MS);
     const stall = setInterval(() => {
@@ -84,10 +84,14 @@ function spawnOnce(promptString, { onProgress, onTool } = {}) {
           } else if (e.type === "content_block_stop" && curTool) {
             let input = {}; try { input = JSON.parse(curTool.json || "{}"); } catch {}
             emit(describeTool({ name: curTool.name, input })); tool(curTool.id, curTool.name);
+            evid({ kind: "call", id: curTool.id, name: curTool.name, input });
             curTool = null;
           }
         } else if (ev.type === "assistant" && ev.message && Array.isArray(ev.message.content)) {
-          for (const c of ev.message.content) if (c.type === "tool_use") { lastProgress = Date.now(); emit(describeTool(c)); tool(c.id, c.name); }
+          for (const c of ev.message.content) if (c.type === "tool_use") { lastProgress = Date.now(); emit(describeTool(c)); tool(c.id, c.name); evid({ kind: "call", id: c.id, name: c.name, input: c.input }); }
+        } else if (ev.type === "user" && ev.message && Array.isArray(ev.message.content)) {
+          // Tool results: the evidence the Codex reviewer checks the findings against.
+          for (const c of ev.message.content) if (c && c.type === "tool_result") evid({ kind: "result", id: c.tool_use_id, content: c.content, isError: !!c.is_error });
         } else if (ev.type === "result") {
           lastProgress = Date.now();
           result = typeof ev.result === "string" ? ev.result : result;
@@ -141,7 +145,12 @@ async function spawnWithRetry(promptString, opts = {}) {
   throw lastErr;
 }
 
-function buildPrompt(input) {
+function buildPrompt(input, { critique } = {}) {
+  // A Codex review round: its critique gets its own section after the issue, so the
+  // 8000-char issue cap below can never cut it off.
+  const review = critique
+    ? [``, `--- SECOND-REVIEWER CRITIQUE OF YOUR PREVIOUS REPORT (re-verify every point with a real check, then write the report again) ---`, String(critique).slice(0, 6000)]
+    : [];
   return [
     `You are Mio DA, using your deeper engineering-investigation capability. Your instructions (Step 0 identifier resolution, Sentry / GitHub-source / HubSpot / internal-API playbooks, and the READ-ONLY safety rules) are ALREADY LOADED from CLAUDE.md — follow them exactly.`,
     `This is a HEADLESS, READ-ONLY investigation running unattended on the Air. Investigate the issue below, verify with real checks (Sentry issue + stack trace, the exact source file:line on GitHub, ticket context) rather than guessing, and produce the concise Slack report defined in your instructions (Root cause / Evidence / Suggested fix / Confidence).`,
@@ -150,6 +159,7 @@ function buildPrompt(input) {
     ``,
     `--- ISSUE TO INVESTIGATE ---`,
     String(input || "").slice(0, 8000),
+    ...review,
   ].join("\n");
 }
 
@@ -171,9 +181,12 @@ function withLessons(prompt) {
 }
 
 // Public: investigate an issue string, return the findings report text.
-async function runEngineer(input, { onProgress, onTool } = {}) {
+// onEvidence receives the run's tool calls/results (for the Codex reviewer); critique
+// is a reviewer critique to answer on a revision round. onFallback used to be dropped
+// here, so callers never learned a backup model had answered; it now passes through.
+async function runEngineer(input, { onProgress, onTool, onEvidence, onFallback, critique } = {}) {
   if (!ENGINEER_DIR) throw new Error("ENGINEER_DIR not set — engineer is not configured on this server");
-  const raw = await spawnWithRetry(withLessons(buildPrompt(input)), { onProgress, onTool, fallbackText: String(input || "").slice(0, 4000) });
+  const raw = await spawnWithRetry(withLessons(buildPrompt(input, { critique })), { onProgress, onTool, onEvidence, onFallback, fallbackText: String(input || "").slice(0, 4000) });
   return String(raw || "").trim();
 }
 

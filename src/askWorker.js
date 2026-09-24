@@ -11,6 +11,8 @@ const { runMioVaAsk, offersDraft, humanizeReply } = require("./mioVaRunner");
 const { slackifyLinks } = require("./format");
 const { escalateButton } = require("./escalate");
 const usage = require("./usage");
+const { createEvidenceLog } = require("./evidence");
+const { runReviewLoop } = require("./reviewLoop");
 
 // index.js opens the usage row and hands us its id, because only this process
 // knows how the run actually ended (and whether the backup LLM had to step in).
@@ -81,13 +83,49 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
     let capturedSession = null;
     let usedTier = null;
     const toolTally = {};
-    const answer = await runMioVaAsk(prompt, {
-      onProgress: (a) => { if (a !== steps[steps.length - 1]) steps.push(a); }, mode,
+    const onProgress = (a) => { if (a !== steps[steps.length - 1]) steps.push(a); };
+    const onFallback = (t) => { usedTier = t; };
+    const onTool = (n) => { toolTally[n] = (toolTally[n] || 0) + 1; };
+    const evidence = createEvidenceLog();
+    const firstAnswer = await runMioVaAsk(prompt, {
+      onProgress, mode,
       resume: resumeSession || undefined,
       onSessionId: (sid) => { capturedSession = sid; },
-      onFallback: (t) => { usedTier = t; },
-      onTool: (n) => { toolTally[n] = (toolTally[n] || 0) + 1; },
+      onFallback, onTool, onEvidence: evidence.onEvidence,
     });
+    // Codex second opinion on first-invoke answers, gated by the measure (reviewGate.js);
+    // a clean answer adds no delay. Builds/repros are never reviewed (a revision would
+    // re-run the build), nor are follow-up modes. A dispute RESUMES this claude session
+    // with the critique, so the revision has everything it already checked in context.
+    const REVIEWABLE = new Set(["answer", "chat", "community"]);
+    const reviewed = REVIEWABLE.has(mode) ? await runReviewLoop({
+      mode: "quick",
+      question: prompt,
+      answer: firstAnswer,
+      evidence: evidence.render(),
+      toolCount: evidence.count(),
+      fallbackTier: usedTier ? String(usedTier.model || usedTier.n) : null,
+      onStatus: onProgress,
+      log,
+      context: { surface: `ask:${mode}`, usageId, thread_ts },
+      rerun: async (critique) => {
+        const ev2 = createEvidenceLog();
+        const resumeFrom = capturedSession;
+        const followUp = `${critique}\n\nThen give your complete, corrected answer to the original question (the whole answer, not just what changed).`;
+        const again = await runMioVaAsk(resumeFrom ? followUp : `${prompt}\n\n${followUp}`, {
+          onProgress, mode,
+          resume: resumeFrom || undefined,
+          onSessionId: (sid) => { capturedSession = sid; },
+          onFallback, onTool, onEvidence: ev2.onEvidence,
+        });
+        // A resumed revision only re-runs the checks the critique raised, so the
+        // re-review needs the original evidence as well as the new checks.
+        const ev = resumeFrom ? [evidence.render(), ev2.render()].filter(Boolean).join("\n\n--- checks made during the revision ---\n\n") : ev2.render();
+        return { answer: again, evidence: ev };
+      },
+    }) : null;
+    const answer = reviewed ? reviewed.answer : firstAnswer;
+    const reviewBlock = reviewed ? reviewed.block : "";
     usage.finish(usageId, {
       status: "ok",
       duration_ms: Date.now() - usageStart,
@@ -122,10 +160,10 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
       acts.push("Escalate to another channel");
       const menu = "\n\n———\n*Actions* — reply by @mentioning me with the action word (e.g. `@Membership.io Digital Assistant draft`):\n" +
         acts.map((a, i) => `${i + 1}. ${a}`).join("\n");
-      await slack.postEphemeral({ user: EPHEMERAL_USER, thread_ts, text: (md + menu).slice(0, 38000) });
+      await slack.postEphemeral({ user: EPHEMERAL_USER, thread_ts, text: (md + (reviewBlock ? "\n\n" + reviewBlock : "") + menu).slice(0, 38000) });
       log(`answer posted EPHEMERAL to ${EPHEMERAL_USER} [${mode}]`);
     } else if (viaUrl) {
-      await respondUrl({ response_type: "in_channel", text: gfmToMrkdwn(md).slice(0, 38000) });
+      await respondUrl({ response_type: "in_channel", text: gfmToMrkdwn(md + (reviewBlock ? "\n\n" + reviewBlock : "")).slice(0, 38000) });
     } else if (mode === "draft" && thread_ts) {
       // A produced customer-facing reply → store it (so Copy reply works) and post
       // it as a humanized, copyable quote block with Copy / Add context buttons.
@@ -208,6 +246,10 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
         blocks.push({ type: "actions", elements: actions });
       }
       await slack.post({ text: "Mio DA", thread_ts, blocks });
+      if (reviewBlock) {
+        await slack.post({ text: reviewBlock, thread_ts, blocks: [{ type: "section", text: { type: "mrkdwn", text: reviewBlock.slice(0, 2900) } }] })
+          .catch((e) => log("review post failed: " + (e.data ? e.data.error : e.message)));
+      }
     }
     log("answer posted" + (viaUrl ? " (response_url)" : "") + " [" + mode + "]");
 

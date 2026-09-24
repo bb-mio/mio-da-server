@@ -5,6 +5,8 @@
 const { runMioVaForTicket, extractReply, stripMarkdown, humanizeReply } = require("./mioVaRunner");
 const { extractPreviewUrls, extractClickShots, extractImpersonations, mintMagicLink, captureUrl } = require("./screenshot");
 const { slackifyLinks } = require("./format");
+const { createEvidenceLog } = require("./evidence");
+const { runReviewLoop } = require("./reviewLoop");
 
 // Button under each draft: add context and re-run.
 function draftActions(ticketId) {
@@ -59,7 +61,32 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
       .catch((e) => log("status update failed: " + (e.data ? e.data.error : e.message)));
     heartbeat = setInterval(push, 12000);
 
-    const draft = await runMioVaForTicket(ticket, { onProgress: (a) => steps.push(a), extraContext });
+    const onProgress = (a) => steps.push(a);
+    let usedTier = null;
+    const onFallback = (t) => { usedTier = t; };
+    const evidence = createEvidenceLog();
+    const firstDraft = await runMioVaForTicket(ticket, { onProgress, onFallback, extraContext, onEvidence: evidence.onEvidence });
+    // Codex second opinion, only when the measure (reviewGate.js) says this draft is
+    // worth one; a clean draft adds no delay. On a dispute, re-run the draft ONCE with the
+    // critique in the same slot the "Add context & re-run" button uses, then re-review.
+    // It posts after the review so an agent never acts on a flagged draft unchecked.
+    const reviewed = await runReviewLoop({
+      mode: "quick",
+      question: [ticket.subject, ticket.body || ticket.content].filter(Boolean).join("\n\n"),
+      answer: firstDraft,
+      evidence: evidence.render(),
+      toolCount: evidence.count(),
+      fallbackTier: usedTier ? String(usedTier.model || usedTier.n) : null,
+      onStatus: onProgress,
+      log,
+      context: { surface: "draft", ticketId: ticket.id, thread_ts },
+      rerun: async (critique) => {
+        const ev2 = createEvidenceLog();
+        const again = await runMioVaForTicket(ticket, { onProgress, onFallback, extraContext: [extraContext, critique].filter(Boolean).join("\n\n"), onEvidence: ev2.onEvidence });
+        return { answer: again, evidence: ev2.render() };
+      },
+    });
+    const draft = reviewed.answer;
     clearInterval(heartbeat); heartbeat = null;
     await slack.update({ ts: statusTs, text: `✅ *Mio DA finished* — ${steps.length} steps · ${Math.round((Date.now() - start) / 1000)}s` }).catch(() => {});
     // Save the draft so the Copy button can retrieve it; post with action buttons.
@@ -74,6 +101,10 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
       ],
     });
     log(`mio-da draft posted for ticket ${ticket.id}`);
+    if (reviewed.block) {
+      await slack.post({ text: reviewed.block, thread_ts, blocks: [{ type: "section", text: { type: "mrkdwn", text: reviewed.block.slice(0, 2900) } }] })
+        .catch((e) => log("review post failed: " + (e.data ? e.data.error : e.message)));
+    }
 
     if (process.env.MIOVA_SCREENSHOTS !== "0") {
       const tmp = (n) => require("path").join(require("os").tmpdir(), `shot-${ticket.id}-${n}.png`);

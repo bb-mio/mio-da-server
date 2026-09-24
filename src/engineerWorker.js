@@ -6,6 +6,8 @@ require("./env");
 
 const { createSlackClient } = require("./slackClient");
 const { runEngineer } = require("./engineerRunner");
+const { createEvidenceLog } = require("./evidence");
+const { runReviewLoop } = require("./reviewLoop");
 const { slackifyLinks } = require("./format");
 const { escalateButton } = require("./escalate");
 const usage = require("./usage");
@@ -46,7 +48,30 @@ const log = (...a) => console.log(new Date().toISOString(), "[engineer-worker]",
   try {
     let usedTier = null;
     const toolTally = {};
-    const findings = await runEngineer(input, { onProgress, onTool: (n) => { toolTally[n] = (toolTally[n] || 0) + 1; }, onFallback: (t) => { usedTier = t; } });
+    const onTool = (n) => { toolTally[n] = (toolTally[n] || 0) + 1; };
+    const onFallback = (t) => { usedTier = t; };
+    const evidence = createEvidenceLog();
+    const firstFindings = await runEngineer(input, { onProgress, onTool, onFallback, onEvidence: evidence.onEvidence });
+    // Codex second opinion: always reviewed on this path when CODEX_REVIEW=1. If it
+    // disagrees, re-run the investigation ONCE with its critique, then re-review. Never
+    // blocks: a Codex failure just posts the findings flagged as unreviewed.
+    const reviewed = await runReviewLoop({
+      mode: "deep",
+      question: input,
+      answer: firstFindings,
+      evidence: evidence.render(),
+      toolCount: evidence.count(),
+      fallbackTier: usedTier ? String(usedTier.model || usedTier.n) : null,
+      onStatus: onProgress,
+      log,
+      context: { surface: "engineer", usageId, thread_ts },
+      rerun: async (critique) => {
+        const ev2 = createEvidenceLog();
+        const again = await runEngineer(input, { onProgress, onTool, onFallback, onEvidence: ev2.onEvidence, critique });
+        return { answer: again, evidence: ev2.render() };
+      },
+    });
+    const findings = reviewed.answer;
     usage.finish(usageId, {
       status: "ok",
       duration_ms: Date.now() - usageStart,
@@ -82,6 +107,12 @@ const log = (...a) => console.log(new Date().toISOString(), "[engineer-worker]",
         ] },
       ] });
     }
+    // The Codex verdict posts as its own message, so a long-findings preview can never
+    // truncate it away.
+    if (reviewed.block) {
+      await slack.post({ text: reviewed.block, thread_ts: escTs, blocks: [{ type: "section", text: { type: "mrkdwn", text: reviewed.block.slice(0, 2900) } }] })
+        .catch((e) => log("review post failed: " + (e.data ? e.data.error : e.message)));
+    }
     // Refresh the thread context the Draft/Replicate buttons read. These findings
     // SUPERSEDE the earlier answer — without this the buttons keep re-asserting
     // whatever the first pass said, including anything just disproved.
@@ -98,13 +129,17 @@ const log = (...a) => console.log(new Date().toISOString(), "[engineer-worker]",
           "",
           "--- LATER INVESTIGATION — this SUPERSEDES anything above it that conflicts. If it corrects or retracts an earlier claim (a wrong Sentry issue, a wrong endpoint, a wrong cause), the correction WINS: do not repeat the retracted claim. ---",
           findings,
+          // An open Codex dispute travels with the findings, so a later draft doesn't
+          // present a contested conclusion as settled.
+          ...(reviewed.review && reviewed.review.status === "ok" && !reviewed.review.passed ? ["", reviewed.block] : []),
         ].join("\n").slice(0, 12000);
         st.setMeta(`draftctx:${thread_ts}`, JSON.stringify({ prompt: merged, channel, resume: ctx.resume || null }));
         st.close();
         log("draftctx refreshed with findings");
       } catch (e) { log("draftctx refresh failed: " + e.message); }
     }
-    log(`done in ${secs()}s (${(findings || "").length} chars)`);
+    const rv = reviewed.review;
+    log(`done in ${secs()}s (${(findings || "").length} chars)${rv ? ` · codex: ${rv.status === "ok" ? (rv.passed ? "pass" : "disputed") : rv.status}${reviewed.revised ? " (revised)" : ""}` : ""}`);
   } catch (e) {
     usage.finish(usageId, { status: "error", duration_ms: Date.now() - usageStart, error: e.message });
     log("engineer run failed: " + e.message);

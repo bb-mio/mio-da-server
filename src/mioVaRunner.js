@@ -491,7 +491,7 @@ function killTree(child) {
 
 // One claude spawn. Rejects with a `.stalled` error if no output arrives for
 // STALL_MS (a hung first response) so the caller can retry.
-function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thinkTokens = MAX_THINKING, model = MODEL, stallMs = STALL_MS, resume, onSessionId, onTool, cwd, effort = process.env.MIOVA_EFFORT, configDir = process.env.MIOVA_CLAUDE_CONFIG_DIR } = {}) {
+function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thinkTokens = MAX_THINKING, model = MODEL, stallMs = STALL_MS, resume, onSessionId, onTool, onEvidence, cwd, effort = process.env.MIOVA_EFFORT, configDir = process.env.MIOVA_CLAUDE_CONFIG_DIR } = {}) {
   const { spawn } = require("child_process");
   return new Promise((resolve, reject) => {
     // Resume a prior claude session (a Slack thread's ongoing chat) when given an
@@ -526,7 +526,7 @@ function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thin
       })(),
     });
     let buf = "", result = null, err = "", lastProgress = Date.now(), done = false, curTool = null, sessionSeen = false;
-    const emit = (msg) => { if (onProgress) { try { onProgress(msg); } catch {} } }; const seenTools = new Set(); const tool = (id, name) => { if (!name) return; if (id) { if (seenTools.has(id)) return; seenTools.add(id); } if (onTool) { try { onTool(String(name)); } catch {} } };
+    const emit = (msg) => { if (onProgress) { try { onProgress(msg); } catch {} } }; const evid = (x) => { if (onEvidence) { try { onEvidence(x); } catch {} } }; const seenTools = new Set(); const tool = (id, name) => { if (!name) return; if (id) { if (seenTools.has(id)) return; seenTools.add(id); } if (onTool) { try { onTool(String(name)); } catch {} } };
     const finish = (fn, arg) => { if (done) return; done = true; clearTimeout(timer); clearInterval(stall); killTree(child); fn(arg); };
     const timer = setTimeout(() => finish(reject, new Error("mio-da run timed out")), timeoutMs);
     // Watchdog: fire if no real PROGRESS (a completed turn / tool call / result)
@@ -570,13 +570,17 @@ function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thin
           } else if (e.type === "content_block_stop" && curTool) {
             let input = {}; try { input = JSON.parse(curTool.json || "{}"); } catch {}
             emit(describeTool({ name: curTool.name, input })); tool(curTool.id, curTool.name);
+            evid({ kind: "call", id: curTool.id, name: curTool.name, input });
             curTool = null;
           }
         } else if (ev.type === "assistant" && ev.message && Array.isArray(ev.message.content)) {
           // Fallback (in case complete messages arrive without deltas).
           for (const c of ev.message.content) {
-            if (c.type === "tool_use") { lastProgress = Date.now(); emit(describeTool(c)); tool(c.id, c.name); }
+            if (c.type === "tool_use") { lastProgress = Date.now(); emit(describeTool(c)); tool(c.id, c.name); evid({ kind: "call", id: c.id, name: c.name, input: c.input }); }
           }
+        } else if (ev.type === "user" && ev.message && Array.isArray(ev.message.content)) {
+          // Tool results: the evidence the Codex reviewer checks the answer against.
+          for (const c of ev.message.content) if (c && c.type === "tool_result") evid({ kind: "result", id: c.tool_use_id, content: c.content, isError: !!c.is_error });
         } else if (ev.type === "result") {
           lastProgress = Date.now();
           result = typeof ev.result === "string" ? ev.result : result;
