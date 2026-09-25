@@ -134,19 +134,9 @@ async function fetchLinkedTickets(text, hubspot, log) {
     : "";
 }
 
-// A build-type request → research + propose (mode "research"), else a plain answer.
-function looksLikeBuild(text) {
-  const t = String(text || "").toLowerCase();
-  return /\b(build|create|set ?up|add|make|configure|design|generate)\b/.test(t) &&
-    /\b(page|section|hub|playlist|menu|nav|onboarding|faq|tier|price|pricing|content|course|community|space|segment|achievement|badge)\b/.test(t);
-}
-
-// A mention asking to re-run/build the plan already approved in this thread.
-// These carry no build noun so looksLikeBuild misses them and they'd fall into
-// the 12-min "answer" path — but a build re-run needs the 25-min execute path.
-function isRerunRequest(text) {
-  return /\b(re-?run|run it( again)?|build it( again)?|rebuild|re-?execute|redo|do it again|try again)\b/i.test(String(text || ""));
-}
+// Build detection (first-turn heuristic, re-run phrases, build asks in follow-ups)
+// lives in buildIntent.js so it can be tested.
+const { looksLikeBuild, isRerunRequest, wantsBuild } = require("./buildIntent");
 
 function enqueueAsk({ prompt, channel, thread_ts, responseUrl, mode, log, statusTs, resume, usageId, ephemeralUser }) {
   // Execute builds are the only writes → cap them to one at a time (isBuild).
@@ -1197,7 +1187,10 @@ async function main() {
           // (2) Follow-up in an existing chat session → RESUME it. The model still
           //     holds the whole conversation, so we send only the new message and
           //     skip re-reading the thread. This makes each thread a CLI/chat session.
-          if (chatSession) {
+          //     A build ask typed in a chat thread ("proceed with the build", "copy the hub and
+          //     apply the css") skips the read-only desk resume and falls through to (3), which
+          //     routes it to the build surface (research → plan → ▶️ Build it approval).
+          if (chatSession && !wantsBuild(ask)) {
             log(`app_mention from ${event.user} on ${rootTs} [chat] (resume ${chatSession.slice(0, 8)}…): ${effectiveAsk.slice(0, 80)}`);
             const usageId = usage.record({ source: "mention", action: "app_mention", user_id: event.user, channel, mode: "chat", prompt: effectiveAsk, thread_ts: rootTs });
             enqueueAsk({ prompt: effectiveAsk || "(continue)", channel, thread_ts: rootTs, mode: "chat", resume: chatSession, log, statusTs, usageId, ephemeralUser });
@@ -1234,7 +1227,7 @@ async function main() {
             ...(communityFull ? ["", "--- FULL COMMUNITY DISCUSSION (post + comments + replies) ---", communityFull, "--- END COMMUNITY DISCUSSION ---"] : []),
             linked,
           ].join("\n");
-          const mode = looksLikeBuild(effectiveAsk) ? "research" : "answer";
+          const mode = (looksLikeBuild(effectiveAsk) || wantsBuild(ask)) ? "research" : "answer";
           log(`app_mention from ${event.user} on ${rootTs} [${mode}]: ${effectiveAsk.slice(0, 80)}`);
           const usageId = usage.record({ source: "mention", action: "app_mention", user_id: event.user, channel, mode, prompt: effectiveAsk, thread_ts: rootTs });
           enqueueAsk({ prompt, channel, thread_ts: rootTs, mode, log, statusTs, usageId, ephemeralUser });

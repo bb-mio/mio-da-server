@@ -446,6 +446,31 @@ READ-ONLY — never click anything that changes the member's data; viewing and n
 authorization (Brandon, 2026-08-20). If the mint genuinely errors, say so — never fabricate what you'd
 have seen.
 
+### Test a customer's Custom CSS / theme on a COPY of their hub — `hub-template-test.mjs` ✅ deep (approved builds only)
+For "will this stylesheet work / break anything before they publish it?" Brandon's recipe, automated:
+impersonate the owner → read the hub's Template URL → leave → open it in the testing account → accept →
+put the CSS into the COPY → check it. Nothing is ever written to the customer's hub.
+```
+node ~/nova-tools/hub-template-test.mjs --owner <ownerUserId> --owner-team <ownerTeamId> --hub-id <hubId> \
+     --css /path/to/their.css --out /tmp/<ticket>-css-test --i-am-authorized
+node ~/nova-tools/hub-template-test.mjs --reuse <copyHash> --css /path/to/fixed.css --out /tmp/<ticket>-retest   # re-test a copy
+```
+Resolve owner user id, owner team id and hub id via Nova first (`/nova-api/hubs/<id>` shows user + team).
+The CSS usually comes from the customer's email attachment (download it the same way as any attachment).
+- **Touches:** the customer's account: ONE owner impersonation, GET only, for the signed Template URL
+  (held in memory, never printed; it lets anyone logged in copy the hub). The testing account
+  team+scraper@ (team 86888): the copy and its Custom CSS. Guarded on user + team + hub; always leaves.
+- **Reports** (JSON + before/after screenshots of `/register` desktop + mobile and `/login`): whether the CSS
+  saved and injected; heading/body font variables; pricing-card count; whether the login page's sign-up link
+  got hidden; JS errors; the HTTP status of every image the CSS references (a 403/404 = not uploaded yet).
+- **A template copy brings** the theme (fonts, colors, their CURRENT Custom CSS, saved to
+  `copied-current-custom.css`), pages incl. register/login, sections, menus, email templates. **Not** the
+  payment gateway, so **no plans or pricing cards** render: say pricing-card styling couldn't be tested.
+  Not members, not the custom domain (the copy lives on its `hub-xxxx.membership.io` subdomain).
+- **Only in an approved build run** (the thread's plan was approved with ▶️ Build it or "proceed with the
+  build"). Never from the desk or from a plain answer. Leave the copy in place and give its URL; don't
+  delete it unless asked. Post results in plain language with the screenshots; never post the template link.
+
 ### Oops → root cause: auto trace-capture + file download while impersonating ✅ deep surface
 `impersonate-view.mjs` now does this **automatically** on every run — you don't ask for it, you read what
 it returns. When you impersonate a member to reproduce a bug, the JSON it prints carries:
