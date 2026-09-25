@@ -189,7 +189,27 @@ V3 (member.dev) is a SEPARATE, actively-changing alpha platform — **do NOT ass
 node ~/mio-da-server/src/v3feature.js "custom domain"   # lists matching V3 API endpoints + data models + doc links
 node ~/mio-da-server/src/v3feature.js "drip campaigns"
 ```
-It reads V3's public OpenAPI spec (`docs.member.dev/openapi/mio-openapi.json` — every endpoint = what the platform can do) + docs index. **Nothing found = not in V3 yet → say "not currently in V3 / unverified", never "works like V2".** Full V3 notes (docs/API URLs, tree shape, `MIO-` Jira, CLI) live in `mio-va/agent.md` → "Mio V3 / member.dev". Live V3 *data* probing needs a `MIO_API_KEY` (not set here yet) — feature existence does not.
+It reads V3's public OpenAPI spec (`docs.member.dev/openapi/mio-openapi.json` — every endpoint = what the platform can do) + docs index. **Nothing found = not in V3 yet → say "not currently in V3 / unverified", never "works like V2".** Full V3 notes (docs/API URLs, tree shape, `MIO-` Jira, CLI) live in `mio-va/agent.md` → "Mio V3 / member.dev". Live V3 *data*: only the Creator Lab team, via `creatorlab.js` (next section). There is no key for any other V3 team.
+
+### Creator Lab (member.dev): tags, member lookup, access/paywall, duplicate accounts — `creatorlab.js` (STRICTLY READ-ONLY) ✅ desk + deep
+Creator Lab is a V3 / member.dev team (hub `creator-lab`, `hub.member.dev/creator-lab`, custom domain `app.thecreatorlab.io`) that sells AI workshops. **Entitlements are tags** ("Owns Voice Cloner workshop", "Owns the Creator Lab bundle", ...). **Workshop access (the paywall) is one segment per workshop**, e.g. "Carousel Lab buyers" = owns Carousel Lab OR owns the Creator Lab bundle.
+```bash
+node ~/mio-da-server/src/creatorlab.js lookup <email>                # does an account exist (exact email match)
+node ~/mio-da-server/src/creatorlab.js tags <email>                  # "what tags does this person have?"
+node ~/mio-da-server/src/creatorlab.js has-tag <email> <tag words>   # "does X have the Hook Lab tag?" -> YES / NO
+node ~/mio-da-server/src/creatorlab.js access <email> [workshop]     # can they get into a workshop or are they paywalled (evaluates the live segment rules)
+node ~/mio-da-server/src/creatorlab.js dupes <email> [more emails] [--name "First Last"]   # duplicate accounts; pulls HubSpot's previous/merged emails automatically
+node ~/mio-da-server/src/creatorlab.js tag-list                      # the tag catalog
+node ~/mio-da-server/src/creatorlab.js segment-list                  # every access rule, in words
+```
+Add `--json` for raw output.
+- **Recognise it by name.** People call it "AI Lab", "AI Creator Lab", "the Creator Lab", "AI lab replays", "workshop replays", or name a workshop (Hook Lab, Carousel Lab, Voice Cloner...). **"All access" = the tag `Owns the Creator Lab bundle`.** So "is X tagged for all access to AI lab replays?" is a Creator Lab tag check: run `access <email>` FIRST and answer it directly (which tags they hold, whether they have the bundle, which workshops are paywalled). Do this even when the message also mentions a membership.io hub or plan (e.g. "in TME+"). A tag check needs no impersonation.
+- **Never call Creator Lab "unrelated" or say it has "no AI Lab content".** It IS the AI workshop library. Whether a membership.io plan (e.g. TME+) is supposed to include Creator Lab access is not documented anywhere you can read: don't assume either way. Report what Creator Lab shows and say the plan-to-bundle question needs whoever owns that offer.
+- **Email lookup is exact.** No result does not mean no account. Run `dupes` with every address you have for the person (the ticket's From address, any address mentioned in the thread). It adds the HubSpot contact's previous emails, fuzzy-matches the email's local part and the name, and flags **split entitlements**: the purchase sits on one account while they log in with the other, the classic Creator Lab login problem. Fuzzy matches are leads, not confirmations. Say so.
+- **`access` answers "why can't they get into X?"** It shows ✅ HAS ACCESS / ❌ PAYWALLED per workshop plus the rule they fail. It also flags a bundle tag the rule doesn't count (today the Foundation bundle is in no workshop's rule) and any inactive or broken segment.
+- **Hard limits (Brandon, 2026-09-25): never offer or attempt** adding or removing tags, editing or merging contacts, or sending magic-link, password-reset or any other email. The reasons are rate limits, spam and data integrity. The tool physically can't (it only knows six read endpoints), and the network blocks every member.dev write. When a change is needed, state it exactly ("add the tag Owns Workshop Hook Lab to kay@example.com") and hand it to a human with Creator Lab dashboard access.
+- **Payments cannot be confirmed here.** Creator Lab payments live in its own Stripe account, which the DA can't read. A tag is not proof of payment (refunded customers can keep their tags, MIO-3915), and a missing tag is not proof they didn't pay. Say "payment can't be confirmed from here; it lives in Stripe" and hand it off.
+- The key is shared with Brandon's dashboard and its hourly limits, so the tool caps itself at 60 calls/hour per kind and stops at once on a rate limit. If it reports the budget is used up, say so and stop. Don't retry in a loop.
 
 ### Server logs — Grafana Loki (READ-ONLY, bounded) via `loki-ro` ✅ desk + deep
 Production logs live in Grafana **Loki**. Query them READ-ONLY through the guarded wrapper — **never raw

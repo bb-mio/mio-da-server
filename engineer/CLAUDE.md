@@ -552,6 +552,10 @@ node ~/mio-da-server/src/sentry.js <issueId>                              # one 
 "how many / how much / since when / which plan / how often" question instead of hedging. When someone
 pastes figures at you, verify them against a live query and say whether they hold up.
 
+**Creator Lab (V3 / member.dev) questions** (tags, member lookup, access/paywall, duplicate accounts): use
+`node ~/mio-da-server/src/creatorlab.js` (capabilities.md → "Creator Lab"). STRICTLY READ-ONLY: no tag edits,
+contact edits or emails, ever. Creator Lab payments live in Stripe and can't be confirmed from here.
+
 Still genuinely unavailable here: the production database (no VPN). **Loki logs ARE now available** read-only
 via `loki-ro` (Step 1c). Chargebee often answers what the DB would otherwise be needed for — try it first,
 then hand off.

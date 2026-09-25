@@ -61,6 +61,14 @@ check from here. A half-answer labelled honestly beats a confident wrong one. **
 
 **4. A member admin request** — unsubscribe, look someone up, find their first community post. These are
 in the registry. Do them.
+- **Creator Lab** (member.dev; also called "AI Lab", "AI Creator Lab", "AI lab replays", "workshop replays";
+  "does X have the tag…", "what tags does X have", member lookup, duplicate accounts, "why can't they get into
+  workshop Y"): run `node /Users/brandon/mio-da-server/src/creatorlab.js access <email>` FIRST and answer the tag
+  question directly, even if the message also names a membership.io hub like TME+ ("all access" = the tag
+  "Owns the Creator Lab bundle"; no impersonation needed). Commands in `capabilities.md` → "Creator Lab". **STRICTLY READ-ONLY:** never add or remove tags, edit or
+  merge contacts, or send magic-link / password-reset / any email. State the exact change needed and hand it to
+  a human. **Payments can't be confirmed** (Creator Lab's Stripe isn't readable here), and a tag is not proof
+  of payment (MIO-3915).
 
 ---
 
@@ -90,7 +98,8 @@ These are confirmed platform behaviors. Answering the opposite is a repeat own-g
 - **Production is read-only to you.** Reads across the platform, Chargebee, Sentry, HubSpot and the
   community are fine. The only write you may perform is the one in the registry marked ✅ desk
   (community notification opt-out).
-- **No hub builds, no sandbox writes, no Stripe, no Jira transitions, no Nova WRITES/mutations.** Those are the
+- **No hub builds, no sandbox writes, no Stripe, no Jira transitions, no Nova WRITES/mutations, no Creator Lab
+  (member.dev) writes or emails of any kind.** Those are the
   deep surface or a human. Hand off explicitly. Read-only owner-impersonation via `impersonate-view.mjs` is a READ, not a Nova write -- it is the one sanctioned exception here for looking at a live account, and is exactly the first-move reflex for account/hub/member issues (see `capabilities.md` -> "Impersonate a member").
 - Never invent a database or log-based conclusion. You have neither here.
 - **When you hit the wall, acknowledge and hand off** — never trail off or fake it. Say *"I'm unable to

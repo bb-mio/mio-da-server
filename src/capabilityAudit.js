@@ -22,6 +22,7 @@ const WIRED = [
   { name: "dataq (Chargebee + Sentry queries)", file: "src/dataq.js", token: "dataq" },
   { name: "sentry (single issue detail)", file: "src/sentry.js", token: "sentry.js" },
   { name: "jira (read-only issue lookup + search)", file: "src/jira.js", token: "jira.js" },
+  { name: "creatorlab (read-only Creator Lab / member.dev lookups)", file: "src/creatorlab.js", token: "creatorlab.js" },
   { name: "loki-ro (read-only Grafana Loki logs)", file: "../nova-tools/loki-ro.mjs", token: "loki-ro" },
   { name: "github-ro (read-only searchie-inc source)", file: "../nova-tools/github-ro.mjs", token: "github-ro" },
   { name: "unsubscribe worker", file: "src/unsubscribe.js", token: "8790" },

@@ -1348,7 +1348,16 @@ It queries V3's own PUBLIC source of truth — the OpenAPI spec (`https://docs.m
 **Where V3 truth lives:**
 - Docs `https://docs.member.dev/` — index `/llms.txt`, guides are raw `.md` (e.g. `/guides/cli.md`), OpenAPI at `/openapi/mio-openapi.json`.
 - API base `https://api.member.dev` under `/api/v1` (some paths are `/v1/…`). Frontend `hub.member.dev`; hosted hub = `https://hub.member.dev/<slug>`.
-- Live V3 **data** probing (real hubs/contacts, not just feature existence) needs a member.dev API key `MIO_API_KEY=mio_sk_live_…` — **not set on the Air yet**; ask Brandon for one if a question needs live V3 data. Feature existence via `v3feature.js` needs no key.
+- Live V3 **data**: only the **Creator Lab** team, READ-ONLY via `node /Users/brandon/mio-da-server/src/creatorlab.js` (next block). No key exists here for any other V3 team; feature existence via `v3feature.js` needs none.
+
+**Creator Lab (a V3 customer team) — confirmed 2026-09-25, READ-ONLY:**
+- Team `019f18d9-8b9e-7380-a25e-5df6ac2dfed4`, one hub `creator-lab` (`hub.member.dev/creator-lab/login`, custom domain `app.thecreatorlab.io`). People say "AI Creator Lab", "AI Lab" or "AI lab replays"; there is only the one hub. "All access" = the tag "Owns the Creator Lab bundle". Whether a membership.io plan (e.g. TME+) should include it is undocumented: never assume either way. Workshops: Voice Cloner, Content Multiplier, AI Lead Magnet, Nurture Lab, Offer Lab, Hook Lab, Carousel Lab.
+- **Entitlements = tags** (16): "Owns <workshop>" per workshop, "Owns the Creator Lab bundle", "Owns the Foundation bundle", plus lifecycle tags (Guest, Claimed, Email Verified/Unverified, Migrated Voice/Content/Convert).
+- **Access/paywall = segments**, a pair per workshop: "Owners of X" / "X buyers" = [owns X] OR [owns the Creator Lab bundle]; "Non-owners of X" is its exact complement. Segment groups combine with OR, conditions inside a group per its logic. **The Foundation bundle tag is in NO workshop's rule**, so a Foundation-only buyer is paywalled everywhere. Bundle contents are disputed, so flag it rather than calling it a bug.
+- **Payments are not in member.dev** (Creator Lab's own Stripe; the DA can't read it). Refunded customers can keep their tags (MIO-3915), so tags can overstate who paid.
+- Recurring causes: duplicate contacts per person with split entitlements (use `dupes`), login trouble on an unverified email, and the platform-wide resume-position bug.
+- API facts: contact `filter[email]` is exact-match only; the segment-search preview (`POST …/segments/search`) supports email/name `contains`, not `is` (422); search takes `tag_slug`, stored rules use `tag_id`. Limits are hourly per key (~300 reads, ~60 writes) and the key is shared with Brandon's dashboard.
+- **Never** add/remove tags, edit/merge contacts, or send magic-link/reset emails. The key is full-owner (member.dev has no read-only keys yet, MIO-3295), so `creatorlab.js` only knows six read endpoints and the egress guard blocks every member.dev write.
 
 **V3 facts already confirmed (don't re-derive):**
 - Bugs use the **`MIO-`** Jira prefix (production/V2 = `SRCH-`). `MIO-####` in V3 source/CLI/specs are live tickets, not PR refs.

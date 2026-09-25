@@ -95,6 +95,7 @@ This account is **Brandon's own membership.io account** (owner id `66202`, team 
 5. **Nova is hands-off** unless the user explicitly asks you to perform a specific Nova action.
 6. When in doubt about whether a target is the sandbox: **confirm the hub hash against `KrplbarR18` before writing.**
 7. **Payment tasks run on the SECONDARY account** (Stripe-enabled, id `68667`) — its sandbox is **`MPjvoMJRXn`** (Mio VA Stripe Sandbox), NOT `KrplbarR18`. The secondary account's payment-test hubs (PAID HUB, etc.) are **read-only fixtures**. **Never trigger a live charge; always apply coupon `FREE`; prices/products only** (see the Secondary-account credentials block for the full Stripe-write rules). Confirm the hub hash against `MPjvoMJRXn` before any payment write.
+8. **Creator Lab (member.dev) is STRICTLY READ-ONLY.** Answer tag / lookup / access / duplicate-account questions with `node /Users/brandon/mio-da-server/src/creatorlab.js` (capabilities.md → "Creator Lab"). Never add or remove tags, edit or merge contacts, or send any email (magic link, password reset). State the change and hand it to a human. Payments can't be confirmed (its Stripe isn't readable here); a tag is not proof of payment (MIO-3915).
 
 ---
 
