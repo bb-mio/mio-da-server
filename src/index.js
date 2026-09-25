@@ -1303,6 +1303,10 @@ async function main() {
         }
       });
 
+      // "🧪 Second opinion" → force a Codex review of a DA answer, with one revision
+      // round (src/secondOpinion.js; the worker runs it, this only handles the click).
+      require("./secondOpinion").register(boltApp, { log, usage, scheduleWorker });
+
       // Customer info → auto-lookup Chargebee by the sender's email, then let the
       // agent search by customer ID / another email (team member, different acct).
       // Open a loading modal fast (trigger_id is valid ~3s), then update with data.

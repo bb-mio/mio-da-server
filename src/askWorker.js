@@ -12,7 +12,8 @@ const { slackifyLinks } = require("./format");
 const { escalateButton } = require("./escalate");
 const usage = require("./usage");
 const { createEvidenceLog } = require("./evidence");
-const { runReviewLoop } = require("./reviewLoop");
+const { runReviewLoop, enabled: reviewerOn } = require("./reviewLoop");
+const reviewContext = require("./reviewContext");
 
 // index.js opens the usage row and hands us its id, because only this process
 // knows how the run actually ended (and whether the backup LLM had to step in).
@@ -240,6 +241,16 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
         // the ticket and replies in this same thread (same DA voice, no separate user).
         // Only shown once the capability is configured (ENGINEER_DIR set on the server).
         if (process.env.ENGINEER_DIR) actions.push({ type: "button", text: { type: "plain_text", text: "🔎 Investigate deeper", emoji: true }, action_id: "da_investigate", value: thread_ts });
+        // "🧪 Second opinion" → force a Codex review of an answer the gate let through
+        // unreviewed (or whose review couldn't run). Saves what it checked, so the review
+        // sees the evidence and a revision can resume this session (secondOpinion.js).
+        const wasReviewed = !!(reviewed && reviewed.review && reviewed.review.status === "ok");
+        if (!wasReviewed && reviewerOn() && reviewContext.handlerRegistered()) {
+          try {
+            const id = reviewContext.save({ question: prompt.slice(0, 12000), answer: answer.slice(0, 20000), evidence: evidence.render(), toolCount: evidence.count(), session: capturedSession, mode, channel, thread_ts });
+            actions.push(reviewContext.button(id));
+          } catch (e) { log("reviewctx save failed: " + e.message); }
+        }
         // Escalate is mandatory on every DA thread reply — always present, even when
         // there's nothing else to offer.
         actions.push(escalateButton(thread_ts));
