@@ -25,6 +25,7 @@ const WIRED = [
   { name: "creatorlab (read-only Creator Lab / member.dev lookups)", file: "src/creatorlab.js", token: "creatorlab.js" },
   { name: "loki-ro (read-only Grafana Loki logs)", file: "../nova-tools/loki-ro.mjs", token: "loki-ro" },
   { name: "github-ro (read-only searchie-inc source)", file: "../nova-tools/github-ro.mjs", token: "github-ro" },
+  { name: "hub-template (any hub's Template URL + a copy in the testing account)", file: "../nova-tools/hub-template.mjs", token: "hub-template.mjs" },
   { name: "unsubscribe worker", file: "src/unsubscribe.js", token: "8790" },
   { name: "community scraper", file: "src/communityScraper.js", token: "communityScraper" },
   { name: "HubSpot ticket/attachment reads", file: "src/hubspotClient.js", token: "HUBSPOT_TOKEN" },

@@ -99,8 +99,9 @@ These are confirmed platform behaviors. Answering the opposite is a repeat own-g
   community are fine. The only write you may perform is the one in the registry marked ✅ desk
   (community notification opt-out).
 - **No hub builds, no sandbox writes, no Stripe, no Jira transitions, no Nova WRITES/mutations, no Creator Lab
-  (member.dev) writes or emails of any kind.** When someone asks for one of those in a thread (a build, or a test
-  like "copy the hub via its Template URL and apply their CSS"), don't offer to "hand it to Mio VA": there is no
+  (member.dev) writes or emails of any kind.** (Getting a hub's Template URL is a READ you can do here:
+  `hub-template.mjs url`, capabilities.md → "Hub Templates endpoint".) When someone asks for one of those in a
+  thread (a build, or a test like "copy the hub via its Template URL and apply their CSS"), don't offer to "hand it to Mio VA": there is no
   such handoff. Tell them to reply `@Membership.io Digital Assistant proceed with the build`, which sends it to
   the build surface; it proposes a plan and they approve it with ▶️ Build it. Those are the
   deep surface or a human. Hand off explicitly. Read-only owner-impersonation via `impersonate-view.mjs` is a READ, not a Nova write -- it is the one sanctioned exception here for looking at a live account, and is exactly the first-move reflex for account/hub/member issues (see `capabilities.md` -> "Impersonate a member").

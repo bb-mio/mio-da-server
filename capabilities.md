@@ -446,30 +446,35 @@ READ-ONLY — never click anything that changes the member's data; viewing and n
 authorization (Brandon, 2026-08-20). If the mint genuinely errors, say so — never fabricate what you'd
 have seen.
 
-### Test a customer's Custom CSS / theme on a COPY of their hub — `hub-template-test.mjs` ✅ deep (approved builds only)
-For "will this stylesheet work / break anything before they publish it?" Brandon's recipe, automated:
-impersonate the owner → read the hub's Template URL → leave → open it in the testing account → accept →
-put the CSS into the COPY → check it. Nothing is ever written to the customer's hub.
+### Hub Templates endpoint — any customer's hub: Template URL + a faithful COPY — `hub-template.mjs`
+For any user's hub, the platform's own "Copy Template URL" (⋯ menu on the Hubs page) and "open it to copy
+the hub". Sharing that link is an intended platform feature. Use it to get the link for someone, or to copy
+a customer's hub into our testing account and reproduce/test anything on it (layout, theme, pages,
+sections, email templates, a stylesheet) without touching their hub.
 ```
-node ~/nova-tools/hub-template-test.mjs --owner <ownerUserId> --owner-team <ownerTeamId> --hub-id <hubId> \
-     --css /path/to/their.css --out /tmp/<ticket>-css-test --i-am-authorized
-node ~/nova-tools/hub-template-test.mjs --reuse <copyHash> --css /path/to/fixed.css --out /tmp/<ticket>-retest   # re-test a copy
+node ~/nova-tools/hub-template.mjs resolve --hub <id|hash|domain|url>        # or --email <user email>; read-only
+node ~/nova-tools/hub-template.mjs url  --hub <…> [--print] --i-am-authorized   # the Template URL          ✅ desk + deep
+node ~/nova-tools/hub-template.mjs copy --hub <…> [--css their.css] [--title "…"] --out /tmp/<ticket> --i-am-authorized   # ✅ deep, approved builds
+node ~/nova-tools/hub-template.mjs test --reuse <copyHash> --css fixed.css --out /tmp/<ticket>-retest        # re-test a copy
 ```
-Resolve owner user id, owner team id and hub id via Nova first (`/nova-api/hubs/<id>` shows user + team).
-The CSS usually comes from the customer's email attachment (download it the same way as any attachment).
-- **Touches:** the customer's account: ONE owner impersonation, GET only, for the signed Template URL
-  (held in memory, never printed; it lets anyone logged in copy the hub). The testing account
-  team+scraper@ (team 86888): the copy and its Custom CSS. Guarded on user + team + hub; always leaves.
-- **Reports** (JSON + before/after screenshots of `/register` desktop + mobile and `/login`): whether the CSS
-  saved and injected; heading/body font variables; pricing-card count; whether the login page's sign-up link
-  got hidden; JS errors; the HTTP status of every image the CSS references (a 403/404 = not uploaded yet).
-- **A template copy brings** the theme (fonts, colors, their CURRENT Custom CSS, saved to
-  `copied-current-custom.css`), pages incl. register/login, sections, menus, email templates. **Not** the
-  payment gateway, so **no plans or pricing cards** render: say pricing-card styling couldn't be tested.
-  Not members, not the custom domain (the copy lives on its `hub-xxxx.membership.io` subdomain).
-- **Only in an approved build run** (the thread's plan was approved with ▶️ Build it or "proceed with the
-  build"). Never from the desk or from a plain answer. Leave the copy in place and give its URL; don't
-  delete it unless asked. Post results in plain language with the screenshots; never post the template link.
+- **Any identifier works:** hub id, hash, custom domain, hub subdomain or an app link, or `--email` (a user
+  with several hubs gets the list back; add `--hub`). `--as <email|userId>` reads as another user on that team.
+- **Why one impersonation:** the importable link is signed for app.membership.io and only readable by
+  someone on the hub's team. The hub's public page embeds a link too, but it's signed for the hub's own
+  host (401 anywhere else) and our session doesn't reach a custom domain. So the tool impersonates the
+  owner once, GET only, reads the link, and leaves (verified). Nothing is written to the customer's account.
+- **`url`** saves the link to a 600 file; `--print` shows it. Give it to the staff member who asked; it's
+  a copy link for their hub's pages and theme, so don't put it in a customer-facing reply unless asked to.
+- **`copy`** imports into the testing account team+scraper@ (team **86888**), guarded on user + team, and
+  saves the hub's current Custom CSS to the output folder. **A template copy brings** the theme (fonts,
+  colors, Custom CSS), pages incl. register/login, sections, menus, email templates. **Not** the payment
+  gateway (so **no plans or pricing cards**), not members, not the custom domain (the copy lives on its
+  `hub-xxxx.membership.io` subdomain). `copy`/`test` are writes to the testing account: only in a build run
+  a human approved (▶️ Build it / "proceed with the build"), never from the desk.
+- **With `--css`** (or `test`): puts the stylesheet in the COPY's Custom CSS and reports, with before/after
+  screenshots of `/register` desktop + mobile and `/login`: saved + injected, heading/body font
+  variables, pricing-card count, whether the login sign-up link got hidden, JS errors, and the HTTP status of
+  every image the CSS references (403/404 = not uploaded yet). Leave copies in place; give the URL.
 
 ### Oops → root cause: auto trace-capture + file download while impersonating ✅ deep surface
 `impersonate-view.mjs` now does this **automatically** on every run — you don't ask for it, you read what
