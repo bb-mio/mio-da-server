@@ -1654,44 +1654,10 @@ async function main() {
         } catch (e) { log("da_investigate error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
 
-      // "🚫 Mark as Spam" → modal for the granular tell; submission trains the filter.
-      boltApp.action("mark_spam", async ({ ack, body, client }) => {
-        await ack();
-        try {
-          const ticketId = body.actions[0].value;
-          const email = (store.getMeta && store.getMeta(`sender:${ticketId}`)) || "";
-          const at = email.lastIndexOf("@");
-          const domain = at > 0 ? email.slice(at + 1).toLowerCase() : "";
-          const trainNote = email
-            ? `Will train on sender *${email}*${domain && !FREE_PROVIDERS.has(domain) ? ` + domain \`${domain}\`` : (domain ? ` (domain \`${domain}\` is a free host — not trained)` : "")}`
-            : "No sender email on file — only the reason will be recorded.";
-          const cats = ["Marketing / SEO", "Reviews / Trustpilot scam", "Phishing (Meta/FB/account)", "Crypto / investment", "Cold outreach / collab", "Other"];
-          await client.views.open({
-            trigger_id: body.trigger_id,
-            view: {
-              type: "modal", callback_id: "mark_spam_submit",
-              private_metadata: JSON.stringify({ ticketId, channel: body.channel && body.channel.id, ts: body.message && (body.message.thread_ts || body.message.ts) }),
-              title: { type: "plain_text", text: "Mark as spam" },
-              submit: { type: "plain_text", text: "Mark & train" },
-              close: { type: "plain_text", text: "Cancel" },
-              blocks: [
-                { type: "context", elements: [{ type: "mrkdwn", text: trainNote }] },
-                // Optional: the filter now learns from the ticket's own wording,
-                // so a note is useful audit context but must never block a mark.
-                { type: "input", block_id: "reason", optional: true,
-                  label: { type: "plain_text", text: "Why is this spam? (optional)" },
-                  element: { type: "plain_text_input", multiline: true, action_id: "reason_input",
-                    placeholder: { type: "plain_text", text: "e.g. Mentions Trustpilot offers / online reviews scam" } } },
-                { type: "input", block_id: "category", optional: true,
-                  label: { type: "plain_text", text: "Category" },
-                  element: { type: "static_select", action_id: "category_select",
-                    placeholder: { type: "plain_text", text: "(optional)" },
-                    options: cats.map((c) => ({ text: { type: "plain_text", text: c }, value: c })) } },
-              ],
-            },
-          });
-        } catch (e) { log("mark_spam error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
-      });
+      // Spam controls on ticket cards: one-click 🚫 Mark as Spam / ↩️ Undo / ✅ Not spam
+      // (src/spamActions.js). Replaced the reason/category form on 2026-09-28: nobody
+      // marked anything through it after 2026-09-15, so the filter stopped learning.
+      require("./spamActions").register(boltApp, { store, log, usage });
 
       // "🔕 Unsubscribe from Community" — the sender wrote in asking to stop
       // getting community notification emails. Drives the same opt-out flow the
@@ -1723,47 +1689,6 @@ async function main() {
         }
       });
 
-      boltApp.view("mark_spam_submit", async ({ ack, body, view, client }) => {
-        await ack();
-        try {
-          const meta = JSON.parse(view.private_metadata || "{}");
-          const ticketId = meta.ticketId;
-          // Optional input: Slack sends `value: null` when it's left blank, and may
-          // omit the block entirely — guard both rather than throwing on submit.
-          const reasonBlock = (view.state.values && view.state.values.reason) || {};
-          const reason = (((reasonBlock.reason_input || {}).value) || "").trim();
-          const category = ((view.state.values.category && view.state.values.category.category_select.selected_option) || {}).value || "";
-          const email = ((store.getMeta && store.getMeta(`sender:${ticketId}`)) || "").toLowerCase();
-          const at = email.lastIndexOf("@");
-          const domain = at > 0 ? email.slice(at + 1) : "";
-          const subject = (store.getMeta && store.getMeta(`subject:${ticketId}`)) || "";
-          const bodySnip = (store.getMeta && store.getMeta(`body:${ticketId}`)) || "";
-          const markedBy = body.user && body.user.id;
-
-          if (email) store.addSpamSignal("sender", email);
-          if (domain && !FREE_PROVIDERS.has(domain)) store.addSpamSignal("domain", domain);
-          store.addSpamMark({ ticket_id: ticketId, sender: email, domain, subject, body: bodySnip, reason, category, marked_by: markedBy, ts: new Date().toISOString() });
-          store.mark("ticket", ticketId); // don't reprocess
-
-          log(`spam-mark ticket ${ticketId} by ${markedBy}: ${category ? "[" + category + "] " : ""}${reason || "(no reason)"} | sender ${email || "(none)"}`);
-
-          if (meta.channel && meta.ts) {
-            // Be honest about what training buys. Promising "will auto-flag
-            // joydane703@gmail.com next time" reads like real learning, but a
-            // burner address never returns — the CONTENT match is what actually
-            // catches the next one, so say that.
-            const bits = [];
-            if (email) bits.push(`sender \`${email}\``);
-            if (domain && !FREE_PROVIDERS.has(domain)) bits.push(`domain \`${domain}\``);
-            bits.push("similar wording from *any* sender");
-            const trained = ` — now flagging ${bits.join(", ")}`;
-            await client.chat.postMessage({
-              channel: meta.channel, thread_ts: meta.ts,
-              text: `🚫 Marked as spam by <@${markedBy}>${category ? ` · _${category}_` : ""}${reason ? `: ${reason}` : ""}${trained}`,
-            }).catch(() => {});
-          }
-        } catch (e) { log("mark_spam_submit error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
-      });
 
       await boltApp.start();
       log("Run DA button listener active (Socket Mode)");

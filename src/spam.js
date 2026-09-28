@@ -29,6 +29,19 @@ const STRONG = [
   /compliance notice/, /trademark (?:misuse|infringement)/, /brand impersonation/,
   /non[- ]compliant advertising/, /page deletion notice/, /ads? policy violation/,
   /your ads? (?:have|has) been paused/, /copyright violation/,
+  // Review-management scams ("Reviews Dropping on Your Profile?", "Expert In Authentic Reviews").
+  /\b(?:negative|bad|harmful|fake|authentic|permanent|1[- ]star|5[- ]star|one[- ]star|five[- ]star) (?:google |trustpilot |online )?reviews?\b/,
+  /\breviews? (?:dropping|disappearing|turning customers away|pulling down|getting more attention|damaging)\b/,
+  /\b(?:trustpilot|glassdoor)\b[^.\n]{0,60}\breviews?\b/, /\breview score\b/, /\bprofile warnings?\b/,
+  // Meta "verified badge" bait ("The page X is now eligible to receive...", "blue page activity").
+  /\b(?:eligible|selected|approved) (?:to receive|for) (?:the |a )?(?:blue|verified|verification|meta[- ]verified)\b/,
+  /\bblue (?:page activity|badge|tick|check ?mark)\b/, /\bmeta[- ]verified\b/, /\bverified[- ]badge\b/, /\bp[aá]gina azul\b/,
+  // Logistics / voicemail phishing ("Consignment Update CL-...", "You have received a New Voice Mail").
+  /\bconsignment (?:update|notice|details)\b/, /\blogistics (?:overview|update|notice)\b/,
+  /\bnew voice ?mail\b/, /\bvoice ?mail (?:received|notification|message waiting)\b/,
+  // Paid-collab / ad-list pitches.
+  /\bpaid collaboration\b/, /\bsponsored (?:post|content|collaboration)\b/, /\bpartnership proposal\b/,
+  /\bmillions of emails\b/, /\badvertise to millions\b/, /\bget featured on\b/,
 ];
 
 // Weaker signals — need to accumulate (or pair with a link) to flag.
@@ -41,6 +54,7 @@ const WEAK = [
   /dear (?:sir|madam|owner|webmaster)/,
   /unsubscribe|opt[- ]?out/,
   /while reviewing/, /\b\d{2,3}% off\b/, /across (?:tiktok|instagram|youtube)/,
+  /\bfree sample\b/, /\border inquiry\b/,
 ];
 
 const URL_RE = /\bhttps?:\/\/|\bwww\.|\b[a-z0-9-]+\.(?:com|net|org|io|biz|info|xyz|ru|cn)\b/gi;
@@ -70,6 +84,30 @@ function externalDomains(text, senderDomain = "") {
     found.add(root);
   }
   return found;
+}
+
+// Senders dressed up as a big brand on a domain that isn't the brand's
+// (meta283@facebook-business-verified-badge.com, support4@capcut-security.win).
+// Tokens are matched whole ("meta", not "metamorphosis-coaching.com"); longer
+// brand names may carry a suffix ("capcutpro"). Free mail hosts are skipped, so a
+// googlemail.com customer or a gmail user called googlefan isn't caught.
+const BRANDS = {
+  meta: ["meta.com", "facebook.com", "facebookmail.com", "fb.com"], facebook: ["facebook.com", "facebookmail.com", "fb.com", "meta.com"],
+  instagram: ["instagram.com", "facebookmail.com"], capcut: ["capcut.com"], tiktok: ["tiktok.com"], paypal: ["paypal.com"],
+  google: ["google.com", "youtube.com"], youtube: ["youtube.com", "google.com"], microsoft: ["microsoft.com"], stripe: ["stripe.com"],
+};
+function brandImpersonation(email, freeProviders) {
+  const at = email.lastIndexOf("@");
+  if (at < 1) return null;
+  const local = email.slice(0, at), domain = email.slice(at + 1);
+  if (freeProviders.has(domain)) return null; // gmail/googlemail etc. are real mailboxes, never a lookalike
+  const toks = [...domain.split(/[.-]/), ...local.split(/[._+-]/)]
+    .map((t) => t.replace(/\d+$/, "")).filter(Boolean);
+  for (const [brand, official] of Object.entries(BRANDS)) {
+    const hit = toks.some((t) => t === brand || (brand.length >= 6 && t.startsWith(brand)));
+    if (hit && !official.some((d) => domain === d || domain.endsWith("." + d))) return brand;
+  }
+  return null;
 }
 
 const { cleanBody } = require("./format");
@@ -188,35 +226,43 @@ function detectSpam(ticket = {}, { store } = {}) {
 
   const reasons = [];
   let score = 0;
+  // "AI Chat Escalation" tickets are our hub AI chat summarising a member's own
+  // question, so keyword rules don't apply; only what agents taught (sender marks).
+  const system = /^\s*AI Chat Escalation\s*$/i.test(subject);
 
-  for (const re of STRONG) {
-    if (re.test(text)) { score += 3; reasons.push("marketing/solicitation language"); break; }
+  if (!system) {
+    for (const re of STRONG) {
+      if (re.test(text)) { score += 3; reasons.push("marketing/solicitation language"); break; }
+    }
+    for (const re of WEAK) {
+      if (re.test(text)) { score += 1; reasons.push("cold-outreach phrasing"); break; }
+    }
+
+    const brand = brandImpersonation(senderParts(ticket).email, FREE_PROVIDERS);
+    if (brand) { score += 3; reasons.push(`sender impersonates ${brand}`); }
+
+    // CJK flood — membership.io is an English platform; a ticket dominated by
+    // Chinese/Japanese characters is the invoice/WeChat spam wave, not a customer.
+    const cjk = (raw.match(/[㐀-鿿豈-﫿＀-￯]/g) || []).length;
+    if (cjk >= 8) { score += 3; reasons.push("non-Latin (CJK) spam text"); }
+    if (/增值税|发票|微信|薇信|请设置拒收|正规|开票/.test(raw)) { score += 3; reasons.push("invoice/WeChat spam"); }
+
+    // Subject that is JUST an email address (the @tribehub.com flood).
+    if (/^\s*[^\s@]+@[^\s@]+\.[^\s@]+\s*$/.test(subject)) { score += 3; reasons.push("subject is an email address"); }
+
+    // Meta/Facebook/Instagram + an account-action/violation term = ad-account
+    // phishing. Requires BOTH so legit "connect my Instagram/Facebook" tickets
+    // (no violation/restriction language) don't trip it.
+    if (/\b(?:meta|facebook|instagram)\b/.test(text) &&
+        /(?:ad account|ads? polic|policy violation|community standard|compliance notice|restricted from advert|trademark|impersonation|page deletion|deactivation notice|non[- ]complian|limited access|appeal (?:your|this)|suspended from|copyright violation|account (?:needs |requires )?verif|verify your (?:account|business|page))/.test(text)) {
+      score += 3; reasons.push("Meta/Facebook account-action phishing");
+    }
+
+    const outside = externalDomains(raw, senderParts(ticket).domain);
+    const links = outside.size;
+    if (links >= 3) { score += 2; reasons.push(`${links} external domains`); }
+    else if (links >= 1 && cleanedBody.length < 160) { score += 1; reasons.push("link + very short body"); }
   }
-  for (const re of WEAK) {
-    if (re.test(text)) { score += 1; reasons.push("cold-outreach phrasing"); break; }
-  }
-
-  // CJK flood — membership.io is an English platform; a ticket dominated by
-  // Chinese/Japanese characters is the invoice/WeChat spam wave, not a customer.
-  const cjk = (raw.match(/[㐀-鿿豈-﫿＀-￯]/g) || []).length;
-  if (cjk >= 8) { score += 3; reasons.push("non-Latin (CJK) spam text"); }
-  if (/增值税|发票|微信|薇信|请设置拒收|正规|开票/.test(raw)) { score += 3; reasons.push("invoice/WeChat spam"); }
-
-  // Subject that is JUST an email address (the @tribehub.com flood).
-  if (/^\s*[^\s@]+@[^\s@]+\.[^\s@]+\s*$/.test(subject)) { score += 3; reasons.push("subject is an email address"); }
-
-  // Meta/Facebook/Instagram + an account-action/violation term = ad-account
-  // phishing. Requires BOTH so legit "connect my Instagram/Facebook" tickets
-  // (no violation/restriction language) don't trip it.
-  if (/\b(?:meta|facebook|instagram)\b/.test(text) &&
-      /(?:ad account|ads? polic|policy violation|community standard|compliance notice|restricted from advert|trademark|impersonation|page deletion|deactivation notice|non[- ]complian|limited access|appeal (?:your|this)|suspended from|copyright violation|account (?:needs |requires )?verif|verify your (?:account|business|page))/.test(text)) {
-    score += 3; reasons.push("Meta/Facebook account-action phishing");
-  }
-
-  const outside = externalDomains(raw, senderParts(ticket).domain);
-  const links = outside.size;
-  if (links >= 3) { score += 2; reasons.push(`${links} external domains`); }
-  else if (links >= 1 && cleanedBody.length < 160) { score += 1; reasons.push("link + very short body"); }
 
   // Learned signals from agents' "Mark as Spam" (sender = exact, near-certain;
   // domain only when it's not a free/shared host).
@@ -228,7 +274,7 @@ function detectSpam(ticket = {}, { store } = {}) {
 
   // CONTENT match against previously marked spam — the part that survives a
   // change of sender address.
-  const corpus = corpusFor(store);
+  const corpus = system ? null : corpusFor(store);
   if (corpus) {
     const mine = new Set(tokenize(raw));
     // Short tickets overlap with anything by chance; require real substance.
@@ -261,7 +307,12 @@ function detectSpam(ticket = {}, { store } = {}) {
   const seen = new Set();
   const uniq = reasons.filter((r) => (seen.has(r) ? false : seen.add(r)));
 
+  // An agent said "Not spam" for this sender: never flag them again.
+  if (store && store.spamKnown) {
+    const { email } = senderParts(ticket);
+    if (email && store.spamKnown("ham_sender", email) > 0) return { spam: false, score, reasons: uniq, ham: true };
+  }
   return { spam: score >= 3, score, reasons: uniq };
 }
 
-module.exports = { detectSpam, senderParts, FREE_PROVIDERS, tokenize, overlap, bigrams, externalDomains, _resetCorpusCache };
+module.exports = { detectSpam, senderParts, FREE_PROVIDERS, tokenize, overlap, bigrams, externalDomains, brandImpersonation, _resetCorpusCache };

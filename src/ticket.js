@@ -106,6 +106,9 @@ function buildTicketBlocks(ticket, { store, spam: pre } = {}) {
   }
   actions.push({ type: "button", text: { type: "plain_text", text: "💳 Customer info", emoji: true }, action_id: "customer_info", value: ticket.id });
   actions.push({ type: "button", text: { type: "plain_text", text: "🚫 Mark as Spam", emoji: true }, action_id: "mark_spam", value: ticket.id });
+  // One click each way: a flagged card can be cleared (trains "never flag this
+  // sender"); see spamActions.js.
+  if (spam.spam) actions.push({ type: "button", text: { type: "plain_text", text: "✅ Not spam", emoji: true }, action_id: "not_spam", value: ticket.id });
   // "unsubscribe me" tickets are a steady trickle. Two one-click controls for the
   // sender: community notifications is a state-aware TOGGLE (on↔off); HubSpot email
   // is one-way opt-out (HubSpot blocks programmatic re-subscribe — compliance).

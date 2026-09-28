@@ -58,6 +58,12 @@ function createStore(file) {
   // marking a ticket trained nothing beyond the exact sender address. detectSpam
   // reads this to match future tickets on their CONTENT.
   const _marks = db.prepare("SELECT subject, body, reason, category, ts FROM spam_marks WHERE body IS NOT NULL AND body != '' ORDER BY ts DESC LIMIT 300");
+  // One-click marking needs a way back (↩️ Undo): read + drop a mark, and take
+  // back the sender/domain counts it added.
+  const _getMark = db.prepare("SELECT * FROM spam_marks WHERE ticket_id = ?");
+  const _delMark = db.prepare("DELETE FROM spam_marks WHERE ticket_id = ?");
+  const _decSig = db.prepare("UPDATE spam_signals SET count = count - 1 WHERE kind = ? AND value = ?");
+  const _dropSig = db.prepare("DELETE FROM spam_signals WHERE kind = ? AND value = ? AND count <= 0");
 
   // Lessons loop. Dedup on the distilled sentence (case-insensitive) among rows that
   // are still in play (pending or active); a re-seen lesson is reinforced, not duped.
@@ -101,6 +107,9 @@ function createStore(file) {
     spamKnown: (kind, value) => { if (!value) return 0; const r = _sig.get(kind, String(value)); return r ? r.count : 0; },
     addSpamMark: (m) => { _addMark.run({ subject: "", body: "", reason: "", category: "", marked_by: "", ts: new Date().toISOString(), domain: "", sender: "", ...m }); },
     spamMarks: () => _marks.all(),
+    getSpamMark: (ticketId) => _getMark.get(String(ticketId)) || null,
+    removeSpamMark: (ticketId) => _delMark.run(String(ticketId)).changes > 0,
+    removeSpamSignal: (kind, value) => { if (!value) return; _decSig.run(kind, String(value)); _dropSig.run(kind, String(value)); },
     getAlert: (id) => hydrateAlert(_getAlert.get(id)),
     addAlert: (alert) => { _addAlert.run(alert.id, alert.createdAt || new Date().toISOString(), alert.threadTs || null, alert.resolvedAt || null, JSON.stringify(alert)); },
     openAlerts: () => _openAlerts.all().map(hydrateAlert),
