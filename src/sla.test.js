@@ -13,9 +13,10 @@ test("business minutes skip nights and weekends (Mon-Fri 9-5 ET)", () => {
 });
 
 test("overdue wording is business time", () => {
-  assert.equal(fmtOverdueBusiness(45), "45m overdue (business hours)");
-  assert.equal(fmtOverdueBusiness(360), "6h overdue (business hours)");
-  assert.equal(fmtOverdueBusiness(390), "6h 30m overdue (business hours)");
+  assert.equal(fmtOverdueBusiness(45), "overdue by 45 business minutes");
+  assert.equal(fmtOverdueBusiness(60), "overdue by 1 business hour");
+  assert.equal(fmtOverdueBusiness(360), "overdue by 6 business hours");
+  assert.equal(fmtOverdueBusiness(390), "overdue by 6.5 business hours");
 });
 
 test("a breach over the weekend reads in business hours, not 70h", () => {
@@ -24,7 +25,7 @@ test("a breach over the weekend reads in business hours, not 70h", () => {
   const r = slaStatusFor({ createdAt: "2026-09-29T17:00:00Z", hsPriority: "MEDIUM", acv: null }, new Date("2026-10-05T14:00:00Z"));
   assert.equal(r.status, "breached");
   assert.equal(r.overdueBusinessMinutes, 300);
-  assert.match(breachReply({ ...r, mention: "<@U1>" }), /5h overdue \(business hours\)/);
+  assert.match(breachReply({ ...r, mention: "<@U1>" }), /was due .*, overdue by 5 business hours\)/);
   assert.doesNotMatch(breachReply({ ...r, mention: "<@U1>" }), /69h/);
 });
 

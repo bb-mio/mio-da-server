@@ -149,9 +149,9 @@ function fmtEst(est) {
 }
 function fmtOverdueBusiness(mins) {
   const m = Math.max(0, Math.round(mins || 0));
-  if (m < 60) return `${m}m overdue (business hours)`;
-  const h = Math.floor(m / 60), r = m % 60;
-  return `${h}h${r ? ` ${r}m` : ""} overdue (business hours)`;
+  if (m < 60) return `overdue by ${m} business minute${m === 1 ? "" : "s"}`;
+  const h = Math.round(m / 30) / 2; // nearest half hour
+  return `overdue by ${h} business hour${h === 1 ? "" : "s"}`;
 }
 function fmtOverdue(mins) {
   if (mins < 60) return `${mins}m overdue`;

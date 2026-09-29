@@ -77,7 +77,7 @@ test("messages: owner mention in text (that's what notifies), Reopen button on a
   assert.match(messageFor({ type: "escalated", where: "<#C1>", link: "https://p" }, { ticket: t, mention }).text, /Escalated.*<#C1>.*SLA pings are paused/);
   // Over a weekend: 4,200 wall-clock minutes (70h) but only 360 business minutes.
   const rp = messageFor({ type: "sla", level: "reping", res: { priority: "P3", tier: "grow", deadlineEst: Date.UTC(2026, 9, 2, 12), overdueMinutes: 4200, overdueBusinessMinutes: 360 } }, { ticket: t, mention });
-  assert.match(rp.text, /Still past SLA.*<@U123>.*6h overdue \(business hours\)/);
+  assert.match(rp.text, /Still past SLA.*<@U123>.*\(overdue by 6 business hours\)\./);
   assert.doesNotMatch(rp.text, /70h/);
 });
 
