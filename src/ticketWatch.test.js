@@ -164,3 +164,10 @@ test("run: a hit only in a bot feed (not an escalation channel) still gets the S
   await runTicketWatch({ ...w, mapping: { "zyra@membership.io": "UZ" }, now: at(MON_0900), canPost: () => true, searchSlack, escalationChannels: new Set(["C069EHJBV8W"]) });
   assert.match(w.posts[0].text, /SLA breach/);
 });
+
+test("run: every post turns link previews off (a Slack permalink preview renders as 'Part of this message can't be shown here')", async () => {
+  const w = world({ tickets: [{ id: "10", stageName: "Waiting on us", ownerEmail: "zyra@membership.io", createdAt: OLD }], threads: { 10: "10.1" } });
+  await runTicketWatch({ ...w, mapping: { "zyra@membership.io": "UZ" }, now: at(MON_0900), canPost: () => true });
+  assert.equal(w.posts.length, 1);
+  assert.equal(w.posts[0].unfurl, false);
+});

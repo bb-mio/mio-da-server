@@ -27,7 +27,7 @@ function createSlackClient({ token, channel, dryRun = false, log = console.log }
     // the community mirror so each card posts under the member who wrote it.
     // Needs chat:write.customize on the token; without it Slack ignores/rejects
     // the fields. It overrides the env-level username/icon_emoji for this call.
-    async post({ text, thread_ts, markdown, blocks, attachments, asUser }) {
+    async post({ text, thread_ts, markdown, blocks, attachments, asUser, unfurl }) {
       if (dryRun) {
         const ts = `dry-${++dryTs}.0000`;
         const where = thread_ts ? `reply→${thread_ts}` : "root";
@@ -44,6 +44,9 @@ function createSlackClient({ token, channel, dryRun = false, log = console.log }
         text: text || (attachments ? undefined : "Membership.io Digital Assistant"),
         blocks: attachments ? undefined : (blocks || blocksFor(markdown)),
         attachments,
+        // unfurl:false turns off link previews (a previewed Slack message link shows as
+        // "Part of this message can't be shown here"). Omitted = Slack's defaults, as before.
+        ...(unfurl === false ? { unfurl_links: false, unfurl_media: false } : {}),
       });
       resolvedChannel = r.channel;
       return { ts: r.ts, channel: r.channel };

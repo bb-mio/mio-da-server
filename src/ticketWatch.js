@@ -147,7 +147,9 @@ async function runTicketWatch({
           if (!closed) throw new Error(`no closed stage for pipeline ${t.pipelineId}`);
           await hsTickets.setStage(t.id, closed); // before posting: never announce a close that didn't happen
         }
-        await slack.post({ ...messageFor(a, { ticket: t, mention }), thread_ts });
+        // unfurl:false — a Slack permalink (escalation note) would otherwise preview the
+        // linked message, which Slack shows as "Part of this message can't be shown here".
+        await slack.post({ ...messageFor(a, { ticket: t, mention }), thread_ts, unfurl: false });
         posts++;
         log(`ticket watch: ${a.type}${a.level ? ":" + a.level : ""} on ${t.id} (${t.ownerEmail})`);
       }
