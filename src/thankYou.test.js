@@ -8,6 +8,12 @@ test("strips quoted history, quoted lines and Sent-from", () => {
   assert.equal(stripReply("Merci !\n> old text\n> more"), "Merci !");
 });
 
+test("Gmail wraps the attribution line across a line break (real structure, 2026-09-29)", () => {
+  const real = "Ok all done Sam, thanks!\r\n\r\nOn Mon, Sep 28, 2026 at 7:45 PM Sam Lee from Membership.io <\r\nmobile@membership.io> wrote:\r\n\r\n> Hi Ginny,\r\n>\r\n> In regard to your question";
+  assert.equal(stripReply(real), "Ok all done Sam, thanks!");
+  assert.equal(isThankYouOnly(real).match, true);
+});
+
 test("keeps the sign-off (it can be the thanks) but drops the signature below it", () => {
   assert.equal(stripReply("Thank you so much for your help!\n\nBest,\nSarah\nSarah Smith Coaching\n555-123-4567"), "Thank you so much for your help! Best,");
 });

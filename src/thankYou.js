@@ -3,7 +3,8 @@
 // Anything borderline returns false and the ticket falls under normal SLA.
 
 const QUOTE_MARKERS = [
-  /\bOn\s(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun|\d{1,2}[\/.-]|[A-Z][a-z]{2,8}\s\d)[^\n]{0,240}?\bwrote:/i, // "On Mon, Sep 28, 2026 at … wrote:"
+  // "On Mon, Sep 28, 2026 at … wrote:". Gmail wraps this line ("… <\r\nme@x.com> wrote:"), so it may span line breaks.
+  /\bOn\s(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun|\d{1,2}[\/.-]|[A-Z][a-z]{2,8}\s\d)[\s\S]{0,240}?\bwrote:/i,
   /^\s*From:\s/im,
   /-{2,}\s*Original Message\s*-{2,}/i,
   /\bLe\s[^\n]{0,160}?a écrit\s*:/i,
