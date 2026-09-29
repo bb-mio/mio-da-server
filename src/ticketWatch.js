@@ -209,3 +209,26 @@ function depsFromEnv({ hubspot, slack, store, mapping, log }) {
 
 module.exports = { decide, messageFor, mentionFor, runTicketWatch, register, depsFromEnv, parseMapping };
 
+if (require.main === module) {
+  require("./env");
+  const argv = process.argv.slice(2);
+  if (!argv.includes("--dry-run")) { console.log("usage: node src/ticketWatch.js --dry-run [--autoclose=on|shadow|off] [--at=<ISO time to simulate>]"); process.exit(2); }
+  (async () => {
+    const path = require("path");
+    const { createHubspotClient } = require("./hubspotClient");
+    const { createStore } = require("./store");
+    const real = createStore(process.env.STORE_PATH || path.join(__dirname, "..", "data", "state.db"));
+    const mem = new Map();
+    const store = { get: (s, id) => real.get(s, id), set: () => {}, getMeta: (k) => (mem.has(k) ? mem.get(k) : real.getMeta(k)), setMeta: (k, v) => mem.set(k, v) };
+    const deps = depsFromEnv({ hubspot: createHubspotClient(), slack: null, store, mapping: parseMapping(process.env.SLACK_USER_MAPPING), log: () => {} });
+    const slack = { post: async (m) => { console.log(`\n[thread ${m.thread_ts}]\n${m.text}`); return { ts: "dry" }; } };
+    const autoclose = (argv.find((a) => a.startsWith("--autoclose=")) || "--autoclose=shadow").split("=")[1];
+    const at = argv.find((a) => a.startsWith("--at="));
+    const now = at ? new Date(at.slice(5)) : new Date();
+    if (at) console.log(`simulating ${now.toISOString()}`);
+    const r = await runTicketWatch({ ...deps, slack, store, postCard: null, canPost: () => true, autoclose, now,
+      hsTickets: { ...deps.hsTickets, setStage: async () => {} }, log: (s) => console.log("  ·", s) });
+    console.log(`\n${r.posts} post(s) would go out. Nothing was posted, closed or saved.`);
+    real.close();
+  })().catch((e) => { console.error("dry run failed:", e.message); process.exit(1); });
+}
