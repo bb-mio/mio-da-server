@@ -99,7 +99,7 @@ const saveState = (store, id, s) => store.setMeta(`watch:${id}`, JSON.stringify(
 
 async function runTicketWatch({
   hubspot, hsTickets, slack, store, mapping = {}, readThread = async () => [], searchSlack = null, ownChannel = "",
-  postCard = null, log = () => {}, now = new Date(), autoclose = process.env.TICKET_AUTOCLOSE || "shadow", canPost = canPostNow,
+  escalationChannels = null, postCard = null, log = () => {}, now = new Date(), autoclose = process.env.TICKET_AUTOCLOSE || "shadow", canPost = canPostNow,
 }) {
   if (!canPost(now)) return { skipped: "outside hours", posts: 0 };
   const open = await hubspot.fetchOpenTickets({ cap: 500 });
@@ -130,7 +130,7 @@ async function runTicketWatch({
       let d = decide({ ticket: t, state, now, escalation, emails, thankYou, slaRes, autoclose });
       // Slack search is rate-limited: only look when an SLA ping is about to go out.
       if (!escalation && searchSlack && d.actions.some((a) => a.type === "sla")) {
-        escalation = await findEscalation({ ticket: t, searchSlack, ownChannel });
+        escalation = await findEscalation({ ticket: t, searchSlack, ownChannel, channels: escalationChannels });
         if (escalation) d = decide({ ticket: t, state, now, escalation, emails, thankYou, slaRes, autoclose });
       }
       if (!d.actions.length) { saveState(store, t.id, d.state); continue; }
@@ -155,4 +155,52 @@ async function runTicketWatch({
   return { posts };
 }
 
-module.exports = { decide, messageFor, mentionFor, runTicketWatch };
+// ↩️ Reopen on an auto-close. closedEmailId stays in state, so the same
+// thank-you is never auto-closed again after a human reopens it.
+function register(boltApp, { hsTickets, log = () => {} }) {
+  boltApp.action("ticket_reopen", async ({ ack, body, client }) => {
+    await ack();
+    const [ticketId, stageId] = String((body.actions && body.actions[0] && body.actions[0].value) || "").split("|");
+    const by = body.user && body.user.id, channel = body.channel && body.channel.id, msg = body.message || {};
+    try {
+      await hsTickets.setStage(ticketId, stageId);
+      const note = `↩️ Reopened by <@${by}>`;
+      await client.chat.update({ channel, ts: msg.ts, text: `${msg.text || ""}\n${note}`,
+        blocks: [...(msg.blocks || []).filter((b) => b.type !== "actions"), { type: "context", elements: [{ type: "mrkdwn", text: note }] }] });
+      log(`ticket_reopen ${ticketId} -> ${stageId} by ${by}`);
+    } catch (e) {
+      log(`ticket_reopen error: ${e.message}`);
+      if (channel && by) await client.chat.postEphemeral({ channel, user: by, thread_ts: msg.thread_ts || msg.ts, text: `Couldn't reopen: ${String(e.message).slice(0, 150)}` }).catch(() => {});
+    }
+  });
+}
+
+function parseMapping(raw) {
+  try {
+    const obj = JSON.parse(String(raw || "{}").replace(/^'|'$/g, ""));
+    return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k.toLowerCase(), v]));
+  } catch { return {}; }
+}
+
+// Real dependencies for index.js (keeps the index.js hunk to a few lines).
+function depsFromEnv({ hubspot, slack, store, mapping, log }) {
+  const { WebClient } = require("@slack/web-api");
+  const { createHubspotTickets } = require("./hubspotTickets");
+  const { handleTicketEvent } = require("./ticket");
+  const bot = new WebClient(process.env.SLACK_BOT_TOKEN);
+  const ownChannel = process.env.SLACK_TICKET_CHANNEL;
+  const user = process.env.SLACK_USER_TOKEN && process.env.TICKET_ESCALATION_SEARCH !== "0" ? new WebClient(process.env.SLACK_USER_TOKEN) : null;
+  const readThread = async (ts) => ((await bot.conversations.replies({ channel: ownChannel, ts, limit: 200 })).messages || []);
+  const searchSlack = user ? async (q) => {
+    const since = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+    const r = await user.search.messages({ query: `${q} after:${since}`, count: 20 });
+    return (((r.messages || {}).matches) || []).map((m) => ({ channelId: m.channel && m.channel.id, permalink: m.permalink, text: m.text, ts: m.ts }));
+  } : null;
+  // Only the Escalate button's channels count as escalations (bot feeds that
+  // auto-post every ticket, like #mio-hubspot-assist, would fake one).
+  const escalationChannels = new Set(require("./escalate").escalateTargets().map((c) => c.id));
+  return { hubspot, hsTickets: createHubspotTickets(), slack, store, mapping, readThread, searchSlack, ownChannel,
+    escalationChannels, postCard: (t) => handleTicketEvent(t, { slack, store }), log };
+}
+
+module.exports = { decide, messageFor, mentionFor, runTicketWatch, register, depsFromEnv, parseMapping };

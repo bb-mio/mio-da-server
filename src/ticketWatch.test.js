@@ -134,3 +134,25 @@ test("run: legacy sla:<id> state is honored (no re-ping storm on rollout)", asyn
   await runTicketWatch({ ...w, mapping: { "zyra@membership.io": "UZ" }, now: at(MON_0900), canPost: () => true });
   assert.equal(w.posts.length, 0);
 });
+
+const { register } = require("./ticketWatch");
+
+test("Reopen: restores the stage, replaces the button with who reopened", async () => {
+  let handler; const stages = [], updates = [];
+  register({ action: (id, fn) => { assert.equal(id, "ticket_reopen"); handler = fn; } }, { hsTickets: { setStage: async (id, s) => stages.push([id, s]) }, log: () => {} });
+  const client = { chat: { update: async (m) => updates.push(m), postEphemeral: async () => {} } };
+  await handler({ ack: async () => {}, client, body: {
+    actions: [{ value: "5|s-us" }], user: { id: "U1" }, channel: { id: "C1" },
+    message: { ts: "5.6", text: "✅ Closed", blocks: [{ type: "section", text: { type: "mrkdwn", text: "✅ Closed" } }, { type: "actions", elements: [] }] },
+  } });
+  assert.deepEqual(stages, [["5", "s-us"]]);
+  assert.equal(updates[0].blocks.some((b) => b.type === "actions"), false);
+  assert.match(updates[0].blocks.at(-1).elements[0].text, /Reopened by <@U1>/);
+});
+
+test("run: a hit only in a bot feed (not an escalation channel) still gets the SLA ping", async () => {
+  const w = world({ tickets: [{ id: "9", stageName: "Waiting on us", ownerEmail: "zyra@membership.io", createdAt: OLD }], threads: { 9: "9.9" } });
+  const searchSlack = async () => [{ channelId: "C0BE9TWUAFK", permalink: "p", text: "ticket 9" }];
+  await runTicketWatch({ ...w, mapping: { "zyra@membership.io": "UZ" }, now: at(MON_0900), canPost: () => true, searchSlack, escalationChannels: new Set(["C069EHJBV8W"]) });
+  assert.match(w.posts[0].text, /SLA breach/);
+});
