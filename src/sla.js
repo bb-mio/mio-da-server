@@ -88,6 +88,24 @@ function hoursDeadline(startEst, slaHours) {
   }
   return cur;
 }
+// Business minutes (Mon-Fri 09:00-17:00 ET) between two naive-EST instants. Used
+// for "how overdue": wall-clock minutes made a Friday-noon breach read "70h
+// overdue" on Monday morning when only ~6 business hours had passed.
+function businessMinutesBetween(fromEst, toEstMs) {
+  if (!(toEstMs > fromEst)) return 0;
+  let total = 0, cur = fromEst;
+  while (cur < toEstMs) {
+    const p = parts(cur);
+    if (p.dow !== 0 && p.dow !== 6) {
+      const s = Math.max(cur, mk(p.y, p.mo, p.day, BUSINESS_START_HOUR, 0));
+      const e = Math.min(toEstMs, mk(p.y, p.mo, p.day, BUSINESS_END_HOUR, 0));
+      if (e > s) total += e - s;
+    }
+    cur = mk(p.y, p.mo, p.day, 0, 0) + DAY_MS; // next midnight
+  }
+  return Math.round(total / 60000);
+}
+
 function calculateDeadline(startEst, priority, tier) {
   const sameDay = (priority === Priority.P1 && tier !== Tier.ENTERPRISE) ||
                   (priority === Priority.P2 && tier === Tier.ENTERPRISE);
@@ -106,10 +124,12 @@ function slaStatusFor({ createdAt, lastCustomerResponseAt, hsPriority, acv }, no
   let status = "ok";
   if (nowEst >= deadlineEst) status = "breached";
   else {
-    const total = deadlineEst - startEst;
-    status = total > 0 && (nowEst - startEst) / total >= WARNING_THRESHOLD ? "warning" : "ok";
+    // 75% of the BUSINESS window (wall-clock put the warning at night/weekends).
+    const total = businessMinutesBetween(startEst, deadlineEst);
+    status = total > 0 && businessMinutesBetween(startEst, nowEst) / total >= WARNING_THRESHOLD ? "warning" : "ok";
   }
-  return { status, priority, tier, deadlineEst, nowEst, overdueMinutes: Math.max(0, Math.round((nowEst - deadlineEst) / 60000)) };
+  return { status, priority, tier, deadlineEst, nowEst, overdueMinutes: Math.max(0, Math.round((nowEst - deadlineEst) / 60000)),
+    overdueBusinessMinutes: businessMinutesBetween(deadlineEst, nowEst) };
 }
 
 function isBusinessHoursNow(now = new Date()) { return isBusinessHours(toEst(now instanceof Date ? now : new Date(now))); }
@@ -127,6 +147,12 @@ function fmtEst(est) {
   const ap = p.h < 12 ? "AM" : "PM";
   return `${MONTHS[p.mo]} ${p.day}, ${h}:${String(p.mi).padStart(2, "0")} ${ap} EST`;
 }
+function fmtOverdueBusiness(mins) {
+  const m = Math.max(0, Math.round(mins || 0));
+  if (m < 60) return `${m}m overdue (business hours)`;
+  const h = Math.floor(m / 60), r = m % 60;
+  return `${h}h${r ? ` ${r}m` : ""} overdue (business hours)`;
+}
 function fmtOverdue(mins) {
   if (mins < 60) return `${mins}m overdue`;
   return `${Math.floor(mins / 60)}h ${mins % 60}m overdue`;
@@ -137,8 +163,8 @@ function fmtOverdue(mins) {
 function warningReply({ priority, tier, deadlineEst, mention }) {
   return `⚠️ *SLA warning* — ${mention} this ${PRIORITY_LABEL[priority]} · ${tier[0].toUpperCase() + tier.slice(1)} ticket is past 75% of its SLA window. Response due by *${fmtEst(deadlineEst)}*.`;
 }
-function breachReply({ priority, tier, deadlineEst, overdueMinutes, mention }) {
-  return `🚨 *SLA breach* — ${mention} this ${PRIORITY_LABEL[priority]} · ${tier[0].toUpperCase() + tier.slice(1)} ticket missed its SLA (was due *${fmtEst(deadlineEst)}*, ${fmtOverdue(overdueMinutes)}). Please respond.`;
+function breachReply({ priority, tier, deadlineEst, overdueMinutes, overdueBusinessMinutes, mention }) {
+  return `🚨 *SLA breach* — ${mention} this ${PRIORITY_LABEL[priority]} · ${tier[0].toUpperCase() + tier.slice(1)} ticket missed its SLA (was due *${fmtEst(deadlineEst)}*, ${overdueBusinessMinutes != null ? fmtOverdueBusiness(overdueBusinessMinutes) : fmtOverdue(overdueMinutes)}). Please respond.`;
 }
 
 // Deadline N BUSINESS hours after `start` (Date | ISO), in naive-EST ms. The
@@ -150,6 +176,6 @@ function businessHoursDeadline(start, hours) {
 
 module.exports = {
   Priority, Tier, slaStatusFor, isBusinessHoursNow, stageIsOurCourt,
-  mapPriority, tierFromAcv, calculateDeadline, toEst, warningReply, breachReply,
+  mapPriority, tierFromAcv, calculateDeadline, toEst, warningReply, breachReply, businessMinutesBetween, fmtOverdueBusiness,
   fmtEst, PRIORITY_LABEL, businessHoursDeadline,
 };

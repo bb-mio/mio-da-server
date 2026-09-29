@@ -75,7 +75,7 @@ function messageFor(action, { ticket, mention }) {
       const r = { ...action.res, mention };
       if (action.level === "warning") return { text: sla.warningReply(r) };
       if (action.level === "breached") return { text: sla.breachReply(r) };
-      return { text: `⏰ *Still past SLA* ${mention}: this ${sla.PRIORITY_LABEL[r.priority]} ticket was due *${sla.fmtEst(r.deadlineEst)}* (${overdue(r.overdueMinutes)}). I'll remind again in ${REPING_HOURS} business hours unless it's answered or escalated.` };
+      return { text: `⏰ *Still past SLA* ${mention}: this ${sla.PRIORITY_LABEL[r.priority]} ticket was due *${sla.fmtEst(r.deadlineEst)}* (${r.overdueBusinessMinutes != null ? sla.fmtOverdueBusiness(r.overdueBusinessMinutes) : overdue(r.overdueMinutes)}). I'll remind again in ${REPING_HOURS} business hours unless it's answered or escalated.` };
     }
     default:
       throw new Error(`unknown action ${action.type}`);
