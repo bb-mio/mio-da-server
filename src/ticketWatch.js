@@ -46,4 +46,36 @@ function decide({ ticket, state = {}, now, escalation = null, emails = [], thank
   return { actions, state: next };
 }
 
-module.exports = { decide };
+function mentionFor(ticket, mapping = {}) {
+  const id = ticket.ownerEmail && mapping[String(ticket.ownerEmail).toLowerCase()];
+  return id ? `<@${id}>` : "";
+}
+const quoteOf = (s) => String(s || "").slice(0, 300).split("\n").map((l) => `> ${l}`).join("\n");
+const overdue = (m) => (m < 60 ? `${m}m overdue` : `${Math.floor(m / 60)}h ${m % 60}m overdue`);
+
+// Slack only notifies on mentions in `text`, so the mention always lives there.
+function messageFor(action, { ticket, mention }) {
+  switch (action.type) {
+    case "escalated":
+      return { text: `📌 *Escalated* in ${action.where}${action.link ? ` (<${action.link}|view>)` : ""}. SLA pings are paused for this ticket.` };
+    case "shadow-close":
+      return { text: `🧪 *Would close as resolved* (test mode, nothing changed in HubSpot). The customer's latest reply looks like a thank-you:\n${quoteOf(action.quote)}` };
+    case "close": {
+      const text = `✅ *Closed as resolved* ${mention}: the customer's latest reply was a thank-you.\n${quoteOf(action.quote)}`;
+      return { text, blocks: [
+        { type: "section", text: { type: "mrkdwn", text } },
+        { type: "actions", elements: [{ type: "button", text: { type: "plain_text", text: "↩️ Reopen", emoji: true }, action_id: "ticket_reopen", value: `${ticket.id}|${action.fromStage}` }] },
+      ] };
+    }
+    case "sla": {
+      const r = { ...action.res, mention };
+      if (action.level === "warning") return { text: sla.warningReply(r) };
+      if (action.level === "breached") return { text: sla.breachReply(r) };
+      return { text: `⏰ *Still past SLA* ${mention}: this ${sla.PRIORITY_LABEL[r.priority]} ticket was due *${sla.fmtEst(r.deadlineEst)}* (${overdue(r.overdueMinutes)}). I'll remind again in ${REPING_HOURS} business hours unless it's answered or escalated.` };
+    }
+    default:
+      throw new Error(`unknown action ${action.type}`);
+  }
+}
+
+module.exports = { decide, messageFor, mentionFor };

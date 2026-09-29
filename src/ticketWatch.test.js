@@ -49,3 +49,24 @@ test("customer replies (ok) or ball leaves our court → state resets", () => {
   assert.equal(decide({ ticket: ticket(), state: st, now: at(MON_0900), slaRes: res("ok") }).state.sla, "");
   assert.equal(decide({ ticket: ticket({ stageName: "Waiting on contact" }), state: st, now: at(MON_0900), slaRes: null }).state.sla, "");
 });
+
+const { messageFor, mentionFor } = require("./ticketWatch");
+
+test("messages: owner mention in text (that's what notifies), Reopen button on a real close", () => {
+  const t = ticket({ ownerEmail: "Remshar@searchie.io" });
+  const mention = mentionFor(t, { "remshar@searchie.io": "U123" });
+  assert.equal(mention, "<@U123>");
+  assert.equal(mentionFor(ticket({ ownerEmail: "kat.b@membership.io" }), { "remshar@searchie.io": "U123" }), "");
+
+  const close = messageFor({ type: "close", quote: "Ok all done, thanks!", fromStage: "s-us" }, { ticket: t, mention });
+  assert.match(close.text, /Closed as resolved.*<@U123>/);
+  assert.match(close.text, /> Ok all done, thanks!/);
+  const btn = close.blocks.at(-1).elements[0];
+  assert.equal(btn.action_id, "ticket_reopen");
+  assert.equal(btn.value, "1|s-us");
+
+  assert.match(messageFor({ type: "shadow-close", quote: "thanks!" }, { ticket: t, mention }).text, /Would close as resolved/);
+  assert.match(messageFor({ type: "escalated", where: "<#C1>", link: "https://p" }, { ticket: t, mention }).text, /Escalated.*<#C1>.*SLA pings are paused/);
+  const rp = messageFor({ type: "sla", level: "reping", res: { priority: "P3", tier: "grow", deadlineEst: Date.UTC(2026, 8, 28, 17), overdueMinutes: 245 } }, { ticket: t, mention });
+  assert.match(rp.text, /Still past SLA.*<@U123>.*4h 5m overdue/);
+});
