@@ -1658,6 +1658,8 @@ async function main() {
       // (src/spamActions.js). Replaced the reason/category form on 2026-09-28: nobody
       // marked anything through it after 2026-09-15, so the filter stopped learning.
       require("./spamActions").register(boltApp, { store, log, usage });
+      // ↩️ Reopen on ticket-watch auto-closes (src/ticketWatch.js).
+      require("./ticketWatch").register(boltApp, { hsTickets: require("./hubspotTickets").createHubspotTickets(), log });
 
       // "🔕 Unsubscribe from Community" — the sender wrote in asking to stop
       // getting community notification emails. Drives the same opt-out flow the
@@ -1977,12 +1979,25 @@ async function main() {
       } catch (e) {
         log("ticket poll error:", e.message);
       }
-      // SLA alerts: reply into the ticket's thread + ping the owner at 75% / breach.
-      if (slaMapping && process.env.SLA_ALERTS !== "0") {
+      // Ticket watch: escalation notes, thank-you auto-close, SLA pings + 4h re-pings,
+      // six mapped owners, Mon-Fri 8-6 ET (src/ticketWatch.js; replaces pollSlaOnce).
+      // TICKET_WATCH_START (ISO time) holds the whole pass until then.
+      const watchFrom = Date.parse(process.env.TICKET_WATCH_START || "") || 0;
+      if (slaMapping && process.env.SLA_ALERTS !== "0" && process.env.TICKET_WATCH !== "0" && Date.now() >= watchFrom) {
         try {
-          await pollSlaOnce({ hubspot, slack: ticketSlack, store, mapping: slaMapping, log });
+          const tw = require("./ticketWatch");
+          await tw.runTicketWatch(tw.depsFromEnv({ hubspot, slack: ticketSlack, store, mapping: slaMapping, log }));
         } catch (e) {
-          log("SLA poll error:", e.message);
+          log("ticket watch error:", e.message);
+        }
+      }
+      // Weekly Bug Report Request (C069EHJBV8W) → threaded reply (src/bugReport.js).
+      if (process.env.BUG_REPORT !== "0") {
+        try {
+          const br = require("./bugReport");
+          await br.pollBugReportOnce(br.depsFromEnv({ store, log }));
+        } catch (e) {
+          log("bug report poll error:", e.message);
         }
       }
     }
