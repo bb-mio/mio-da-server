@@ -48,6 +48,7 @@ def load_env_file(path):
 def resolve_creds(env_path):
     base = os.environ.get('JIRA_BASE_URL'); email = os.environ.get('JIRA_EMAIL')
     token = os.environ.get('JIRA_TOKEN') or os.environ.get('JIRA_API_TOKEN')
+    cloud = os.environ.get('JIRA_CLOUD_ID')
     if not (email and token):
         candidates = [env_path] if env_path else []
         candidates += [os.path.expanduser("~/Documents/Projects/JiraReader/.env"),
@@ -58,8 +59,13 @@ def resolve_creds(env_path):
                 base  = base  or e.get('JIRA_BASE_URL')
                 email = email or e.get('JIRA_EMAIL')
                 token = token or e.get('JIRA_TOKEN') or e.get('JIRA_API_TOKEN')
+                cloud = cloud or e.get('JIRA_CLOUD_ID')
                 if email and token: break
     base = (base or "northresults.atlassian.net").replace("https://","").replace("http://","").rstrip('/')
+    # A scoped Atlassian token only works through the cloud gateway; on the site
+    # host it answers 404 "does not exist". JIRA_CLOUD_ID switches to the gateway.
+    if cloud:
+        base = f"api.atlassian.com/ex/jira/{cloud.strip()}"
     if not (email and token):
         sys.exit("Jira creds not found (need JIRA_EMAIL + JIRA_TOKEN/JIRA_API_TOKEN in env or a .env)")
     return base, email, token

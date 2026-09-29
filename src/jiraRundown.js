@@ -39,7 +39,8 @@ const priEmoji = (name) => PRIORITY_EMOJI[name] || "⬜";
 function jpost(path, body) {
   const data = JSON.stringify(body);
   return new Promise((res, rej) => {
-    const r = https.request({ host: BASE, path: "/rest/api/3" + path, method: "POST",
+    const { host, prefix } = require("./jiraApi").jiraTarget();
+    const r = https.request({ host, path: prefix + "/rest/api/3" + path, method: "POST",
       headers: { Authorization: AUTH, "user-agent": "mio-da/1.0", accept: "application/json", "content-type": "application/json", "content-length": Buffer.byteLength(data) } },
       (x) => { let d = ""; x.on("data", (c) => (d += c)); x.on("end", () => res({ status: x.statusCode, body: d })); });
     r.on("error", rej); r.write(data); r.end();

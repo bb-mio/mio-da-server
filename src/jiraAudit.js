@@ -43,13 +43,13 @@ function run(cmd, args, opts = {}) {
 
 // ── Jira write helper (transitions) ───────────────────────────────────────────
 function jiraReq(method, apiPath, body) {
-  const base = (process.env.JIRA_BASE_URL || "northresults.atlassian.net").replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  const { host, prefix } = require("./jiraApi").jiraTarget();
   const email = process.env.JIRA_EMAIL;
   const token = process.env.JIRA_TOKEN || process.env.JIRA_API_TOKEN;
   const auth = "Basic " + Buffer.from(`${email}:${token}`).toString("base64");
   const data = body ? JSON.stringify(body) : null;
   return new Promise((resolve, reject) => {
-    const req = https.request({ host: base, path: apiPath, method,
+    const req = https.request({ host, path: prefix + apiPath, method,
       headers: { Authorization: auth, Accept: "application/json", "Content-Type": "application/json",
         ...(data ? { "Content-Length": Buffer.byteLength(data) } : {}) } },
       res => { let b = ""; res.on("data", d => (b += d)); res.on("end", () => resolve({ status: res.statusCode, body: b })); });

@@ -18,7 +18,8 @@ const AUTH = "Basic " + Buffer.from(`${EMAIL}:${TOKEN}`).toString("base64");
 
 function api(path) {
   return new Promise((res, rej) => {
-    const r = https.request({ host: BASE, path: "/rest/api/3" + path, headers: { Authorization: AUTH, "user-agent": "mio-da/1.0", accept: "application/json" } },
+    const { host, prefix } = require("./jiraApi").jiraTarget();
+    const r = https.request({ host, path: prefix + "/rest/api/3" + path, headers: { Authorization: AUTH, "user-agent": "mio-da/1.0", accept: "application/json" } },
       (x) => { let d = ""; x.on("data", c => d += c); x.on("end", () => res({ status: x.statusCode, body: d })); });
     r.on("error", rej); r.end();
   });
