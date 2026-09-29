@@ -9,12 +9,20 @@ const res = (status) => ({ status, priority: "P3", tier: "grow", deadlineEst: 0,
 const ours = { id: "e1", inbound: false }, theirs = { id: "e2", inbound: true };
 const types = (d) => d.actions.map((a) => a.type + (a.level ? ":" + a.level : ""));
 
-test("escalation: one note, then silence (no SLA pings)", () => {
-  const esc = { source: "stage", where: "HubSpot", link: null };
+test("escalation found in Slack: one note, then silence (no SLA pings)", () => {
+  const esc = { source: "slack", where: "<#C069EHJBV8W>", link: "p" };
   const d1 = decide({ ticket: ticket(), state: {}, now: at(MON_0900), escalation: esc, slaRes: res("breached") });
   assert.deepEqual(types(d1), ["escalated"]);
   const d2 = decide({ ticket: ticket(), state: d1.state, now: at(MON_0900), escalation: esc, slaRes: res("breached") });
   assert.deepEqual(types(d2), []);
+});
+
+test("stage or the DA's own Escalate line: pings pause silently (already visible, dry run said 20 noise posts)", () => {
+  for (const source of ["stage", "da-escalate"]) {
+    const d = decide({ ticket: ticket(), state: {}, now: at(MON_0900), escalation: { source, where: "x", link: null }, slaRes: res("breached") });
+    assert.deepEqual(types(d), [], source);
+    assert.equal(d.state.escalated, "x");
+  }
 });
 
 test("thank-you after our reply: shadow by default, close when on, never twice for the same email", () => {

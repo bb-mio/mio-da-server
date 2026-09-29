@@ -13,7 +13,11 @@ function decide({ ticket, state = {}, now, escalation = null, emails = [], thank
   const actions = [];
 
   if (escalation) {
-    if (!state.escalated) { actions.push({ type: "escalated", ...escalation }); next.escalated = escalation.where; }
+    // Escalated tickets never get SLA pings. Only an escalation found in Slack is
+    // news worth a post: the dev stage and the DA's own "🚨 Escalated to" line are
+    // already visible (the first dry run would have posted 20 such notes).
+    if (!state.escalated && escalation.source === "slack") actions.push({ type: "escalated", ...escalation });
+    next.escalated = escalation.where;
     return { actions, state: next };
   }
 
@@ -204,3 +208,4 @@ function depsFromEnv({ hubspot, slack, store, mapping, log }) {
 }
 
 module.exports = { decide, messageFor, mentionFor, runTicketWatch, register, depsFromEnv, parseMapping };
+
