@@ -78,4 +78,81 @@ function messageFor(action, { ticket, mention }) {
   }
 }
 
-module.exports = { decide, messageFor, mentionFor };
+const { canPostNow } = require("./opsHours");
+const { findEscalation } = require("./escalation");
+const { isThankYouOnly } = require("./thankYou");
+
+// State per ticket in meta `watch:<id>`. The old pass used `sla:<id>` (a bare
+// status); read it once so tickets it already pinged aren't pinged again, and
+// start their re-ping clock at rollout.
+function loadState(store, id, now) {
+  let s = {};
+  try { s = JSON.parse(store.getMeta(`watch:${id}`) || "{}"); } catch {}
+  if (!("sla" in s)) {
+    const legacy = store.getMeta(`sla:${id}`) || "";
+    s.sla = legacy;
+    if (legacy) s.lastPingAt = now.toISOString();
+  }
+  return s;
+}
+const saveState = (store, id, s) => store.setMeta(`watch:${id}`, JSON.stringify(s));
+
+async function runTicketWatch({
+  hubspot, hsTickets, slack, store, mapping = {}, readThread = async () => [], searchSlack = null, ownChannel = "",
+  postCard = null, log = () => {}, now = new Date(), autoclose = process.env.TICKET_AUTOCLOSE || "shadow", canPost = canPostNow,
+}) {
+  if (!canPost(now)) return { skipped: "outside hours", posts: 0 };
+  const open = await hubspot.fetchOpenTickets({ cap: 500 });
+  let posts = 0;
+  for (const t of open) {
+    const mention = mentionFor(t, mapping);
+    if (!mention) continue; // the six mapped owners only (Brandon, 2026-09-29)
+    try {
+      const state = loadState(store, t.id, now);
+      let thread_ts = store.get("ticket", t.id) || null;
+      const threadMessages = thread_ts ? await readThread(thread_ts) : [];
+      let escalation = await findEscalation({ ticket: t, threadMessages, ownChannel });
+      const ourCourt = sla.stageIsOurCourt(t.stageName);
+
+      let emails = [], thankYou = null;
+      if (ourCourt && autoclose !== "off" && !escalation) {
+        emails = await hsTickets.emails(t.id, 4);
+        const latest = emails[emails.length - 1];
+        if (latest && latest.inbound) thankYou = isThankYouOnly(latest.text);
+      }
+      let slaRes = null;
+      if (ourCourt) {
+        const pr = sla.mapPriority(t.priority);
+        const acv = pr === sla.Priority.P1 || pr === sla.Priority.P2 ? await hubspot.fetchTierAcv(t.id).catch(() => null) : null;
+        slaRes = sla.slaStatusFor({ createdAt: t.createdAt, lastCustomerResponseAt: t.lastCustomerResponseAt, hsPriority: t.priority, acv }, now);
+      }
+
+      let d = decide({ ticket: t, state, now, escalation, emails, thankYou, slaRes, autoclose });
+      // Slack search is rate-limited: only look when an SLA ping is about to go out.
+      if (!escalation && searchSlack && d.actions.some((a) => a.type === "sla")) {
+        escalation = await findEscalation({ ticket: t, searchSlack, ownChannel });
+        if (escalation) d = decide({ ticket: t, state, now, escalation, emails, thankYou, slaRes, autoclose });
+      }
+      if (!d.actions.length) { saveState(store, t.id, d.state); continue; }
+
+      if (!thread_ts && postCard) { await postCard(t); thread_ts = store.get("ticket", t.id) || null; }
+      if (!thread_ts) { log(`ticket watch: no thread for ${t.id}, skipped`); continue; }
+      for (const a of d.actions) {
+        if (a.type === "close") {
+          const closed = await hsTickets.closedStageFor(t.pipelineId);
+          if (!closed) throw new Error(`no closed stage for pipeline ${t.pipelineId}`);
+          await hsTickets.setStage(t.id, closed); // before posting: never announce a close that didn't happen
+        }
+        await slack.post({ ...messageFor(a, { ticket: t, mention }), thread_ts });
+        posts++;
+        log(`ticket watch: ${a.type}${a.level ? ":" + a.level : ""} on ${t.id} (${t.ownerEmail})`);
+      }
+      saveState(store, t.id, d.state); // only after every post succeeded
+    } catch (e) {
+      log(`ticket watch: ${t.id} skipped (${e.message})`);
+    }
+  }
+  return { posts };
+}
+
+module.exports = { decide, messageFor, mentionFor, runTicketWatch };

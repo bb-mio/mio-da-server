@@ -70,3 +70,67 @@ test("messages: owner mention in text (that's what notifies), Reopen button on a
   const rp = messageFor({ type: "sla", level: "reping", res: { priority: "P3", tier: "grow", deadlineEst: Date.UTC(2026, 8, 28, 17), overdueMinutes: 245 } }, { ticket: t, mention });
   assert.match(rp.text, /Still past SLA.*<@U123>.*4h 5m overdue/);
 });
+
+const { runTicketWatch } = require("./ticketWatch");
+
+function world({ tickets, emails = {}, threads = {} }) {
+  const meta = new Map(), posts = [], stages = [];
+  const store = { get: (s, id) => threads[id], getMeta: (k) => meta.get(k), setMeta: (k, v) => meta.set(k, v), set: (s, id, ts) => { threads[id] = ts; } };
+  return {
+    meta, posts, stages, store,
+    hubspot: { fetchOpenTickets: async () => tickets, fetchTierAcv: async () => null },
+    hsTickets: { emails: async (id) => emails[id] || [], closedStageFor: async () => "closed-1", setStage: async (id, s) => stages.push([id, s]) },
+    slack: { post: async (m) => { posts.push(m); return { ts: "9.9" }; } },
+  };
+}
+const OLD = "2026-09-20T12:00:00Z"; // a week before: breached by Monday
+
+test("run: only mapped owners, outside hours does nothing, state saved after posting", async () => {
+  const w = world({
+    tickets: [
+      { id: "1", stageName: "Waiting on us", ownerEmail: "zyra@membership.io", createdAt: OLD, priority: "MEDIUM" },
+      { id: "2", stageName: "Waiting on us", ownerEmail: "kat.b@membership.io", createdAt: OLD, priority: "MEDIUM" },
+    ],
+    threads: { 1: "1.1", 2: "2.2" },
+  });
+  const deps = { ...w, mapping: { "zyra@membership.io": "UZ" }, now: at(MON_0900) };
+  assert.deepEqual(await runTicketWatch({ ...deps, canPost: () => false }), { skipped: "outside hours", posts: 0 });
+  const r = await runTicketWatch({ ...deps, canPost: () => true });
+  assert.equal(r.posts, 1);
+  assert.equal(w.posts[0].thread_ts, "1.1");
+  assert.match(w.posts[0].text, /SLA breach.*<@UZ>/);
+  assert.equal(JSON.parse(w.meta.get("watch:1")).sla, "breached");
+  assert.equal(w.meta.get("watch:2"), undefined); // kat.b is not one of the six
+  assert.equal((await runTicketWatch({ ...deps, canPost: () => true })).posts, 0); // no double ping
+});
+
+test("run: live close moves the HubSpot stage BEFORE posting; a failed stage change posts nothing", async () => {
+  const tickets = [{ id: "5", stageName: "Waiting on us", stageId: "s-us", pipelineId: "p1", ownerEmail: "zyra@membership.io", createdAt: OLD }];
+  const emails = { 5: [{ id: "e1", inbound: false, text: "Here's the fix" }, { id: "e2", inbound: true, text: "Ok all done, thanks!" }] };
+  const w = world({ tickets, emails, threads: { 5: "5.5" } });
+  await runTicketWatch({ ...w, mapping: { "zyra@membership.io": "UZ" }, now: at(MON_0900), canPost: () => true, autoclose: "on" });
+  assert.deepEqual(w.stages, [["5", "closed-1"]]);
+  assert.match(w.posts[0].text, /Closed as resolved/);
+
+  const w2 = world({ tickets, emails, threads: { 5: "5.5" } });
+  w2.hsTickets.setStage = async () => { throw new Error("403"); };
+  await runTicketWatch({ ...w2, mapping: { "zyra@membership.io": "UZ" }, now: at(MON_0900), canPost: () => true, autoclose: "on", log: () => {} });
+  assert.equal(w2.posts.length, 0);
+  assert.equal(w2.meta.get("watch:5"), undefined); // retried next poll
+});
+
+test("run: Slack search only when about to ping; a hit becomes an escalation note instead", async () => {
+  const w = world({ tickets: [{ id: "7", stageName: "Waiting on us", ownerEmail: "zyra@membership.io", createdAt: OLD }], threads: { 7: "7.7" } });
+  let searches = 0;
+  const searchSlack = async () => { searches++; return [{ channelId: "C069EHJBV8W", permalink: "p", text: "ticket 7" }]; };
+  await runTicketWatch({ ...w, mapping: { "zyra@membership.io": "UZ" }, now: at(MON_0900), canPost: () => true, searchSlack, ownChannel: "C0BER0XHD2S" });
+  assert.equal(searches, 1);
+  assert.match(w.posts[0].text, /Escalated.*<#C069EHJBV8W>/);
+});
+
+test("run: legacy sla:<id> state is honored (no re-ping storm on rollout)", async () => {
+  const w = world({ tickets: [{ id: "8", stageName: "Waiting on us", ownerEmail: "zyra@membership.io", createdAt: OLD }], threads: { 8: "8.8" } });
+  w.meta.set("sla:8", "breached");
+  await runTicketWatch({ ...w, mapping: { "zyra@membership.io": "UZ" }, now: at(MON_0900), canPost: () => true });
+  assert.equal(w.posts.length, 0);
+});
