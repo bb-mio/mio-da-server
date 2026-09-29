@@ -239,4 +239,4 @@ async function runEscalation({ client, view, hubspot, log }) {
   return { target: headerChannel, headerTs, uploaded, title };
 }
 
-module.exports = { escalateButton, openModal, runEscalation };
+module.exports = { escalateButton, openModal, runEscalation, escalateTargets };

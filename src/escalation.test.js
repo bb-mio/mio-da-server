@@ -27,3 +27,13 @@ test("Slack search: a hit outside the DA channel counts, the DA channel doesn't"
 test("nothing found → null (and no search when none is given)", async () => {
   assert.equal(await findEscalation({ ticket: T }), null);
 });
+
+test("Slack search: only the Escalate button's channels count (bot feeds like #mio-hubspot-assist don't)", async () => {
+  const hits = [
+    { channelId: "C0BE9TWUAFK", permalink: "p-bot-feed", text: `ticket ${T.id}` },   // #mio-hubspot-assist (auto-posted by a bot)
+    { channelId: "C069EHJBV8W", permalink: "p-eng", text: `escalating ${T.id}` },    // #8-mio-engineer-support
+  ];
+  const channels = new Set(["C069EHJBV8W", "C01HZ86F0D6"]);
+  assert.deepEqual(await findEscalation({ ticket: T, searchSlack: async () => hits, channels }), { source: "slack", where: "<#C069EHJBV8W>", link: "p-eng" });
+  assert.equal(await findEscalation({ ticket: T, searchSlack: async () => [hits[0]], channels }), null);
+});
