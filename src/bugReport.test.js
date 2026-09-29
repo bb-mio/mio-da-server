@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert");
-const { bump, isImportant, selectRows, collectReport, formatReport, pollBugReportOnce } = require("./bugReport");
+const { bump, isImportant, selectRows, collectReport, formatReport, reportBlocks, pollBugReportOnce } = require("./bugReport");
 
 const NOW = new Date("2026-09-28T13:20:00Z"); // Mon 09:20 EDT
 const YEAR = 365.25 * 864e5;
@@ -89,6 +89,41 @@ test("format: says so when Jira was unreachable; empty list", () => {
   assert.equal(formatReport({ rows: [], jiraLive: true }), "No open tickets are linked to Jira right now.");
 });
 
+test("blocks: owner headers as text, rows in a monospace block (columns line up), links clickable", () => {
+  const rows = [
+    { key: "SRCH-7699", ticketId: "48716407926", owner: "Brandon", priority: "Medium", status: "To Do" },
+    { key: "SRCH-7675", ticketId: "45670655092", owner: "Brandon", priority: "Highest", status: "Unit Testing" },
+    { key: "SRCH-7686", ticketId: "48466940453", owner: "Rashid", priority: "Medium", status: "To Do" },
+  ];
+  const J = (k) => ({ type: "link", url: `https://northresults.atlassian.net/browse/${k}`, text: k });
+  const H = (id) => ({ type: "link", url: `https://app.hubspot.com/contacts/23365482/record/0-5/${id}`, text: "Ticket Link" });
+  const t = (text) => ({ type: "text", text });
+  assert.deepEqual(reportBlocks({ rows, jiraLive: true }), [{ type: "rich_text", elements: [
+    { type: "rich_text_section", elements: [t("Brandon - 2 tickets")] },
+    { type: "rich_text_preformatted", border: 0, elements: [
+      t("🔴 Highest   "), J("SRCH-7675"), t("   Unit Testing   "), H("45670655092"), t("\n"),
+      t("🔶 Medium    "), J("SRCH-7699"), t("   To Do          "), H("48716407926")] },
+    { type: "rich_text_section", elements: [t("\nRashid - 1 ticket")] },
+    { type: "rich_text_preformatted", border: 0, elements: [t("🔶 Medium    "), J("SRCH-7686"), t("   To Do          "), H("48466940453")] },
+  ] }]);
+});
+
+test("blocks: Jira-unreachable note at the end; nothing to list → no blocks", () => {
+  const els = reportBlocks({ rows: [{ key: "SRCH-1", ticketId: "1", owner: "Zyra", priority: "Medium", status: "To Do" }], jiraLive: false })[0].elements;
+  assert.deepEqual(els.at(-1), { type: "rich_text_section", elements: [{ type: "text", text: "\nJira was unreachable, so statuses and priorities are HubSpot's synced copy.", style: { italic: true } }] });
+  assert.equal(reportBlocks({ rows: [], jiraLive: true }), null);
+});
+
+test("the reply carries the monospace blocks, with the tabbed text as the notification fallback", async () => {
+  const meta = new Map(), posted = [];
+  const store = { getMeta: (k) => meta.get(k), setMeta: (k, v) => meta.set(k, v) };
+  const web = { conversations: { history: async () => ({ messages: [{ ts: "7.1", bot_id: "B076J3B6W1L", text: "weekly Bug Report" }] }) }, chat: { postMessage: async (m) => { posted.push(m); return { ok: true }; } } };
+  const report = { rows: [{ key: "SRCH-1", ticketId: "1", owner: "Zyra", priority: "Medium", status: "To Do" }], jiraLive: true };
+  await pollBugReportOnce({ web, channel: "C", botId: "B076J3B6W1L", store, collect: async () => report, now: NOW });
+  assert.equal(posted[0].text, formatReport(report));
+  assert.deepEqual(posted[0].blocks, reportBlocks(report));
+});
+
 test("replies once, in the thread, only to the Bug Report Request bot's message", async () => {
   const meta = new Map(), posted = [];
   const store = { getMeta: (k) => meta.get(k), setMeta: (k, v) => meta.set(k, v) };
@@ -102,6 +137,7 @@ test("replies once, in the thread, only to the Bug Report Request bot's message"
   assert.equal(posted[0].thread_ts, "1790601303.005709");
   assert.equal(posted[0].text, "No open tickets are linked to Jira right now.");
   assert.equal(posted[0].unfurl_links, false); // 36 links must not render as "can't be shown here"
+  assert.equal(posted[0].blocks, undefined); // nothing to list: plain text only
   assert.equal(await pollBugReportOnce(deps), 0); // dedup
 });
 

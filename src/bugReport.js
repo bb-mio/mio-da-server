@@ -65,29 +65,61 @@ async function collectReport({ hsTickets, jiraLive, customerOf, ownerName = asyn
 const EMOJI = { highest: "🔴", critical: "🔴", high: "🔺", medium: "🔶", low: "🔹", lowest: "🔹" };
 const WEIGHT = { highest: 0, critical: 0, high: 1, medium: 2, low: 3, lowest: 4 };
 
-// KibanaToolUI's export layout, with the key linked to Jira and the HubSpot URL
-// shortened to "Ticket Link" (as Brandon posts it). Columns are space-padded.
-function formatReport({ rows, jiraLive = true }) {
-  if (!rows.length) return "No open tickets are linked to Jira right now.";
+const JIRA_DOWN = "Jira was unreachable, so statuses and priorities are HubSpot's synced copy.";
+const jiraUrl = (key) => `https://${jiraTarget().site}/browse/${key}`;
+const hsUrl = (id) => `https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${id}`;
+const emoji = (p) => EMOJI[String(p).toLowerCase()] || "◾";
+const heading = (name, n) => `${name} - ${n} ticket${n === 1 ? "" : "s"}`;
+
+// Owners A-Z (Unassigned last); inside each, priority then Jira key.
+function groupRows(rows) {
   const groups = new Map();
   for (const r of rows) (groups.get(r.owner) || groups.set(r.owner, []).get(r.owner)).push(r);
-  const names = [...groups.keys()].sort((a, b) => (a === "Unassigned") - (b === "Unassigned") || a.localeCompare(b));
   const weight = (p) => WEIGHT[String(p).toLowerCase()] ?? 5;
+  return [...groups.keys()].sort((a, b) => (a === "Unassigned") - (b === "Unassigned") || a.localeCompare(b))
+    .map((name) => [name, groups.get(name).sort((a, b) => weight(a.priority) - weight(b.priority) || a.key.localeCompare(b.key))]);
+}
+
+// Plain text: KibanaToolUI's export layout, with the key linked to Jira and the
+// HubSpot URL shortened to "Ticket Link". Slack draws tabs as fixed-width gaps, so
+// this doesn't line up; it is the notification/search fallback for reportBlocks.
+function formatReport({ rows, jiraLive = true }) {
+  if (!rows.length) return "No open tickets are linked to Jira right now.";
   const priLen = Math.max(...rows.map((r) => r.priority.length));
   const stsLen = Math.max(...rows.map((r) => r.status.length));
-  const { site } = jiraTarget();
   const out = [];
-  for (const name of names) {
-    const g = groups.get(name).sort((a, b) => weight(a.priority) - weight(b.priority) || a.key.localeCompare(b.key));
+  for (const [name, g] of groupRows(rows)) {
     if (out.length) out.push("");
-    out.push(`${name} - ${g.length} ticket${g.length === 1 ? "" : "s"}`);
-    for (const r of g) {
-      out.push(`${EMOJI[r.priority.toLowerCase()] || "◾"} ${r.priority.padEnd(priLen)}\t\t<https://${site}/browse/${r.key}|${r.key}>\t\t` +
-        `${r.status.padEnd(stsLen)}\t\t<https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${r.ticketId}|Ticket Link>`);
-    }
+    out.push(heading(name, g.length));
+    for (const r of g) out.push(`${emoji(r.priority)} ${r.priority.padEnd(priLen)}\t\t<${jiraUrl(r.key)}|${r.key}>\t\t${r.status.padEnd(stsLen)}\t\t<${hsUrl(r.ticketId)}|Ticket Link>`);
   }
-  if (!jiraLive) out.push("", "_Jira was unreachable, so statuses and priorities are HubSpot's synced copy._");
+  if (!jiraLive) out.push("", `_${JIRA_DOWN}_`);
   return out.join("\n");
+}
+
+// What Slack shows: each owner's heading as text, their rows in a monospace block
+// so the columns line up (Brandon picked this over tabs and a Slack table,
+// 2026-09-29). Links stay clickable inside the block. null when there's nothing.
+function reportBlocks({ rows, jiraLive = true }) {
+  if (!rows.length) return null;
+  const priLen = Math.max(...rows.map((r) => r.priority.length));
+  const keyLen = Math.max(...rows.map((r) => r.key.length));
+  const stsLen = Math.max(...rows.map((r) => r.status.length));
+  const text = (t) => ({ type: "text", text: t });
+  const elements = [];
+  groupRows(rows).forEach(([name, g], gi) => {
+    elements.push({ type: "rich_text_section", elements: [text(`${gi ? "\n" : ""}${heading(name, g.length)}`)] });
+    const pre = [];
+    g.forEach((r, i) => {
+      // Emoji as characters: preformatted blocks reject emoji elements.
+      pre.push(text(`${emoji(r.priority)} ${r.priority.padEnd(priLen)}   `), { type: "link", url: jiraUrl(r.key), text: r.key },
+        text(`${" ".repeat(keyLen - r.key.length)}   ${r.status.padEnd(stsLen)}   `), { type: "link", url: hsUrl(r.ticketId), text: "Ticket Link" });
+      if (i < g.length - 1) pre.push(text("\n"));
+    });
+    elements.push({ type: "rich_text_preformatted", border: 0, elements: pre });
+  });
+  if (!jiraLive) elements.push({ type: "rich_text_section", elements: [{ type: "text", text: `\n${JIRA_DOWN}`, style: { italic: true } }] });
+  return [{ type: "rich_text", elements }];
 }
 
 const TRIGGER = /weekly Bug Report/i;
@@ -104,7 +136,8 @@ async function pollBugReportOnce({ web, channel, botId, store, collect, now = ne
     if (m.bot_id !== botId || !TRIGGER.test(String(m.text || ""))) continue;
     if (store.getMeta(`bugreport:${m.ts}`)) continue;
     const report = await collect(); // throws → nothing posted, lastTs not advanced, retried next poll
-    await web.chat.postMessage({ channel, thread_ts: m.ts, text: formatReport(report), unfurl_links: false, unfurl_media: false });
+    const blocks = reportBlocks(report);
+    await web.chat.postMessage({ channel, thread_ts: m.ts, text: formatReport(report), ...(blocks ? { blocks } : {}), unfurl_links: false, unfurl_media: false });
     store.setMeta(`bugreport:${m.ts}`, now.toISOString());
     replied++;
     log(`bug report posted in ${channel} thread ${m.ts} (${report.rows.length} Jira issues)`);
@@ -154,7 +187,7 @@ function depsFromEnv({ store, log = () => {} }) {
   };
 }
 
-module.exports = { bump, isImportant, selectRows, collectReport, formatReport, pollBugReportOnce, depsFromEnv };
+module.exports = { bump, isImportant, selectRows, collectReport, formatReport, reportBlocks, pollBugReportOnce, depsFromEnv };
 
 if (require.main === module) {
   require("./env");
