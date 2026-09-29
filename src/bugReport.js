@@ -2,8 +2,10 @@
 // 09:15 ET) in its thread with the list Brandon used to paste from KibanaToolUI's
 // "Weekly Report" export: every open HubSpot ticket linked to a Jira issue,
 // grouped by ticket owner, one row per Jira key.
-//   • Status and priority come live from Jira (HubSpot's synced copy goes stale);
-//     if Jira is unreachable the HubSpot copy is used and the reply says so.
+//   • Status and priority are the Jira integration's copy on the HubSpot ticket
+//     (si_jira_issue_*), so no Jira token is needed. It goes stale only after a
+//     ticket closes: 0 of 23 open-ticket keys differed from Jira on 2026-09-29.
+//   • Pings @supportengineers (BUG_REPORT_PING, a Slack user group id).
 //   • Weekly scope = Jira To Do / In Progress / In QA / Done (and anything else
 //     KibanaToolUI files under To Do); Blocked, Merged, Deployed, Closed drop out.
 //   • An important customer raises the priority one level: $5k+ lifetime spend
@@ -31,15 +33,14 @@ function isImportant(customer, now = new Date()) {
 }
 
 // One row per Jira key, in ticket order (most recently modified first, so a key on
-// two tickets goes with the newer one). `live` = { KEY: {status, priority} } or null.
-function selectRows(tickets, live) {
+// two tickets goes with the newer one).
+function selectRows(tickets) {
   const seen = new Set();
   const rows = [];
   for (const t of tickets) {
     t.keys.forEach((key, i) => {
-      const l = (live && live[key]) || {};
-      const status = l.status || t.statuses[i] || t.statuses[0] || "Unknown";
-      const jiraPriority = l.priority || t.priorities[i] || t.priorities[0] || "None";
+      const status = t.statuses[i] || t.statuses[0] || "Unknown";
+      const jiraPriority = t.priorities[i] || t.priorities[0] || "None";
       if (WEEKLY_OUT.has(status.trim().toLowerCase()) || seen.has(key)) return;
       seen.add(key);
       rows.push({ key, ticketId: t.id, ownerId: t.ownerId, status, jiraPriority });
@@ -48,24 +49,19 @@ function selectRows(tickets, live) {
   return rows;
 }
 
-async function collectReport({ hsTickets, jiraLive, customerOf, ownerName = async () => null, now = new Date(), log = () => {} }) {
-  const tickets = await hsTickets.openJiraTickets();
-  const keys = [...new Set(tickets.flatMap((t) => t.keys))];
-  let live = null;
-  try { live = keys.length ? await jiraLive(keys) : {}; } catch (e) { log(`bug report: Jira unreachable (${e.message}); using HubSpot's synced copy`); }
-  const rows = selectRows(tickets, live);
+async function collectReport({ hsTickets, customerOf, ownerName = async () => null, now = new Date(), log = () => {} }) {
+  const rows = selectRows(await hsTickets.openJiraTickets());
   for (const r of rows) {
     const c = await customerOf(r.ticketId).catch((e) => { log(`bug report: customer lookup failed for ${r.ticketId}: ${e.message}`); return null; });
     r.priority = isImportant(c, now) ? bump(r.jiraPriority) : r.jiraPriority;
     r.owner = OWNER_NAMES[r.ownerId] || (r.ownerId ? await ownerName(r.ownerId).catch(() => null) : null) || "Unassigned";
   }
-  return { rows, jiraLive: live !== null };
+  return { rows };
 }
 
 const EMOJI = { highest: "🔴", critical: "🔴", high: "🔺", medium: "🔶", low: "🔹", lowest: "🔹" };
 const WEIGHT = { highest: 0, critical: 0, high: 1, medium: 2, low: 3, lowest: 4 };
 
-const JIRA_DOWN = "Jira was unreachable, so statuses and priorities are HubSpot's synced copy.";
 const jiraUrl = (key) => `https://${jiraTarget().site}/browse/${key}`;
 const hsUrl = (id) => `https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${id}`;
 const emoji = (p) => EMOJI[String(p).toLowerCase()] || "◾";
@@ -83,32 +79,32 @@ function groupRows(rows) {
 // Plain text: KibanaToolUI's export layout, with the key linked to Jira and the
 // HubSpot URL shortened to "Ticket Link". Slack draws tabs as fixed-width gaps, so
 // this doesn't line up; it is the notification/search fallback for reportBlocks.
-function formatReport({ rows, jiraLive = true }) {
-  if (!rows.length) return "No open tickets are linked to Jira right now.";
+function formatReport({ rows, ping = null }) {
+  const out = ping ? [`<!subteam^${ping}>`, ""] : [];
+  if (!rows.length) return [...out, "No open tickets are linked to Jira right now."].join("\n");
   const priLen = Math.max(...rows.map((r) => r.priority.length));
   const stsLen = Math.max(...rows.map((r) => r.status.length));
-  const out = [];
   for (const [name, g] of groupRows(rows)) {
-    if (out.length) out.push("");
+    if (out.length && out.at(-1) !== "") out.push("");
     out.push(heading(name, g.length));
     for (const r of g) out.push(`${emoji(r.priority)} ${r.priority.padEnd(priLen)}\t\t<${jiraUrl(r.key)}|${r.key}>\t\t${r.status.padEnd(stsLen)}\t\t<${hsUrl(r.ticketId)}|Ticket Link>`);
   }
-  if (!jiraLive) out.push("", `_${JIRA_DOWN}_`);
   return out.join("\n");
 }
 
 // What Slack shows: each owner's heading as text, their rows in a monospace block
 // so the columns line up (Brandon picked this over tabs and a Slack table,
 // 2026-09-29). Links stay clickable inside the block. null when there's nothing.
-function reportBlocks({ rows, jiraLive = true }) {
+function reportBlocks({ rows, ping = null }) {
   if (!rows.length) return null;
   const priLen = Math.max(...rows.map((r) => r.priority.length));
   const keyLen = Math.max(...rows.map((r) => r.key.length));
   const stsLen = Math.max(...rows.map((r) => r.status.length));
   const text = (t) => ({ type: "text", text: t });
-  const elements = [];
+  // A usergroup element, not <!subteam^…> text: rich_text shows markup literally.
+  const elements = ping ? [{ type: "rich_text_section", elements: [{ type: "usergroup", usergroup_id: ping }] }] : [];
   groupRows(rows).forEach(([name, g], gi) => {
-    elements.push({ type: "rich_text_section", elements: [text(`${gi ? "\n" : ""}${heading(name, g.length)}`)] });
+    elements.push({ type: "rich_text_section", elements: [text(`${gi || ping ? "\n" : ""}${heading(name, g.length)}`)] });
     const pre = [];
     g.forEach((r, i) => {
       // Emoji as characters: preformatted blocks reject emoji elements.
@@ -118,7 +114,6 @@ function reportBlocks({ rows, jiraLive = true }) {
     });
     elements.push({ type: "rich_text_preformatted", border: 0, elements: pre });
   });
-  if (!jiraLive) elements.push({ type: "rich_text_section", elements: [{ type: "text", text: `\n${JIRA_DOWN}`, style: { italic: true } }] });
   return [{ type: "rich_text", elements }];
 }
 
@@ -126,7 +121,7 @@ const TRIGGER = /weekly Bug Report/i;
 
 // Called on every poll. Reads the channel since the last seen message; the first
 // run looks back one day, so an old request is never answered late.
-async function pollBugReportOnce({ web, channel, botId, store, collect, now = new Date(), log = () => {} }) {
+async function pollBugReportOnce({ web, channel, botId, store, collect, ping = null, now = new Date(), log = () => {} }) {
   const key = `bugreport:lastTs:${channel}`;
   const oldest = store.getMeta(key) || String(Math.floor((now.getTime() - 864e5) / 1000));
   const r = await web.conversations.history({ channel, oldest, limit: 200 });
@@ -135,8 +130,9 @@ async function pollBugReportOnce({ web, channel, botId, store, collect, now = ne
   for (const m of msgs) {
     if (m.bot_id !== botId || !TRIGGER.test(String(m.text || ""))) continue;
     if (store.getMeta(`bugreport:${m.ts}`)) continue;
-    const report = await collect(); // throws → nothing posted, lastTs not advanced, retried next poll
+    const report = { ...(await collect()), ping }; // throws → nothing posted, lastTs not advanced, retried next poll
     const blocks = reportBlocks(report);
+    // The mention is in `text` too: that's what the notification is built from.
     await web.chat.postMessage({ channel, thread_ts: m.ts, text: formatReport(report), ...(blocks ? { blocks } : {}), unfurl_links: false, unfurl_media: false });
     store.setMeta(`bugreport:${m.ts}`, now.toISOString());
     replied++;
@@ -148,23 +144,11 @@ async function pollBugReportOnce({ web, channel, botId, store, collect, now = ne
 
 function depsFromEnv({ store, log = () => {} }) {
   const { WebClient } = require("@slack/web-api");
-  const axios = require("axios");
   const { createHubspotTickets } = require("./hubspotTickets");
   const { createChargebeeClient } = require("./chargebeeClient");
   const web = new WebClient(process.env.SLACK_BOT_TOKEN);
   const hsTickets = createHubspotTickets();
   const chargebee = createChargebeeClient();
-  // bulkfetch, not JQL: one deleted/renamed key fails a whole `key in (...)` query.
-  const jiraLive = async (keys) => {
-    const { host, prefix } = jiraTarget();
-    const auth = { username: process.env.JIRA_EMAIL, password: process.env.JIRA_TOKEN || process.env.JIRA_API_TOKEN };
-    const out = {};
-    for (let i = 0; i < keys.length; i += 100) {
-      const r = await axios.post(`https://${host}${prefix}/rest/api/3/issue/bulkfetch`, { issueIdsOrKeys: keys.slice(i, i + 100), fields: ["status", "priority"] }, { auth, timeout: 20000 });
-      for (const it of r.data.issues || []) out[it.key] = { status: ((it.fields || {}).status || {}).name || null, priority: ((it.fields || {}).priority || {}).name || null };
-    }
-    return out;
-  };
   const collect = () => {
     const byEmail = new Map(); // per run: a customer with several tickets is looked up once
     const customerOf = async (ticketId) => {
@@ -178,12 +162,14 @@ function depsFromEnv({ store, log = () => {} }) {
       }
       return byEmail.get(email);
     };
-    return collectReport({ hsTickets, jiraLive, customerOf, ownerName: hsTickets.ownerFirstName, now: new Date(), log });
+    return collectReport({ hsTickets, customerOf, ownerName: hsTickets.ownerFirstName, now: new Date(), log });
   };
   return {
     web, store, log, collect,
     channel: process.env.BUG_REPORT_CHANNEL || "C069EHJBV8W",
     botId: process.env.BUG_REPORT_BOT_ID || "B076J3B6W1L",
+    // @supportengineers; BUG_REPORT_PING= (empty) turns the ping off.
+    ping: process.env.BUG_REPORT_PING !== undefined ? process.env.BUG_REPORT_PING || null : "S07D5P7GLTF",
   };
 }
 
