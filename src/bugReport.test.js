@@ -51,3 +51,29 @@ test("format: a subject with <, > or & can't break the Slack link", () => {
   const text = formatReport([{ id: "1", url: "u1", subject: "Video <iframe> & embed > broken", owner: null, urgency: "low", daysInStage: 3, inbound14: 0, srch: [] }], NOW);
   assert.match(text, /• <u1\|Video &lt;iframe&gt; &amp; embed &gt; broken> · 3d in dev · Unassigned/);
 });
+
+const { pollBugReportOnce } = require("./bugReport");
+
+test("replies once, in the thread, only to the Bug Report Request bot's message", async () => {
+  const meta = new Map(), posted = [];
+  const store = { getMeta: (k) => meta.get(k), setMeta: (k, v) => meta.set(k, v) };
+  const history = [
+    { ts: "1790601303.005709", bot_id: "B076J3B6W1L", text: "<!subteam^S07F3LY1659>\n\nPlease provide your weekly Bug Report.\n\nList all high priority JIRA TICKET IDs you have related Hubspot tickets." },
+    { ts: "1790601400.000001", user: "U9", text: "weekly Bug Report is mine" },
+  ];
+  const web = { conversations: { history: async () => ({ messages: history }) }, chat: { postMessage: async (m) => { posted.push(m); return { ok: true }; } } };
+  const deps = { web, channel: "C069EHJBV8W", botId: "B076J3B6W1L", store, collect: async () => [], now: NOW, log: () => {} };
+  assert.equal(await pollBugReportOnce(deps), 1);
+  assert.equal(posted[0].thread_ts, "1790601303.005709");
+  assert.match(posted[0].text, /Bug tickets waiting on the dev team: 0/);
+  assert.equal(posted[0].unfurl_links, false); // 20+ links must not render as "can't be shown here"
+  assert.equal(await pollBugReportOnce(deps), 0); // dedup
+});
+
+test("a collect failure posts nothing and retries next poll", async () => {
+  const meta = new Map();
+  const store = { getMeta: (k) => meta.get(k), setMeta: (k, v) => meta.set(k, v) };
+  const web = { conversations: { history: async () => ({ messages: [{ ts: "5.1", bot_id: "B076J3B6W1L", text: "weekly Bug Report" }] }) }, chat: { postMessage: async () => assert.fail("no post") } };
+  await assert.rejects(pollBugReportOnce({ web, channel: "C", botId: "B076J3B6W1L", store, collect: async () => { throw new Error("hubspot down"); }, now: NOW }));
+  assert.equal(meta.get("bugreport:5.1"), undefined);
+});

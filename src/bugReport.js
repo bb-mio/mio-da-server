@@ -76,4 +76,56 @@ function formatReport(rows, now = new Date()) {
   return out.join("\n");
 }
 
-module.exports = { urgencyFor, srchKeys, collectDevTickets, formatReport };
+const TRIGGER = /weekly Bug Report/i;
+
+// Called on every poll. Reads the channel since the last seen message; the first
+// run looks back one day, so an old request is never answered late.
+async function pollBugReportOnce({ web, channel, botId, store, collect, now = new Date(), log = () => {} }) {
+  const key = `bugreport:lastTs:${channel}`;
+  const oldest = store.getMeta(key) || String(Math.floor((now.getTime() - DAY) / 1000));
+  const r = await web.conversations.history({ channel, oldest, limit: 200 });
+  const msgs = (r.messages || []).slice().sort((a, b) => Number(a.ts) - Number(b.ts));
+  let replied = 0;
+  for (const m of msgs) {
+    if (m.bot_id !== botId || !TRIGGER.test(String(m.text || ""))) continue;
+    if (store.getMeta(`bugreport:${m.ts}`)) continue;
+    const rows = await collect(); // throws → nothing posted, lastTs not advanced, retried next poll
+    await web.chat.postMessage({ channel, thread_ts: m.ts, text: formatReport(rows, now), unfurl_links: false, unfurl_media: false });
+    store.setMeta(`bugreport:${m.ts}`, now.toISOString());
+    replied++;
+    log(`bug report posted in ${channel} thread ${m.ts} (${rows.length} tickets)`);
+  }
+  if (msgs.length) store.setMeta(key, msgs[msgs.length - 1].ts);
+  return replied;
+}
+
+function depsFromEnv({ hubspot, store, log }) {
+  const { WebClient } = require("@slack/web-api");
+  const { createHubspotTickets } = require("./hubspotTickets");
+  const web = new WebClient(process.env.SLACK_BOT_TOKEN);
+  const hsTickets = createHubspotTickets();
+  const ticketChannel = process.env.SLACK_TICKET_CHANNEL;
+  const readThread = async (ts) => ((await web.conversations.replies({ channel: ticketChannel, ts, limit: 200 })).messages || []);
+  return {
+    web, store, log,
+    channel: process.env.BUG_REPORT_CHANNEL || "C069EHJBV8W",
+    botId: process.env.BUG_REPORT_BOT_ID || "B076J3B6W1L",
+    collect: () => collectDevTickets({ hubspot, hsTickets, readThread, threadOf: (id) => store.get("ticket", id) }),
+  };
+}
+
+module.exports = { urgencyFor, srchKeys, collectDevTickets, formatReport, pollBugReportOnce, depsFromEnv };
+
+if (require.main === module) {
+  require("./env");
+  if (!process.argv.includes("--dry-run")) { console.log("usage: node src/bugReport.js --dry-run"); process.exit(2); }
+  (async () => {
+    const path = require("path");
+    const { createHubspotClient } = require("./hubspotClient");
+    const { createStore } = require("./store");
+    const store = createStore(process.env.STORE_PATH || path.join(__dirname, "..", "data", "state.db"));
+    const deps = depsFromEnv({ hubspot: createHubspotClient(), store, log: () => {} });
+    console.log(formatReport(await deps.collect(), new Date()));
+    store.close();
+  })().catch((e) => { console.error("dry run failed:", e.message); process.exit(1); });
+}
