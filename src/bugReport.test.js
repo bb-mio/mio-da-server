@@ -1,58 +1,93 @@
 const test = require("node:test");
 const assert = require("node:assert");
-const { urgencyFor, srchKeys, collectDevTickets, formatReport } = require("./bugReport");
+const { bump, isImportant, selectRows, collectReport, formatReport, pollBugReportOnce } = require("./bugReport");
 
 const NOW = new Date("2026-09-28T13:20:00Z"); // Mon 09:20 EDT
-const DAY = 864e5;
+const YEAR = 365.25 * 864e5;
+const T = (id, ownerId, keys, statuses, priorities) => ({ id, ownerId, keys: keys.split(","), statuses: statuses.split(","), priorities: priorities.split(",") });
 
-test("urgency is by how often the customer wrote in the last 14 days", () => {
-  assert.equal(urgencyFor({ inbound14: 2, priority: null }), "high");
-  assert.equal(urgencyFor({ inbound14: 1, priority: "HIGH" }), "high");
-  assert.equal(urgencyFor({ inbound14: 1, priority: "MEDIUM" }), "medium");
-  assert.equal(urgencyFor({ inbound14: 0, priority: "HIGH" }), "low");
+test("priority goes up one level, capped at Highest; unknown stays", () => {
+  assert.equal(bump("Medium"), "High");
+  assert.equal(bump("High"), "Highest");
+  assert.equal(bump("Highest"), "Highest");
+  assert.equal(bump("Low"), "Medium");
+  assert.equal(bump("None"), "None");
 });
 
-test("SRCH keys from subject and thread, placeholder SRCH-1234 ignored", () => {
-  assert.deepEqual(srchKeys("[SRCH-6635] SRCH-6635 | Transcript", "see SRCH-1234 and SRCH-7690"), ["SRCH-6635", "SRCH-7690"]);
+test("important customer = $5k+ lifetime AND 2+ years with us (both needed)", () => {
+  const since = (y) => NOW.getTime() - y * YEAR;
+  assert.equal(isImportant({ spend: 7128, since: since(6.8) }, NOW), true);
+  assert.equal(isImportant({ spend: 5000, since: since(2) }, NOW), true);
+  assert.equal(isImportant({ spend: 8666, since: since(1.9) }, NOW), false);
+  assert.equal(isImportant({ spend: 4999, since: since(7) }, NOW), false);
+  assert.equal(isImportant({ spend: 6008, since: null }, NOW), false); // no Chargebee record: tenure unknown
+  assert.equal(isImportant(null, NOW), false);
 });
 
-test("collect: dev-stage tickets only, days in stage, 14-day customer messages, sorted by urgency", async () => {
+test("rows: weekly statuses only, one row per Jira key (most recently modified ticket wins), live Jira over HubSpot's copy", () => {
   const tickets = [
-    { id: "1", stageName: "Waiting on Development Team Action", subject: "[SRCH-7665] My List broken", ownerEmail: "remshar@searchie.io", priority: null, url: "u1" },
-    { id: "2", stageName: "Waiting on Development Team Action", subject: "Old bug", ownerEmail: "zyra@membership.io", priority: "HIGH", url: "u2" },
-    { id: "3", stageName: "Waiting on us", subject: "not dev", url: "u3" },
+    T("48466940453", "312165263", "SRCH-7686", "To Do", "Medium"), // newest first
+    T("48362363995", "320982913", "SRCH-7686", "To Do", "Medium"), // same key on an older ticket: dropped
+    T("48399893883", "320982913", "SRCH-7690", "Deployed", "Medium"),
+    T("45746187154", "320982912", "SRCH-7595", "Merged", "High"),
+    T("1", "o", "SRCH-1,SRCH-2", "To Do,Blocked", "Medium,High"), // several keys: index-aligned
+    T("2", "o", "SRCH-3", "To Do", "Medium"), // HubSpot's copy says To Do, Jira says Closed
+    T("3", "o", "SRCH-4", "Unit Testing", "High"), // any other status stays (KibanaToolUI files it under To Do)
   ];
-  const emails = {
-    1: [{ inbound: true, ts: NOW - 1 * DAY }, { inbound: true, ts: NOW - 3 * DAY }, { inbound: false, ts: NOW - 2 * DAY }],
-    2: [{ inbound: true, ts: NOW - 130 * DAY }],
-  };
-  const rows = await collectDevTickets({
-    hubspot: { fetchOpenTickets: async () => tickets },
-    hsTickets: { stageEnteredAt: async (id) => (id === "1" ? NOW - 0.5 * DAY : NOW - 126 * DAY), emails: async (id) => emails[id] || [] },
+  const live = { "SRCH-3": { status: "Closed", priority: "Medium" }, "SRCH-4": { status: "Unit Testing", priority: "Highest" } };
+  assert.deepEqual(selectRows(tickets, live).map((r) => [r.key, r.ticketId, r.status, r.jiraPriority]), [
+    ["SRCH-7686", "48466940453", "To Do", "Medium"], ["SRCH-1", "1", "To Do", "Medium"], ["SRCH-4", "3", "Unit Testing", "Highest"]]);
+  assert.deepEqual(selectRows(tickets, null).map((r) => r.key), ["SRCH-7686", "SRCH-1", "SRCH-3", "SRCH-4"]); // Jira down: HubSpot's copy
+});
+
+test("collect: bumps important customers only, names owners, notes when Jira was down", async () => {
+  const tickets = [T("45670655092", "1958763385", "SRCH-7675", "Unit Testing", "High"), T("48223198269", "320982912", "SRCH-7681", "Done", "Medium"),
+    T("9", "999", "SRCH-9", "To Do", "Medium"), T("8", null, "SRCH-8", "To Do", "Low")];
+  const customers = { 45670655092: { spend: 7128, since: NOW - 6.8 * YEAR }, 48223198269: { spend: 1610, since: NOW - 0.6 * YEAR } };
+  const r = await collectReport({
+    hsTickets: { openJiraTickets: async () => tickets },
+    jiraLive: async () => { throw new Error("401"); },
+    customerOf: async (id) => customers[id] || null,
+    ownerName: async (id) => ({ 999: "Kat" })[id] || null,
     now: NOW,
   });
-  assert.deepEqual(rows.map((r) => [r.id, r.urgency, r.daysInStage, r.inbound14]), [["1", "high", 0, 2], ["2", "low", 126, 0]]);
-  assert.deepEqual(rows[0].srch, ["SRCH-7665"]);
-  assert.equal(rows[1].daysSinceCustomer, 130);
+  assert.equal(r.jiraLive, false);
+  assert.deepEqual(r.rows.map((x) => [x.key, x.owner, x.priority]), [["SRCH-7675", "Brandon", "Highest"], ["SRCH-7681", "Remshar", "Medium"], ["SRCH-9", "Kat", "Medium"], ["SRCH-8", "Unassigned", "Low"]]);
 });
 
-test("format: grouped, linked, owner names without pings", () => {
-  const text = formatReport([
-    { id: "1", url: "u1", subject: "[SRCH-7665] My List broken", owner: "remshar@searchie.io", urgency: "high", daysInStage: 0, inbound14: 2, daysSinceCustomer: 1, srch: ["SRCH-7665"] },
-    { id: "2", url: "u2", subject: "Old bug", owner: "zyra@membership.io", urgency: "low", daysInStage: 126, inbound14: 0, daysSinceCustomer: 130, srch: [] },
-  ], NOW);
-  assert.match(text, /Bug tickets waiting on the dev team: 2/);
-  assert.match(text, /🔴 \*High \(1\)\*\n• <u1\|My List broken> · SRCH-7665 · 0d in dev · 2 customer messages in 14d, last 1d ago · Remshar/);
-  assert.match(text, /⚪ \*Low \(1\)\*/);
-  assert.doesNotMatch(text, /<@/);
+test("format: Brandon's weekly layout (owners A-Z, Unassigned last; priority then key; padded columns; linked key + Ticket Link)", () => {
+  const rows = [
+    { key: "SRCH-7699", ticketId: "48716407926", owner: "Brandon", priority: "Medium", status: "To Do" },
+    { key: "SRCH-7675", ticketId: "45670655092", owner: "Brandon", priority: "High", status: "Unit Testing" },
+    { key: "SRCH-7637", ticketId: "45451108168", owner: "Brandon", priority: "Highest", status: "To Do" },
+    { key: "SRCH-1", ticketId: "1", owner: "Unassigned", priority: "Low", status: "In QA" },
+    { key: "SRCH-7686", ticketId: "48466940453", owner: "Rashid", priority: "Medium", status: "To Do" },
+    { key: "SRCH-5119", ticketId: "47461239940", owner: "Jamal N", priority: "Medium", status: "To Do" },
+  ];
+  const J = (k) => `<https://northresults.atlassian.net/browse/${k}|${k}>`;
+  const H = (id) => `<https://app.hubspot.com/contacts/23365482/record/0-5/${id}|Ticket Link>`;
+  assert.equal(formatReport({ rows, jiraLive: true }), [
+    "Brandon - 3 tickets",
+    `🔴 Highest\t\t${J("SRCH-7637")}\t\tTo Do       \t\t${H("45451108168")}`,
+    `🔺 High   \t\t${J("SRCH-7675")}\t\tUnit Testing\t\t${H("45670655092")}`,
+    `🔶 Medium \t\t${J("SRCH-7699")}\t\tTo Do       \t\t${H("48716407926")}`,
+    "",
+    "Jamal N - 1 ticket",
+    `🔶 Medium \t\t${J("SRCH-5119")}\t\tTo Do       \t\t${H("47461239940")}`,
+    "",
+    "Rashid - 1 ticket",
+    `🔶 Medium \t\t${J("SRCH-7686")}\t\tTo Do       \t\t${H("48466940453")}`,
+    "",
+    "Unassigned - 1 ticket",
+    `🔹 Low    \t\t${J("SRCH-1")}\t\tIn QA       \t\t${H("1")}`,
+  ].join("\n"));
 });
 
-test("format: a subject with <, > or & can't break the Slack link", () => {
-  const text = formatReport([{ id: "1", url: "u1", subject: "Video <iframe> & embed > broken", owner: null, urgency: "low", daysInStage: 3, inbound14: 0, srch: [] }], NOW);
-  assert.match(text, /• <u1\|Video &lt;iframe&gt; &amp; embed &gt; broken> · 3d in dev · Unassigned/);
+test("format: says so when Jira was unreachable; empty list", () => {
+  const one = [{ key: "SRCH-1", ticketId: "1", owner: "Zyra", priority: "Medium", status: "To Do" }];
+  assert.match(formatReport({ rows: one, jiraLive: false }), /\n\n_Jira was unreachable, so statuses and priorities are HubSpot's synced copy\._$/);
+  assert.equal(formatReport({ rows: [], jiraLive: true }), "No open tickets are linked to Jira right now.");
 });
-
-const { pollBugReportOnce } = require("./bugReport");
 
 test("replies once, in the thread, only to the Bug Report Request bot's message", async () => {
   const meta = new Map(), posted = [];
@@ -62,11 +97,11 @@ test("replies once, in the thread, only to the Bug Report Request bot's message"
     { ts: "1790601400.000001", user: "U9", text: "weekly Bug Report is mine" },
   ];
   const web = { conversations: { history: async () => ({ messages: history }) }, chat: { postMessage: async (m) => { posted.push(m); return { ok: true }; } } };
-  const deps = { web, channel: "C069EHJBV8W", botId: "B076J3B6W1L", store, collect: async () => [], now: NOW, log: () => {} };
+  const deps = { web, channel: "C069EHJBV8W", botId: "B076J3B6W1L", store, collect: async () => ({ rows: [], jiraLive: true }), now: NOW, log: () => {} };
   assert.equal(await pollBugReportOnce(deps), 1);
   assert.equal(posted[0].thread_ts, "1790601303.005709");
-  assert.match(posted[0].text, /Bug tickets waiting on the dev team: 0/);
-  assert.equal(posted[0].unfurl_links, false); // 20+ links must not render as "can't be shown here"
+  assert.equal(posted[0].text, "No open tickets are linked to Jira right now.");
+  assert.equal(posted[0].unfurl_links, false); // 36 links must not render as "can't be shown here"
   assert.equal(await pollBugReportOnce(deps), 0); // dedup
 });
 

@@ -1,7 +1,8 @@
 // hubspotTickets — the few HubSpot calls the ticket watch and bug report need,
 // kept out of hubspotClient.js (another session's WIP). Emails come back with
 // REAL timestamps: hs_timestamp is an ISO string, so it is Date.parse'd.
-// The only write is setStage (auto-close and its Reopen button).
+// The only write is setStage (auto-close and its Reopen button). The bug report
+// adds read-only lookups: open Jira-linked tickets, the customer, their spend.
 const API = "https://api.hubapi.com";
 
 function createHubspotTickets({ token = process.env.HUBSPOT_TOKEN, http = require("axios") } = {}) {
@@ -28,11 +29,17 @@ function createHubspotTickets({ token = process.env.HUBSPOT_TOKEN, http = requir
     return Date.parse(((r.data && r.data.properties) || {}).hs_v2_date_entered_current_stage) || null;
   }
 
+  let pipelineList = null;
+  async function pipelines() {
+    if (!pipelineList) pipelineList = ((await http.get(`${API}/crm/v3/pipelines/tickets`, auth())).data || {}).results || [];
+    return pipelineList;
+  }
+  const isClosed = (s) => (s.metadata || {}).ticketState === "CLOSED" || String((s.metadata || {}).isClosed) === "true";
+
   async function closedStageFor(pipelineId) {
     if (!closedByPipeline) {
-      const r = await http.get(`${API}/crm/v3/pipelines/tickets`, auth());
       closedByPipeline = {};
-      for (const p of (r.data && r.data.results) || []) {
+      for (const p of await pipelines()) {
         const s = (p.stages || []).find((x) => (x.metadata || {}).ticketState === "CLOSED");
         if (s) closedByPipeline[String(p.id)] = String(s.id);
       }
@@ -44,7 +51,80 @@ function createHubspotTickets({ token = process.env.HUBSPOT_TOKEN, http = requir
     await http.patch(`${API}/crm/v3/objects/tickets/${ticketId}`, { properties: { hs_pipeline_stage: String(stageId) } }, auth());
   }
 
-  return { emails, stageEnteredAt, closedStageFor, setStage };
+  // Every open ticket (any pipeline) linked to a Jira issue, most recently modified
+  // first: KibanaToolUI's bug-tickets query, which the weekly bug report mirrors.
+  // A ticket can carry several Jira keys ("SRCH-1, SRCH-2"), index-aligned with
+  // its status and priority lists.
+  async function openJiraTickets() {
+    const closed = (await pipelines()).flatMap((p) => (p.stages || []).filter(isClosed).map((s) => String(s.id)));
+    const split = (v) => String(v || "").split(",").map((s) => s.trim()).filter(Boolean);
+    const out = [];
+    let after;
+    do {
+      const r = await http.post(`${API}/crm/v3/objects/tickets/search`, {
+        filterGroups: [{ filters: [{ propertyName: "si_jira_issue_key", operator: "HAS_PROPERTY" },
+          ...(closed.length ? [{ propertyName: "hs_pipeline_stage", operator: "NOT_IN", values: closed }] : [])] }],
+        properties: ["hubspot_owner_id", "si_jira_issue_key", "si_jira_issue_status", "si_jira_issue_priority"],
+        sorts: [{ propertyName: "hs_lastmodifieddate", direction: "DESCENDING" }], limit: 100, ...(after ? { after } : {}),
+      }, auth());
+      for (const t of (r.data && r.data.results) || []) {
+        const p = t.properties || {};
+        out.push({ id: String(t.id), ownerId: p.hubspot_owner_id || null, keys: split(p.si_jira_issue_key),
+          statuses: split(p.si_jira_issue_status), priorities: split(p.si_jira_issue_priority) });
+      }
+      after = r.data && r.data.paging && r.data.paging.next && r.data.paging.next.after;
+    } while (after && out.length < 1000);
+    return out;
+  }
+
+  // The CUSTOMER on a ticket, not our own staff: the first external contact, else
+  // the first external address on its emails (a ticket is often associated only
+  // with the staffer who owns the thread). Same rule as customer-caution/check.py.
+  const INTERNAL = /@(membership\.io|searchie\.io|searchie\.com)$/i;
+  const external = (list) => list.map((e) => String(e || "").trim().toLowerCase()).find((e) => e.includes("@") && !INTERNAL.test(e)) || null;
+  async function customerEmail(ticketId) {
+    const a = await http.get(`${API}/crm/v4/objects/tickets/${ticketId}/associations/contacts`, auth());
+    const ids = ((a.data && a.data.results) || []).map((r) => String(r.toObjectId));
+    if (ids.length) {
+      const d = await http.post(`${API}/crm/v3/objects/contacts/batch/read`, { properties: ["email"], inputs: ids.map((id) => ({ id })) }, auth());
+      const hit = external(((d.data && d.data.results) || []).map((c) => (c.properties || {}).email));
+      if (hit) return hit;
+    }
+    const ea = await http.get(`${API}/crm/v4/objects/tickets/${ticketId}/associations/emails`, auth());
+    const eids = ((ea.data && ea.data.results) || []).map((r) => String(r.toObjectId)).slice(0, 100);
+    if (!eids.length) return null;
+    const b = await http.post(`${API}/crm/v3/objects/emails/batch/read`, {
+      properties: ["hs_email_from_email", "hs_email_to_email", "hs_email_direction", "hs_timestamp"], inputs: eids.map((id) => ({ id })) }, auth());
+    const ts = (e) => String((e.properties || {}).hs_timestamp || "");
+    for (const e of ((b.data && b.data.results) || []).sort((x, y) => ts(x).localeCompare(ts(y)))) {
+      const p = e.properties || {};
+      const hit = external(p.hs_email_direction === "INCOMING_EMAIL" ? [p.hs_email_from_email] : [...String(p.hs_email_to_email || "").split(";"), p.hs_email_from_email]);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  // Lifetime spend on the contact: the larger of Mio customer value and total
+  // revenue (check.py's rule, minus TME, which is partner-side). null = no contact.
+  async function contactSpend(email) {
+    const r = await http.post(`${API}/crm/v3/objects/contacts/search`, {
+      filterGroups: [{ filters: [{ propertyName: "email", operator: "EQ", value: email }] }], properties: ["mio_customer_value", "total_revenue"], limit: 1 }, auth());
+    const c = ((r.data && r.data.results) || [])[0];
+    if (!c) return null;
+    const p = c.properties || {};
+    return Math.max(Number(p.mio_customer_value) || 0, Number(p.total_revenue) || 0);
+  }
+
+  let firstNames = null;
+  async function ownerFirstName(ownerId) {
+    if (!firstNames) {
+      firstNames = {};
+      for (const o of ((await http.get(`${API}/crm/v3/owners?limit=500`, auth())).data || {}).results || []) firstNames[String(o.id)] = o.firstName || null;
+    }
+    return firstNames[String(ownerId)] || null;
+  }
+
+  return { emails, stageEnteredAt, closedStageFor, setStage, openJiraTickets, customerEmail, contactSpend, ownerFirstName };
 }
 
 module.exports = { createHubspotTickets };
