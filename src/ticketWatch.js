@@ -1,6 +1,7 @@
 // ticketWatch — one pass over open tickets (six mapped owners only): note
 // escalations, auto-close thank-you reopens (shadow mode first), and SLA pings
-// (75% warning, breach, re-ping every 4 business hours). Replaces pollSlaOnce.
+// (75% warning, breach, re-ping every 4 business hours) plus a "customer waiting"
+// ping per unanswered stretch. Replaces pollSlaOnce.
 // Design: docs/plans/2026-09-29-ticket-watch-design.md
 const sla = require("./sla");
 
@@ -47,7 +48,25 @@ function decide({ ticket, state = {}, now, escalation = null, emails = [], thank
   } else if (state.sla) {
     next.sla = ""; next.lastPingAt = null; // customer replied: clock restarted
   }
+
+  // A customer message waiting on us pings the owner once per unanswered stretch
+  // (their first message after our last reply), at the first pass inside posting
+  // hours, whatever the SLA says (Brandon, 2026-09-30). An SLA ping in the same
+  // pass covers it; a thank-you needs no reply.
+  const w = waitingStretch(emails);
+  if (w && w.first.id !== state.waitingFor && !(thankYou && thankYou.match)) {
+    if (!actions.length) actions.push({ type: "waiting", ...w, res: slaRes });
+    next.waitingFor = w.first.id;
+  }
   return { actions, state: next };
+}
+
+// The customer's messages since our last reply (emails oldest-first), or null.
+function waitingStretch(emails) {
+  let i = emails.length;
+  while (i > 0 && emails[i - 1].inbound) i--;
+  const run = emails.slice(i);
+  return run.length ? { first: run[0], latest: run[run.length - 1], count: run.length } : null;
 }
 
 function mentionFor(ticket, mapping = {}) {
@@ -71,6 +90,13 @@ function messageFor(action, { ticket, mention }) {
         { type: "actions", elements: [{ type: "button", text: { type: "plain_text", text: "↩️ Reopen", emoji: true }, action_id: "ticket_reopen", value: `${ticket.id}|${action.fromStage}` }] },
       ] };
     }
+    case "waiting": {
+      const when = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(action.first.ts);
+      const what = action.count === 1 ? `a message from ${when} ET is` : `${action.count} messages, the first from ${when} ET, are`;
+      const due = action.res ? ` SLA ${action.res.status === "breached" ? "was due" : "due"} *${sla.fmtEst(action.res.deadlineEst)}*.` : "";
+      const said = stripReply(action.latest.text); // empty for an HTML-only email: no quote line
+      return { text: `💬 *Customer waiting* ${mention}: ${what} waiting for a reply.${due}${said ? `\n${quoteOf(said)}` : ""}` };
+    }
     case "sla": {
       const r = { ...action.res, mention };
       if (action.level === "warning") return { text: sla.warningReply(r) };
@@ -84,7 +110,7 @@ function messageFor(action, { ticket, mention }) {
 
 const { canPostNow } = require("./opsHours");
 const { findEscalation } = require("./escalation");
-const { isThankYouOnly } = require("./thankYou");
+const { isThankYouOnly, stripReply } = require("./thankYou");
 
 // State per ticket in meta `watch:<id>`. The old pass used `sla:<id>` (a bare
 // status); read it once so tickets it already pinged aren't pinged again, and
@@ -104,6 +130,7 @@ const saveState = (store, id, s) => store.setMeta(`watch:${id}`, JSON.stringify(
 async function runTicketWatch({
   hubspot, hsTickets, slack, store, mapping = {}, readThread = async () => [], searchSlack = null, ownChannel = "",
   escalationChannels = null, postCard = null, log = () => {}, now = new Date(), autoclose = process.env.TICKET_AUTOCLOSE || "shadow", canPost = canPostNow,
+  isSpam = async () => false,
 }) {
   if (!canPost(now)) return { skipped: "outside hours", posts: 0 };
   const open = await hubspot.fetchOpenTickets({ cap: 500 });
@@ -119,8 +146,8 @@ async function runTicketWatch({
       const ourCourt = sla.stageIsOurCourt(t.stageName);
 
       let emails = [], thankYou = null;
-      if (ourCourt && autoclose !== "off" && !escalation) {
-        emails = await hsTickets.emails(t.id, 4);
+      if (ourCourt && !escalation) { // thank-you close and the "customer waiting" ping both read these
+        emails = await hsTickets.emails(t.id, 10);
         const latest = emails[emails.length - 1];
         if (latest && latest.inbound) thankYou = isThankYouOnly(latest.text);
       }
@@ -132,10 +159,17 @@ async function runTicketWatch({
       }
 
       let d = decide({ ticket: t, state, now, escalation, emails, thankYou, slaRes, autoclose });
-      // Slack search is rate-limited: only look when an SLA ping is about to go out.
-      if (!escalation && searchSlack && d.actions.some((a) => a.type === "sla")) {
+      // Slack search is rate-limited: only look when an owner ping is about to go out.
+      if (!escalation && searchSlack && d.actions.some((a) => a.type === "sla" || a.type === "waiting")) {
         escalation = await findEscalation({ ticket: t, searchSlack, ownChannel, channels: escalationChannels });
         if (escalation) d = decide({ ticket: t, state, now, escalation, emails, thankYou, slaRes, autoclose });
+      }
+      // A ticket marked as spam gets no "customer waiting" ping (SLA pings still go
+      // out). Marked, not auto-detected: on 2026-09-30 the detector flagged a real
+      // customer asking about Google's SEO tags. The stretch stays recorded.
+      if (d.actions.some((a) => a.type === "waiting") && await isSpam(t)) {
+        d = { ...d, actions: d.actions.filter((a) => a.type !== "waiting") };
+        log(`ticket watch: waiting ping skipped for spam ${t.id}`);
       }
       if (!d.actions.length) { saveState(store, t.id, d.state); continue; }
 
@@ -189,6 +223,11 @@ function parseMapping(raw) {
 }
 
 // Real dependencies for index.js (keeps the index.js hunk to a few lines).
+// Marked with the card's Mark as Spam button (one click; also trains the filter).
+function spamCheck(store) {
+  return async (t) => Boolean(store.getSpamMark && store.getSpamMark(t.id));
+}
+
 function depsFromEnv({ hubspot, slack, store, mapping, log }) {
   const { WebClient } = require("@slack/web-api");
   const { createHubspotTickets } = require("./hubspotTickets");
@@ -206,7 +245,7 @@ function depsFromEnv({ hubspot, slack, store, mapping, log }) {
   // auto-post every ticket, like #mio-hubspot-assist, would fake one).
   const escalationChannels = new Set(require("./escalate").escalateTargets().map((c) => c.id));
   return { hubspot, hsTickets: createHubspotTickets(), slack, store, mapping, readThread, searchSlack, ownChannel,
-    escalationChannels, postCard: (t) => handleTicketEvent(t, { slack, store }), log };
+    escalationChannels, postCard: (t) => handleTicketEvent(t, { slack, store }), log, isSpam: spamCheck(store) };
 }
 
 module.exports = { decide, messageFor, mentionFor, runTicketWatch, register, depsFromEnv, parseMapping };
@@ -221,7 +260,8 @@ if (require.main === module) {
     const { createStore } = require("./store");
     const real = createStore(process.env.STORE_PATH || path.join(__dirname, "..", "data", "state.db"));
     const mem = new Map();
-    const store = { get: (s, id) => real.get(s, id), set: () => {}, getMeta: (k) => (mem.has(k) ? mem.get(k) : real.getMeta(k)), setMeta: (k, v) => mem.set(k, v) };
+    const store = { get: (s, id) => real.get(s, id), set: () => {}, getMeta: (k) => (mem.has(k) ? mem.get(k) : real.getMeta(k)), setMeta: (k, v) => mem.set(k, v),
+      getSpamMark: (id) => real.getSpamMark(id) }; // read-only, for the spam check
     const deps = depsFromEnv({ hubspot: createHubspotClient(), slack: null, store, mapping: parseMapping(process.env.SLACK_USER_MAPPING), log: () => {} });
     const slack = { post: async (m) => { console.log(`\n[thread ${m.thread_ts}]\n${m.text}`); return { ts: "dry" }; } };
     const autoclose = (argv.find((a) => a.startsWith("--autoclose=")) || "--autoclose=shadow").split("=")[1];

@@ -9,6 +9,9 @@ const QUOTE_MARKERS = [
   /-{2,}\s*Original Message\s*-{2,}/i,
   /\bLe\s[^\n]{0,160}?a écrit\s*:/i,
   /\bEl\s[^\n]{0,160}?escribió\s*:/i,
+  // Any language: a line with an address in <>, a date/time digit, ending in ":"
+  // ("Stu McLaren <stu@x> escreveu em ter., 29/09/2026 às 13:44 :", "Am … schrieb … <x@y>:").
+  /^(?=[^\n]*<[^>\s]+@[^>\s]+>)(?=[^\n]*\d)[^\n]*:[ \t]*$/m,
   /^\s*Sent from my\b/im,
   /^_{5,}\s*$/m,
 ];

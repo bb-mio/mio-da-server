@@ -173,3 +173,66 @@ test("run: every post turns link previews off (a Slack permalink preview renders
   assert.equal(w.posts.length, 1);
   assert.equal(w.posts[0].unfurl, false);
 });
+
+test("customer waiting on us: one ping per unanswered stretch (first message after our last reply)", () => {
+  const out = { id: "o1", inbound: false }, in1 = { id: "i1", inbound: true, text: "Still broken" }, in2 = { id: "i2", inbound: true, text: "Also tried Edge" };
+  const base = { ticket: ticket(), now: at(MON_0900), slaRes: res("ok") };
+  const d1 = decide({ ...base, state: {}, emails: [out, in1] });
+  assert.deepEqual(types(d1), ["waiting"]);
+  assert.equal(d1.actions[0].first.id, "i1");
+  assert.deepEqual(types(decide({ ...base, state: d1.state, emails: [out, in1] })), []); // same stretch
+  assert.deepEqual(types(decide({ ...base, state: d1.state, emails: [out, in1, in2] })), []); // they wrote again before we replied
+  const out2 = { id: "o2", inbound: false }, in3 = { id: "i3", inbound: true, text: "One more question" };
+  assert.deepEqual(types(decide({ ...base, state: d1.state, emails: [out, in1, in2, out2, in3] })), ["waiting"]); // we replied, then they wrote
+  assert.deepEqual(types(decide({ ...base, state: {}, emails: [out] })), []); // ball is with them
+});
+
+test("waiting ping: not for a thank-you, not escalated, not outside our court; an SLA ping in the same pass covers it", () => {
+  const e = [{ id: "o1", inbound: false }, { id: "i1", inbound: true, text: "x" }];
+  assert.deepEqual(types(decide({ ticket: ticket(), state: {}, now: at(MON_0900), emails: e, thankYou: { match: true, text: "thanks" }, slaRes: res("ok"), autoclose: "off" })), []);
+  assert.deepEqual(types(decide({ ticket: ticket(), state: {}, now: at(MON_0900), emails: e, escalation: { source: "stage", where: "x" }, slaRes: res("ok") })), []);
+  assert.deepEqual(types(decide({ ticket: ticket({ stageName: "Waiting on contact" }), state: {}, now: at(MON_0900), emails: e, slaRes: null })), []);
+  const w = decide({ ticket: ticket(), state: {}, now: at(MON_0900), emails: e, slaRes: res("warning") });
+  assert.deepEqual(types(w), ["sla:warning"]);
+  assert.deepEqual(types(decide({ ticket: ticket(), state: w.state, now: at(MON_0900), emails: e, slaRes: res("warning") })), []); // no late duplicate
+});
+
+test("waiting message: owner mention, when they wrote (ET), SLA due, their latest message without the quoted history", () => {
+  const sla = require("./sla");
+  const action = { type: "waiting", count: 2, first: { ts: Date.parse("2026-09-29T22:28:00Z") },
+    latest: { text: "I tried Edge too, same thing.\n\nOn Fri, Sep 25, 2026 at 2:11 PM Erika <help@membership.io> wrote:\n> Hi Mandy" },
+    res: { status: "ok", deadlineEst: sla.toEst(new Date("2026-10-02T21:00:00Z")) } };
+  assert.equal(messageFor(action, { ticket: ticket(), mention: "<@UE>" }).text,
+    "💬 *Customer waiting* <@UE>: 2 messages, the first from Tue, Sep 29, 6:28 PM ET, are waiting for a reply. SLA due *Oct 2, 5:00 PM EST*.\n> I tried Edge too, same thing.");
+  assert.match(messageFor({ ...action, count: 1 }, { ticket: ticket(), mention: "<@UE>" }).text, /<@UE>: a message from Tue, Sep 29, 6:28 PM ET is waiting for a reply\./);
+});
+
+test("run: a customer waiting on us gets the owner pinged once, even with auto-close off", async () => {
+  const tickets = [{ id: "7", stageName: "Waiting on us", ownerEmail: "erika@membership.io", createdAt: MON_0900, lastCustomerResponseAt: MON_0900, priority: null }];
+  const emails = { 7: [{ id: "o", inbound: false, text: "Here you go", ts: 1 }, { id: "i", inbound: true, text: "Still not working", ts: Date.parse(MON_0900) }] };
+  const w = world({ tickets, emails, threads: { 7: "7.7" } });
+  const deps = { ...w, mapping: { "erika@membership.io": "UE" }, now: at("2026-09-28T14:00:00Z"), canPost: () => true, autoclose: "off" };
+  assert.equal((await runTicketWatch(deps)).posts, 1);
+  assert.equal(w.posts[0].thread_ts, "7.7");
+  assert.match(w.posts[0].text, /^💬 \*Customer waiting\* <@UE>: a message from Mon, Sep 28, 9:00 AM ET/);
+  assert.equal((await runTicketWatch(deps)).posts, 0);
+});
+
+test("waiting message: no quote line when the email has no text (HTML-only mail)", () => {
+  const action = { type: "waiting", count: 1, first: { ts: Date.parse("2026-09-30T07:48:00Z") }, latest: { text: "" }, res: { status: "ok", deadlineEst: 0 } };
+  assert.doesNotMatch(messageFor(action, { ticket: ticket(), mention: "<@UZ>" }).text, /\n/);
+});
+
+test("run: a ticket marked as spam gets no 'customer waiting' ping; the SLA pings still go out as the safety net", async () => {
+  const tickets = [
+    { id: "8", stageName: "Waiting on us", ownerEmail: "zyra@membership.io", createdAt: MON_0900, lastCustomerResponseAt: MON_0900, priority: null },
+    { id: "9", stageName: "Waiting on us", ownerEmail: "zyra@membership.io", createdAt: OLD, priority: "MEDIUM" },
+  ];
+  const e = [{ id: "o", inbound: false, text: "hi", ts: 1 }, { id: "i", inbound: true, text: "Paid collaboration?", ts: Date.parse(MON_0900) }];
+  const w = world({ tickets, emails: { 8: e, 9: e }, threads: { 8: "8.8", 9: "9.9" } });
+  const deps = { ...w, mapping: { "zyra@membership.io": "UZ" }, now: at("2026-09-28T14:00:00Z"), canPost: () => true, isSpam: async () => true };
+  assert.equal((await runTicketWatch(deps)).posts, 1);
+  assert.equal(w.posts[0].thread_ts, "9.9");
+  assert.match(w.posts[0].text, /SLA breach/);
+  assert.equal(JSON.parse(w.meta.get("watch:8")).waitingFor, "i"); // recorded: not re-checked every pass
+});

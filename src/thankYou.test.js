@@ -45,3 +45,10 @@ test("long messages never close", () => {
   const long = "Thanks! " + "word ".repeat(40);
   assert.match(isThankYouOnly(long).reason, /too long/);
 });
+
+test("attribution lines in any language (an address in <>, a date, ending in a colon) cut the quote", () => {
+  // Real, 2026-09-30: a Portuguese Gmail reply to a Stu McLaren email.
+  assert.equal(stripReply("MASTERMIND\r\n\r\nStu McLaren <stumclaren@stu.me> escreveu em ter., 29/09/2026 às 13:44 :\r\n\r\n> so what's changed?"), "MASTERMIND");
+  assert.equal(stripReply("Danke!\n\nAm 29.09.2026 um 13:44 schrieb Stu McLaren <stu@x.de>:\n> hallo"), "Danke!");
+  assert.equal(stripReply("Write to <help@membership.io> on the 3rd, please."), "Write to <help@membership.io> on the 3rd, please."); // no colon at the end: not an attribution
+});
