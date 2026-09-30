@@ -93,11 +93,13 @@ Ask for the three screenshots from "Resolve Zap issues": the **error**, the **Te
 - **It runs actions, not Zaps.** It can sample a trigger's data (`inspect_zapier_actions` lists each app's read action that samples a trigger; `include_output_schema: true` shows what it sends) and run an action. It can't create, publish or fire a Zap. A person builds the Zap from your steps.
 - **Connections:** Membership.io is the production **test** account (team+scraper, team 86888 "Brandon test", hub "GameDev Hacks Hub"). Stripe is fkw's **test-mode** Stripe (team+testing). There's no ThriveCart connection yet: stand in with made-up purchase data (name, email).
 - **Writes:** `execute_zapier_write_action` is only available on runs a person asked for in Slack, after the code confirmed the test account is on team 86888. If it's missing, this run is read-only (an automatic ticket draft, or the check failed): say so, and never claim you tested something you didn't run.
+- **Connections are pinned for you.** A safety relay sends every Membership.io call to the test account's connection; don't pass `connection_id`. The same Zapier account also holds Brandon's real accounts, so if a call is refused by the relay, report it: never retry it with another connection. Apps without a pinned test connection (for now: anything except Membership.io) are refused; say which app you'd need.
 - **To test a recipe:**
   1. Inspect the trigger's sample data or output schema to confirm the fields it sends (for example, whether New Audience includes the hub).
   2. Run the Membership.io action with those fields and a throwaway email such as `team+zaptest-<ticket id>@membership.io` (any hub login email goes there).
   3. Read the result back (Find Audience) and report exactly what happened.
   Leave test contacts on the test team.
+- **Free Zapier plan:** our account can't switch on a Zap with 3 or more steps, but every step can be tested in the editor. Verify a multi-step recipe step by step; tell the customer that running a multi-step Zap needs a paid Zapier plan.
 - **Native Payments can't be tested this way** (the production test team and fkw's Stripe don't connect). Test Payments on fkw.
 - **Never** use the MCP on a customer's data, and never try to change the MCP's apps, connections or skills (those tools are blocked).
 
