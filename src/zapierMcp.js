@@ -25,7 +25,13 @@ function zapierMcpArgs(mode, { env = process.env, tmpdir = os.tmpdir() } = {}) {
   if (mode === "off" || !env.ZAPIER_MCP_URL || env.ZAPIER_MCP === "0") return { mode: "off", args: [], cleanup: () => {} };
   const dir = fs.mkdtempSync(path.join(tmpdir, "zapmcp-"));
   const file = path.join(dir, "mcp.json");
-  fs.writeFileSync(file, JSON.stringify({ mcpServers: { zapier: { type: "http", url: env.ZAPIER_MCP_URL } } }), { mode: 0o600 });
+  // Claude talks to our relay (zapierRelay.js), which pins every app call to a test
+  // connection and forwards to Zapier; it never gets the Zapier URL itself.
+  const relay = { type: "stdio", command: process.execPath, args: [path.join(__dirname, "zapierRelay.js")],
+    env: { ZAPIER_MCP_URL: env.ZAPIER_MCP_URL, ZAPIER_RELAY_WRITES: mode === "write" ? "1" : "0",
+      ZAPIER_RELAY_LOG: env.ZAPIER_RELAY_LOG || path.join(__dirname, "..", "data", "zapier-relay.log"),
+      ...(env.ZAPIER_PINS ? { ZAPIER_PINS: env.ZAPIER_PINS } : {}) } };
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { zapier: relay } }), { mode: 0o600 });
   const blocked = mode === "write" ? ALWAYS_BLOCKED : [...ALWAYS_BLOCKED, WRITE_TOOL];
   return { mode, args: ["--mcp-config", file, "--disallowedTools", ...blocked],
     cleanup: () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} } };

@@ -1,0 +1,64 @@
+const test = require("node:test");
+const assert = require("node:assert");
+const { decideCall, parsePins } = require("./zapierPolicy");
+const { createRelay } = require("./zapierRelay");
+
+const BRANDON_REAL = "51746979"; // a brandon.b@ Membership.io connection (runs 24 live Zaps)
+
+test("policy: Membership.io calls are pinned to the test connection; real accounts refused", () => {
+  const w = decideCall("execute_zapier_write_action", { selected_api: "SearchieCLIAPI", action: "add_audience_tag", params: {} }, { writes: true });
+  assert.equal(w.ok, true);
+  assert.equal(w.args.connection_id, "66597108"); // filled in when the DA doesn't name one
+  assert.equal(decideCall("execute_zapier_write_action", { selected_api: "SearchieCLIAPI", connection_id: "66597109" }, { writes: true }).ok, true);
+  const bad = decideCall("execute_zapier_write_action", { selected_api: "SearchieCLIAPI", connection_id: BRANDON_REAL }, { writes: true });
+  assert.equal(bad.ok, false);
+  assert.match(bad.why, /not a test connection/);
+  assert.equal(decideCall("execute_zapier_read_action", { selected_api: "SearchieCLIAPI", connection_id: BRANDON_REAL }).ok, false); // reads too
+});
+
+test("policy: read-only runs refuse writes; unpinned apps refused; blocked tools refused; the rest pass", () => {
+  assert.match(decideCall("execute_zapier_write_action", { selected_api: "SearchieCLIAPI" }, { writes: false }).why, /read-only/);
+  assert.match(decideCall("execute_zapier_read_action", { selected_api: "GoogleDocsV2CLIAPI" }).why, /no test connection pinned/);
+  assert.equal(decideCall("enable_zapier_action", {}, { writes: true }).ok, false);
+  assert.equal(decideCall("inspect_zapier_actions", { selected_api: "SearchieCLIAPI" }).ok, true);
+  const pins = parsePins('{"GoogleFormsCLIAPI":"777"}');
+  assert.deepEqual(pins.GoogleFormsCLIAPI, ["777"]);
+  assert.deepEqual(pins.SearchieCLIAPI, ["66597108", "66597109"]); // defaults kept
+  assert.equal(decideCall("execute_zapier_read_action", { selected_api: "GoogleFormsCLIAPI" }, { pins }).args.connection_id, "777");
+});
+
+function fakeUpstream() {
+  const calls = [];
+  const tools = ["inspect_zapier_actions", "execute_zapier_read_action", "execute_zapier_write_action", "enable_zapier_action", "write_code_action"].map((name) => ({ name }));
+  return {
+    calls,
+    init: async () => ({ instructions: "hi" }),
+    rpc: async (method, params) => {
+      calls.push({ method, params });
+      if (method === "tools/list") return { result: { tools } };
+      return { result: { content: [{ type: "text", text: "done" }] } };
+    },
+  };
+}
+
+test("relay: hides blocked tools (and the write tool on read-only runs)", async () => {
+  const names = async (writes) => (await createRelay({ upstream: fakeUpstream(), writes, pins: parsePins() })({ jsonrpc: "2.0", id: 1, method: "tools/list" })).result.tools.map((t) => t.name);
+  assert.deepEqual(await names(false), ["inspect_zapier_actions", "execute_zapier_read_action"]);
+  assert.deepEqual(await names(true), ["inspect_zapier_actions", "execute_zapier_read_action", "execute_zapier_write_action"]);
+});
+
+test("relay: forwards allowed calls with the pinned connection; refuses the rest without reaching Zapier; logs both", async () => {
+  const up = fakeUpstream(), logs = [];
+  const handle = createRelay({ upstream: up, writes: true, pins: parsePins(), log: (e) => logs.push(e) });
+  const ok = await handle({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "execute_zapier_write_action", arguments: { selected_api: "SearchieCLIAPI", action: "add_audience_tag", params: { tags: "x" } } } });
+  assert.equal(ok.result.content[0].text, "done");
+  assert.equal(up.calls.at(-1).params.arguments.connection_id, "66597108");
+  const before = up.calls.length;
+  const no = await handle({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "execute_zapier_write_action", arguments: { selected_api: "SearchieCLIAPI", connection_id: BRANDON_REAL } } });
+  assert.equal(no.result.isError, true);
+  assert.match(no.result.content[0].text, /safety relay/);
+  assert.equal(up.calls.length, before); // never forwarded
+  assert.deepEqual(logs.map((l) => (l.blocked ? "blocked" : "ok")), ["ok", "blocked"]);
+  assert.ok(!JSON.stringify(logs).includes('"x"')); // field values aren't logged
+  assert.equal(await handle({ jsonrpc: "2.0", method: "notifications/initialized" }), null);
+});

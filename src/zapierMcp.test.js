@@ -21,7 +21,11 @@ test("read: private config file (0600) with the URL, write tool blocked, cleanup
   const z = zapierMcpArgs("read", { env: ENV, tmpdir: os.tmpdir() });
   const file = z.args[z.args.indexOf("--mcp-config") + 1];
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { mcpServers: { zapier: { type: "http", url: ENV.ZAPIER_MCP_URL } } });
+  const cfg = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers.zapier;
+  assert.equal(cfg.type, "stdio");
+  assert.match(cfg.args[0], /zapierRelay\.js$/);
+  assert.equal(cfg.env.ZAPIER_MCP_URL, ENV.ZAPIER_MCP_URL); // only inside the private file
+  assert.equal(cfg.env.ZAPIER_RELAY_WRITES, "0");
   assert.ok(!z.args.join(" ").includes("t0k")); // the token never reaches the command line
   const blocked = z.args.slice(z.args.indexOf("--disallowedTools") + 1);
   assert.ok(blocked.includes(WRITE_TOOL));
@@ -32,6 +36,7 @@ test("read: private config file (0600) with the URL, write tool blocked, cleanup
 
 test("write: the write tool is allowed, reconfiguring tools stay blocked", () => {
   const z = zapierMcpArgs("write", { env: ENV });
+  assert.equal(JSON.parse(fs.readFileSync(z.args[z.args.indexOf("--mcp-config") + 1], "utf8")).mcpServers.zapier.env.ZAPIER_RELAY_WRITES, "1");
   const blocked = z.args.slice(z.args.indexOf("--disallowedTools") + 1);
   assert.ok(!blocked.includes(WRITE_TOOL));
   for (const t of ["enable_zapier_action", "write_code_action", "delete_zapier_skill", "auto_provision_mcp"]) assert.ok(blocked.includes(`mcp__zapier__${t}`), t);
