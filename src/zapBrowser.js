@@ -167,11 +167,17 @@ async function main(cmd, arg) {
   }
   if (cmd === "finish") {
     await stayOnOwnZap(st, page);
-    await page.getByRole("button", { name: /Untitled Zap/ }).first().click({ timeout: 8000 }).catch(() => {});
-    const input = page.locator('input[value="Untitled Zap"]').first();
-    if (await input.count()) { await input.fill(`DA test: ${st.name}`); await page.mouse.click(700, 500); await page.waitForTimeout(1500); }
-    const renamed = (await page.locator("body").innerText()).includes(`DA test: ${st.name}`);
-    return JSON.stringify({ zapId: st.zapId, name: renamed ? `DA test: ${st.name}` : "rename not confirmed", link: st.zapId ? `https://zapier.com/editor/${st.zapId}/draft` : null, state: "draft, off" });
+    const want = `DA test: ${st.name}`;
+    let renamed = (await page.locator("body").innerText()).includes(want);
+    if (!renamed) {
+      // the title opens a menu (Rename, Duplicate, …); Rename swaps in the asset-rename input
+      await page.getByRole("button", { name: /Untitled Zap/ }).first().click({ timeout: 8000 }).catch(() => {});
+      await page.getByRole("menuitem", { name: /^Rename$/ }).click({ timeout: 8000 }).catch(() => {});
+      const input = page.locator('input[name="asset-rename"]').first();
+      if (await input.count()) { await input.fill(want); await input.press("Enter"); await page.waitForTimeout(2000); }
+      renamed = (await page.locator("body").innerText()).includes(want);
+    }
+    return JSON.stringify({ zapId: st.zapId, name: renamed ? want : "rename not confirmed", link: st.zapId ? `https://zapier.com/editor/${st.zapId}/draft` : null, state: "draft, off" });
   }
   return "usage: start | new <name> | run <file.js> | shot <caption> | finish | stop";
 }
