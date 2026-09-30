@@ -26,6 +26,11 @@ const STALL_MS = Number(process.env.MIOVA_STALL_MS || 75 * 1000);
 // (that is what killed the Stripe build's first attempt). Give builds a much
 // longer silence budget; the EXEC_TIMEOUT hard cap still bounds a genuine hang.
 const EXEC_STALL = Number(process.env.MIOVA_EXEC_STALL_MS || 4 * 60 * 1000);
+// Zapier build runs (write mode): one zapBrowser `plan` call runs several editor
+// moves plus step tests and can take 1-2 minutes with no model output, which the
+// 75 s answer-mode window would kill and retry mid-build.
+const ZAPIER_STALL = Number(process.env.MIOVA_ZAPIER_STALL_MS || 3 * 60 * 1000);
+const ZAPIER_TIMEOUT = Number(process.env.MIOVA_ZAPIER_TIMEOUT_MS || 20 * 60 * 1000);
 const MAX_ATTEMPTS = Number(process.env.MIOVA_ATTEMPTS || 2);
 // Cap extended thinking — uncapped, the model reasoned for 3.6+ min on a build.
 // Research/answer get a moderate budget; execute (plan already made) gets little.
@@ -719,18 +724,19 @@ async function runMioVaAsk(text, opts = {}) {
     const ok = await ensureHomeTeam(process.env.MIO_BEARER_TOKEN, (m) => console.log(new Date().toISOString(), "[mioda]", m));
     if (!ok) throw new Error("team guard: refusing to run a write-capable job — could not confirm the token is on the home team");
   }
-  const thinkTokens = isExec ? EXEC_THINKING : MAX_THINKING;
-  const timeoutMs = isExec ? EXEC_TIMEOUT : TIMEOUT_MS;
-  const model = opts.model || pickModel(opts.mode, text);
-  const stallMs = isExec ? EXEC_STALL : STALL_MS;
-  // An execute-mode build cannot be done by a tool-less backup model, and a
-  // half-built sandbox is worse than a clean failure — so builds never fall back.
-  const noFallback = isExec;
-  const scope = DEEP_MODES.has(opts.mode) ? "engineer" : "desk";
   // Zapier MCP for asks about Zapier: writes only once the test account is confirmed
   // on its test team, otherwise read-only (zapierMcp.js). Relay modes don't need it.
   const zapier = opts.mode === "community" || opts.mode === "spy" ? "off"
     : await require("./zapierMcp").zapierModeFor({ text, surface: "ask", log: (m) => console.log(new Date().toISOString(), "[mioda]", m) });
+  const building = zapier === "write"; // may drive the Zapier editor (zapBrowser)
+  const thinkTokens = isExec ? EXEC_THINKING : MAX_THINKING;
+  const timeoutMs = isExec ? EXEC_TIMEOUT : building ? Math.max(TIMEOUT_MS, ZAPIER_TIMEOUT) : TIMEOUT_MS;
+  const model = opts.model || pickModel(opts.mode, text);
+  const stallMs = isExec ? EXEC_STALL : building ? Math.max(STALL_MS, ZAPIER_STALL) : STALL_MS;
+  // An execute-mode build cannot be done by a tool-less backup model, and a
+  // half-built sandbox is worse than a clean failure — so builds never fall back.
+  const noFallback = isExec;
+  const scope = DEEP_MODES.has(opts.mode) ? "engineer" : "desk";
   const run = runMioVaRaw(withLessons(buildAskPrompt(text, { mode: opts.mode }), scope), { ...opts, thinkTokens, timeoutMs, model, stallMs, fallbackText: text, noFallback, cwd: contextDirFor(opts.mode), zapier });
   if (!isExec) return run;
   // Always hand the token back, success or failure. The agent may switch teams
