@@ -1,0 +1,107 @@
+---
+name: "Zapier Builds"
+description: "How membership.io customers use Zapier and how to handle their requests: pick native vs webhooks vs Zapier, give an exact Zap recipe with our Zapier app's real trigger and action names, and diagnose broken Zaps. Use for any question mentioning Zapier, Make, webhooks, connecting a cart, CRM or email tool, granting hub access after an outside purchase, removing access on cancel, or 'how do I build X' that membership.io doesn't do natively. When the Zapier MCP is connected, prototype the Zap in our sandbox before answering. Triggers: zapier, zap, make.com, webhook, thrivecart, kajabi, kit, convertkit, activecampaign, flodesk, gohighlevel, samcart, paypal, external cart, grant access after purchase, remove access on cancel."
+---
+
+# Zapier Builds
+
+Customers use Zapier to glue membership.io to the tools we don't replace: their checkout, their email tool, their CRM. Most requests are one of four builds or one of six breakages. Answer with exact steps they can follow; never build in the customer's own accounts.
+
+## What customers actually ask
+
+From 549 HubSpot tickets that are really about Zapier (2023 to Sep 2026):
+
+- **Direction:** about 3 in 4 Zaps bring people **in** (a purchase elsewhere grants hub access). The rest send new members **out** to an email tool or CRM, and that share is growing (none in 2023, 18 in 2025).
+- **Apps:** Kit (ConvertKit) 71, Stripe 54, ThriveCart 49, ActiveCampaign 23, PayPal 21, Kajabi 20, GoHighLevel 16, Flodesk 15, Keap 12. Then Zoom, Make.com, Shopify, MailerLite, Mailchimp, SamCart, WooCommerce, ClickFunnels, Google Sheets, Digistore24, Ontraport, Kartra.
+- **Request types:** a Zap stopped working (34%), a trigger or action we don't have (17%), general how-to (14%), hub access after an outside purchase, pre-sales "do you work with X?", new members to an email tool, then tags, removing access on cancel or refund, and migrations.
+
+## Step 1: pick the right tool before building anything
+
+1. **Stripe only?** Recommend native **Payments** instead. The external-cart guide says Stripe users should set up Payments because it removes the need for Zapier.
+2. **Scale plan and the event exists as a webhook?** Webhooks work without Zapier's per-task cost (Account Settings > Developers > Webhooks). **Scale only:** confirm the plan in Chargebee before offering. Events: `hub.audience.added`, `hub.audience.removed` (fires only when someone is fully detached from the hub, not on a subscription change), `hub.audience.onboarding_completed`, `audience.created/updated/deleted/restored`, `audience.activity.added`, `segment.audience.added/removed`, and hub, folder and file create/update/delete/restore events.
+3. **Otherwise use Zapier** with our app, listed in Zapier as **Membership.io**.
+4. **No trigger or action for it?** Say so plainly and log the feature request. Tickets show customers told "Zapier can do that" when no matching trigger existed; don't repeat that.
+
+## Our Zapier app
+
+Verified from Zapier's app page (zapier.com/apps/membershipio) on 2026-09-30. Zapier still says **Audience** where membership.io now says **Contact**; explain that once in a reply.
+
+**Triggers (18):** New Audience, New Audience Tag, New Audience Activity, New Attribute, Hub Onboarding Completed, New Achievement, New achievement to audience, New Hub, New Playlist, New Playlist to Hub, New File, File Processed, New File Tag, New File to Playlist, New Folder, New Folder to Playlist, New Tag to Playlist, New Widget or Plugin.
+
+**Searches (2):** Find Audience, Find or Add Audience.
+
+**Actions (16):** Add or Update Audience, Add Hub Access, Remove Hub Access, Add Audience Tag, Remove Audience Tag, Delete Audience, Add Achievement, Remove Achievement(s) From an Audience, Add File, Add File Tag, Add File(s) to Playlist, Remove File(s) From a Playlist, Add Folder(s) to Playlist, Remove Folder(s) From a Playlist, Add Tag(s) to Playlist, Remove Tag(s) From a Playlist.
+
+## The four common builds
+
+### A. Purchase in another tool gives hub access (the most common)
+
+Carts: ThriveCart, Kajabi, PayPal, SamCart, Shopify, WooCommerce, GoHighLevel, Keap, or Stripe when they won't use Payments.
+
+1. The checkout must collect **first name, last name and email** (phone optional).
+2. **Trigger:** the cart's "new successful purchase" event. The name varies by cart; don't invent one. Look it up (or check it through the MCP) before naming it. For Stripe, our CRM article names New Payment, Checkout Session Completed and New Subscription.
+3. **Action:** Membership.io > **Add or Update Audience**:
+   - **Email:** required. A Zap without valid email data fails.
+   - **Name:** first name, a space, last name (otherwise it imports as "FirstnameLastname").
+   - **Hubs:** pick one or more.
+   - **Email Hub Login?:** **Yes**, so the member gets their access email right away.
+   - **Tags:** optional.
+4. Test with real data, then Publish.
+
+Always use **Add or Update Audience** for contact Zaps. It creates or updates the contact and grants hub access in one step. **Add Hub Access** and **Find Audience** are the usual wrong picks behind "added but no email" and "nothing happened".
+
+### B. Cancel or refund removes access
+
+- There is **no cancellation trigger from membership.io**; the event must come from the cart. For Stripe that's **Canceled Subscription**; for others, the cart's cancel or refund trigger, if it has one.
+- **Action:** Membership.io > **Remove Hub Access**. Add **Remove Audience Tag** if they tag by status.
+- Removal happens when the Zap runs, so an immediate cancel removes access immediately. If they want access to last until the paid period ends, the cart's end-of-term event is the trigger, if the cart has one.
+
+### C. New member goes to an email tool or CRM
+
+For Kit, ActiveCampaign, Flodesk, MailerLite, Mailchimp or HubSpot:
+
+- **Trigger:** Membership.io > **New Audience**, or **Hub Onboarding Completed** if they want people who finished onboarding.
+- **Action:** the email tool's "add or update subscriber" step, plus a tag.
+- **Known gap:** New Audience is account-wide, not per hub (15 tickets, latest Mar 2026). If they need one hub only, look at the trigger's test data. If it carries the hub, add a Zapier **Filter** step; if not, say it can't be scoped and suggest tagging members per hub in build A instead.
+- **Stripe-billed members:** our recommended workflow is Stripe > Zapier > CRM, with membership.io handling only hub access (help: "Recommended CRM and email automation workflow").
+
+### D. Tags
+
+**Add Audience Tag** and **Remove Audience Tag**, or tags inside Add or Update Audience. Tags are for grouping contacts; attributes are profile data (help: "Contact Tags vs Contact/Member Attributes").
+
+## Broken Zap playbook (34% of Zapier tickets)
+
+Ask for the three screenshots from "Resolve Zap issues": the **error**, the **Test trigger**, and the action's **Configure** tab. Then check these in order:
+
+1. **Wrong action**, e.g. Add Hub Access or Find Audience (sometimes it even tries to create a hub): switch to **Add or Update Audience**. This is the most common fix.
+2. **Member added but no welcome or login email** (33 tickets): set **Email Hub Login?** to Yes and send a name. A 2023 reply confirmed no email goes out when the Zap sends an email without a name.
+3. **Zapier says success but nothing landed** (45 tickets): check the member in membership.io first (how they got added). Zapier logged an issue on 2026-01-19 where Add or Update Audience returned "unauthenticated" but Zapier showed the step as a success, so reconnect the Membership.io connection (App connections) and re-test. If it still shows success with no data, escalate with the Zap history and the member's email.
+4. **"Unauthenticated" or "auth has expired"** (23 tickets): reconnect the Membership.io connection. Waves came from Zapier's Nov 2023 app-version notices and the Sept 4, 2024 Searchie to membership.io rebrand.
+5. **Timeouts, "did not respond in time" or server errors** (18 tickets): replay the run from Zap history. If it repeats, or several customers hit it at once, escalate as ours.
+6. **Duplicates, wrong hub, or it fired for people who didn't pay** (16 tickets): check the trigger is the successful-purchase event (not checkout started), plus the Hubs field and the email mapping.
+
+## Known gaps: don't promise these
+
+- A trigger limited to one hub (see build C).
+- Onboarding answers or profile fields in trigger data. Hub Onboarding Completed data is missing the answers (Zapier issue, Jun 2026); New Attribute exists, so test its data before relying on it.
+- A purchase or tier trigger from membership.io, and a cancellation trigger (those come from the cart).
+- Course completion. New Achievement and New Audience Activity exist, but customers have asked for more (for example, email on New Audience Activity, Zapier issue Mar 2026). Test the payload before promising.
+- **Customers who want to avoid Zapier's per-task cost** (28 tickets): webhooks on Scale (Step 1), or Make.com listening to those webhooks. Don't promise an API or a native integration that doesn't exist.
+
+## Building with the Zapier MCP (when it's connected)
+
+- Our Zapier account is a **sandbox**: test-mode Stripe (the "Membership.io Team" test account) and test hubs only. Never touch a customer's Zapier, hub or data from it.
+- Use it to **prove the recipe before answering**: build the Zap, run the test trigger, and confirm the fields and the action's result (for example, the contact appears with hub access and the email setting you described). Then give the customer the steps; don't hand over a Zap. We're support, not done-for-you, so they build it in their account.
+- If the test shows the recipe doesn't work (a missing field, a gap above), say so and give the workaround instead of the recipe.
+
+## How to write the answer
+
+- Numbered steps using the exact Zapier names above (trigger, action, field names).
+- One line on why, if they picked the wrong tool (for example, Stripe users should use Payments).
+- Link the matching help article:
+  - https://help.membership.io/connecting-to-zapier
+  - https://help.membership.io/connect-your-external-shopping-cart-with-zapier
+  - https://help.membership.io/resolve-zap-issues
+  - https://help.membership.io/recommended-crm-and-email-automation-workflow
+  - https://help.membership.io/use-webhooks-to-notify-third-party-apps-of-events-in-your-account
+- For a broken Zap, ask for the three screenshots if you don't have them.
