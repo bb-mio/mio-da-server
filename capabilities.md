@@ -416,6 +416,18 @@ curl -s -m 90 -X POST http://127.0.0.1:8790/write -H 'Content-Type: application/
   that hub. **Both are normal** — report "not a member of X, nothing to change" and do the other hub.
 - Only ever turn notifications **off** by this route. Re-enabling is a human decision.
 
+### Zapier — test a recipe, and build + test a Zap in OUR Zapier (test accounts only) ✅ desk + deep
+For any "how do I build / can you build / test this Zap" ask. Read the **Zapier Builds** skill first:
+`/Users/brandon/mio-da-server/mio-va/zapier/SKILL.md` (recipes, broken-Zap playbook, and the zapBrowser moves).
+- **Zapier MCP** (tools named `mcp__zapier__*`, only on runs that mention Zapier/Zap/Make/webhooks): sample a
+  trigger's data, run an action. A safety relay pins every app to its TEST connection (Membership.io =
+  team+scraper on test team 86888; Google Forms/Sheets = team@ and only the DA test form/sheet).
+- **zapBrowser** (`node src/zapBrowser.js start | new | plan | do | shot | finish | stop`): builds and tests the
+  Zap in Zapier's editor with Brandon's saved login. This is a **desk task, not a hub build**: do it here,
+  don't send it to the build surface. If `start` says `refused`, the run is read-only (no write tool): say so
+  and give the recipe instead.
+- Never: the customer's own Zapier, Brandon's real accounts, publishing or switching a Zap on.
+
 ### Impersonate a member — view-only, cross-team ✅ desk + deep
 See what any member actually sees, by minting a one-time magic link and screenshotting the hub AS them
 (no password). **Own-team / sandbox members only** — for a DIFFERENT customer's team the bearer mint 403s

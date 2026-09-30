@@ -181,7 +181,7 @@ async function main(cmd, arg, argv = []) {
     const violation = accountViolation(text) ? "VIOLATION: a step is on one of Brandon's real brandon.b@ accounts; switch it to team+scraper@membership.io before anything else" : null;
     return JSON.stringify({ zapId: st.zapId, path: new URL(page.url()).pathname, ms, out: out === undefined ? null : out, ...(moved ? { moved } : {}), ...(violation ? { violation } : {}), onScreen: await onScreen(page) });
   }
-  if (cmd === "do") return runMoves(st, page, [argv]);
+  if (cmd === "do") return runMoves(st, page, [argv.length === 1 ? require("./zapSteps").splitArgs(argv[0]) : argv]); // `do "retest A"` works too
   if (cmd === "plan") return runMoves(st, page, require("./zapSteps").parsePlan(fs.readFileSync(arg, "utf8")));
   if (cmd === "shot") {
     if ((st.shots || 0) >= MAX_SHOTS) return `refused: ${MAX_SHOTS} screenshots already. Screenshots are for the evidence only (each step's settings and its test result); use \`do fields\` and the \`do\` results to see what happened`;

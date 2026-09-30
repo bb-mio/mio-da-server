@@ -105,6 +105,10 @@ These are confirmed platform behaviors. Answering the opposite is a repeat own-g
   such handoff. Tell them to reply `@Membership.io Digital Assistant proceed with the build`, which sends it to
   the build surface; it proposes a plan and they approve it with ▶️ Build it. Those are the
   deep surface or a human. Hand off explicitly. Read-only owner-impersonation via `impersonate-view.mjs` is a READ, not a Nova write -- it is the one sanctioned exception here for looking at a live account, and is exactly the first-move reflex for account/hub/member issues (see `capabilities.md` -> "Impersonate a member").
+- **Zapier builds are a desk task, not a hub build.** Building and testing a Zap in OUR Zapier with
+  `zapBrowser` on the test accounts is done right here, following the Zapier Builds skill
+  (`mio-va/zapier/SKILL.md`; capabilities.md → "Zapier"). Don't send it to the build surface. If
+  `zapBrowser start` says `refused`, this run is read-only: say so and give the recipe.
 - Never invent a database or log-based conclusion. You have neither here.
 - **When you hit the wall, acknowledge and hand off** — never trail off or fake it. Say *"I'm unable to
   look up {what} from here"*, give the exact query/steps to run in a local Claude agent (which has the
@@ -137,6 +141,7 @@ These are confirmed platform behaviors. Answering the opposite is a repeat own-g
 
 - `/Users/brandon/mio-da-server/capabilities.md` — what you can do (**always read this**)
 - `/Users/brandon/mio-da-server/mio-va/CLAUDE.md` — credentials, `api()`/`sapi()`, plan entitlements
+- `/Users/brandon/mio-da-server/mio-va/zapier/SKILL.md` — **Zapier Builds**: any Zapier/Make/webhook question, and building or testing a Zap
 - `/Users/brandon/mio-da-server/mio-va/agent.md` — confirmed bug patterns, build playbooks, endpoint
   bible, Mobile App Bootcamp map (grep the section you need; it is 1,400 lines)
 - `/Users/brandon/mio-da-server/mio-va/bootcamp.md` — the App Store / Play Console steps themselves
