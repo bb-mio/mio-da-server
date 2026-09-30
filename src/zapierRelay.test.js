@@ -24,7 +24,7 @@ test("policy: read-only runs refuse writes; unpinned apps refused; blocked tools
   const pins = parsePins('{"GoogleFormsCLIAPI":"777"}');
   assert.deepEqual(pins.GoogleFormsCLIAPI, ["777"]);
   assert.deepEqual(pins.SearchieCLIAPI, ["66597108", "66597109"]); // defaults kept
-  assert.equal(decideCall("execute_zapier_read_action", { selected_api: "GoogleFormsCLIAPI" }, { pins }).args.connection_id, "777");
+  assert.equal(decideCall("execute_zapier_read_action", { selected_api: "GoogleFormsCLIAPI", params: { form: "1Z9zqQILFLYMuneb4U34PeO3HRdJwtx4pFWiXKhgYRCw" } }, { pins }).args.connection_id, "777");
 });
 
 function fakeUpstream() {
@@ -70,7 +70,18 @@ test("policy: Google Forms calls may only touch the DA test form", () => {
   assert.equal(decideCall("execute_zapier_read_action", raw(`https://forms.googleapis.com/v1/forms/${TEST}`), { pins }).ok, true);
   assert.equal(decideCall("execute_zapier_write_action", raw(`https://forms.googleapis.com/v1/forms/${TEST}:batchUpdate`, "POST"), { pins, writes: true }).ok, true);
   assert.match(decideCall("execute_zapier_read_action", raw(`https://forms.googleapis.com/v1/forms/${OTHER}/responses`), { pins }).why, /not a DA test form/);
-  assert.match(decideCall("execute_zapier_read_action", raw("https://forms.googleapis.com/v1/forms"), { pins }).why, /specific allowed form/);
+  assert.match(decideCall("execute_zapier_read_action", raw("https://forms.googleapis.com/v1/forms"), { pins }).why, /must name the DA.s test form/);
   assert.match(decideCall("execute_zapier_read_action", { selected_api: "GoogleFormsCLIAPI", action: "new_response", params: { form: OTHER } }, { pins }).why, /not a DA test form/);
   assert.equal(decideCall("execute_zapier_read_action", { selected_api: "GoogleFormsCLIAPI", action: "new_response", params: { form: TEST } }, { pins }).ok, true);
+});
+
+test("policy: Google Sheets calls may only touch the DA test spreadsheet (no creating, finding or other sheets)", () => {
+  const pins = parsePins('{"GoogleSheetsV2CLIAPI":["111"]}');
+  const SHEET = "1GQRd4K_UdqjLOevK5udjvWC3bpZy41upb1etTNYme0w", OTHER = "1XyZrealCustomerSheet00000000000000000000000";
+  const call = (params, action = "_zap_raw_request") => decideCall("execute_zapier_write_action", { selected_api: "GoogleSheetsV2CLIAPI", action, params }, { pins, writes: true });
+  assert.equal(call({ url: `https://sheets.googleapis.com/v4/spreadsheets/${SHEET}/values/N1?valueInputOption=USER_ENTERED`, method: "PUT" }).ok, true);
+  assert.equal(call({ spreadsheet: SHEET, worksheet: "Form Responses 1" }, "update_row").ok, true);
+  assert.match(call({ url: `https://sheets.googleapis.com/v4/spreadsheets/${OTHER}/values/A1` }).why, /not a DA test spreadsheet/);
+  assert.match(call({ title: "New sheet" }, "create_spreadsheet").why, /must name the DA.s test spreadsheet/);
+  assert.equal(call({ spreadsheet: SHEET }, "x").args.connection_id, "111");
 });

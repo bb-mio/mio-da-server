@@ -6,7 +6,7 @@
 // ZAPIER_PINS (optional JSON), ZAPIER_RELAY_LOG (optional audit file).
 const fs = require("fs");
 const readline = require("readline");
-const { decideCall, parsePins, parseFormIds, BLOCKED, WRITE } = require("./zapierPolicy");
+const { decideCall, parsePins, parseFormIds, parseSheetIds, BLOCKED, WRITE } = require("./zapierPolicy");
 
 function createUpstream(url, fetchImpl = fetch) {
   let session = null, id = 0, ready = null;
@@ -33,7 +33,7 @@ function createUpstream(url, fetchImpl = fetch) {
   return { init, rpc };
 }
 
-function createRelay({ upstream, writes, pins, formIds, log = () => {} }) {
+function createRelay({ upstream, writes, pins, formIds, sheetIds, log = () => {} }) {
   const hidden = (name) => BLOCKED.has(name) || (!writes && name === WRITE);
   return async function handle(msg) {
     const reply = (result) => ({ jsonrpc: "2.0", id: msg.id, result });
@@ -53,7 +53,7 @@ function createRelay({ upstream, writes, pins, formIds, log = () => {} }) {
       }
       if (msg.method === "tools/call") {
         const { name, arguments: args } = msg.params || {};
-        const d = decideCall(name, args || {}, { writes, pins, ...(formIds ? { formIds } : {}) });
+        const d = decideCall(name, args || {}, { writes, pins, ...(formIds ? { formIds } : {}), ...(sheetIds ? { sheetIds } : {}) });
         const app = (args && args.selected_api) || "";
         if (!d.ok) {
           log({ tool: name, app, action: args && args.action, blocked: d.why });
@@ -76,7 +76,7 @@ if (require.main === module) {
   if (!url) { process.stderr.write("zapier-relay: ZAPIER_MCP_URL missing\n"); process.exit(1); }
   const logFile = process.env.ZAPIER_RELAY_LOG;
   const log = (entry) => { if (logFile) { try { fs.appendFileSync(logFile, JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n", { mode: 0o600 }); } catch {} } };
-  const handle = createRelay({ upstream: createUpstream(url), writes: process.env.ZAPIER_RELAY_WRITES === "1", pins: parsePins(process.env.ZAPIER_PINS), formIds: parseFormIds(process.env.ZAPIER_FORM_IDS), log });
+  const handle = createRelay({ upstream: createUpstream(url), writes: process.env.ZAPIER_RELAY_WRITES === "1", pins: parsePins(process.env.ZAPIER_PINS), formIds: parseFormIds(process.env.ZAPIER_FORM_IDS), sheetIds: parseSheetIds(process.env.ZAPIER_SHEET_IDS), log });
   const rl = readline.createInterface({ input: process.stdin });
   rl.on("line", async (line) => {
     if (!line.trim()) return;

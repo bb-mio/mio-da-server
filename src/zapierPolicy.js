@@ -23,25 +23,33 @@ function parsePins(json) {
   return out;
 }
 
-// Within a pinned account, the only Google Forms the DA may touch (team@ also owns
-// real forms with real responses). Override with ZAPIER_FORM_IDS='["id1","id2"]'.
+// Within a pinned Google account, the only files the DA may touch (team@ also owns
+// real forms and sheets with real data). Every Google Forms / Sheets call must name
+// an allowed file: in a raw API URL or a file field. Overrides: ZAPIER_FORM_IDS,
+// ZAPIER_SHEET_IDS (JSON arrays).
 const DEFAULT_FORM_IDS = ["1Z9zqQILFLYMuneb4U34PeO3HRdJwtx4pFWiXKhgYRCw"];
+const DEFAULT_SHEET_IDS = ["1GQRd4K_UdqjLOevK5udjvWC3bpZy41upb1etTNYme0w"]; // the test form's linked responses sheet
 const parseFormIds = (json) => (json ? [].concat(JSON.parse(json)).map(String) : [...DEFAULT_FORM_IDS]);
+const parseSheetIds = (json) => (json ? [].concat(JSON.parse(json)).map(String) : [...DEFAULT_SHEET_IDS]);
 
-// Google Forms calls must name an allowed form: a raw API URL (/forms/<id>) or a
-// `form` field. Nothing else in team@'s Drive is reachable.
-function formRefusal(args, formIds) {
+const FILE_RULES = {
+  GoogleFormsCLIAPI: { kind: "form", url: /\/forms\/([A-Za-z0-9_-]{20,})/g, fields: ["form", "form_id", "formId"] },
+  GoogleSheetsV2CLIAPI: { kind: "spreadsheet", url: /\/spreadsheets\/(?:d\/)?([A-Za-z0-9_-]{20,})/g, fields: ["spreadsheet", "spreadsheet_id", "spreadsheetId"] },
+};
+
+function fileRefusal(api, args, allowed) {
+  const rule = FILE_RULES[api];
+  if (!rule) return null;
   const p = args.params || {};
-  const ids = [...String(p.url || "").matchAll(/\/forms\/([A-Za-z0-9_-]{20,})/g)].map((m) => m[1]);
-  if (p.form) ids.push(String(p.form));
-  if (p.url && !ids.length) return `raw Google Forms requests must target a specific allowed form (${formIds.join(", ")})`;
-  if (!ids.length && /_raw_request$/.test(String(args.action || ""))) return "raw Google Forms requests need a form URL";
-  const bad = ids.filter((id) => !formIds.includes(id));
-  return bad.length ? `form ${bad.join(", ")} is not a DA test form (allowed: ${formIds.join(", ")})` : null;
+  const ids = [...String(p.url || "").matchAll(rule.url)].map((m) => m[1]);
+  for (const f of rule.fields) if (p[f]) ids.push(String(p[f]));
+  if (!ids.length) return `${api} calls must name the DA's test ${rule.kind} (${allowed.join(", ")})`;
+  const bad = ids.filter((id) => !allowed.includes(id));
+  return bad.length ? `${rule.kind} ${bad.join(", ")} is not a DA test ${rule.kind} (allowed: ${allowed.join(", ")})` : null;
 }
 
 // { ok: true, args } (args with the pinned connection filled in) or { ok: false, why }.
-function decideCall(name, args = {}, { writes = false, pins = DEFAULT_PINS, formIds = DEFAULT_FORM_IDS } = {}) {
+function decideCall(name, args = {}, { writes = false, pins = DEFAULT_PINS, formIds = DEFAULT_FORM_IDS, sheetIds = DEFAULT_SHEET_IDS } = {}) {
   if (BLOCKED.has(name)) return { ok: false, why: `${name} is not available to the DA` };
   if (name === WRITE && !writes) return { ok: false, why: "this run is read-only" };
   if (name !== WRITE && name !== READ) return { ok: true, args };
@@ -51,8 +59,9 @@ function decideCall(name, args = {}, { writes = false, pins = DEFAULT_PINS, form
   if (args.connection_id != null && !allowed.includes(String(args.connection_id))) {
     return { ok: false, why: `connection ${args.connection_id} is not a test connection for ${api} (allowed: ${allowed.join(", ")})` };
   }
-  if (api === "GoogleFormsCLIAPI") { const why = formRefusal(args, formIds); if (why) return { ok: false, why }; }
+  const files = api === "GoogleFormsCLIAPI" ? formIds : api === "GoogleSheetsV2CLIAPI" ? sheetIds : null;
+  if (files) { const why = fileRefusal(api, args, files); if (why) return { ok: false, why }; }
   return { ok: true, args: { ...args, connection_id: String(args.connection_id != null ? args.connection_id : allowed[0]) } };
 }
 
-module.exports = { decideCall, parsePins, parseFormIds, BLOCKED, WRITE, READ, DEFAULT_PINS, DEFAULT_FORM_IDS };
+module.exports = { decideCall, parsePins, parseFormIds, parseSheetIds, BLOCKED, WRITE, READ, DEFAULT_PINS, DEFAULT_FORM_IDS, DEFAULT_SHEET_IDS };

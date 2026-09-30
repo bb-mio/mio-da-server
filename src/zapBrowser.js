@@ -40,7 +40,7 @@ function checkCode(code) {
 }
 
 // Brandon's real accounts: membership.io/Searchie logins and his personal Gmail.
-const accountViolation = (text) => /(brandon\.b@(membership|searchie)\.io|br\.boualavong@gmail\.com)(\s+#\d+)?\s+Used in/i.test(String(text || ""));
+const accountViolation = (text) => /(brandon\.b@(membership|searchie)\.io|br\.boualavong@gmail\.com)(\s+#\d+)?(\s+\(Legacy\))?\s+Used in/i.test(String(text || ""));
 
 // ZAP_SHOT lines the worker uploads; only files this tool wrote.
 function extractZapShots(text) {
