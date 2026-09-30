@@ -85,4 +85,27 @@ function slackifyLinks(md) {
   return s;
 }
 
-module.exports = { fmtDate, fmtDateLong, relativeAge, excerpt, cleanBody, slackifyLinks, MAX_BODY };
+// A reply as a Slack quote (every line "> "), as many section blocks as it
+// needs: a section's text caps at 3000 chars, and a single .slice() cut long
+// suggested replies off mid-word. Splits at line breaks; one line longer than a
+// whole section breaks at a space.
+function quoteSections(text, max = 2900) {
+  const chunks = [];
+  let cur = "";
+  const flush = () => { if (cur) chunks.push(cur); cur = ""; };
+  for (let line of String(text).split("\n").map((l) => "> " + l)) {
+    while (line.length > max) {
+      let cut = line.lastIndexOf(" ", max);
+      if (cut <= 2) cut = max;
+      flush();
+      chunks.push(line.slice(0, cut));
+      line = "> " + line.slice(cut).replace(/^ /, "");
+    }
+    if (cur && cur.length + 1 + line.length > max) flush();
+    cur = cur ? `${cur}\n${line}` : line;
+  }
+  flush();
+  return chunks.map((t) => ({ type: "section", text: { type: "mrkdwn", text: t } }));
+}
+
+module.exports = { fmtDate, fmtDateLong, relativeAge, excerpt, cleanBody, slackifyLinks, quoteSections, MAX_BODY };

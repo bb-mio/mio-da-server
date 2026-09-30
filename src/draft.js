@@ -4,7 +4,7 @@
 
 const { runMioVaForTicket, extractReply, stripMarkdown, humanizeReply } = require("./mioVaRunner");
 const { extractPreviewUrls, extractClickShots, extractImpersonations, mintMagicLink, captureUrl } = require("./screenshot");
-const { slackifyLinks } = require("./format");
+const { slackifyLinks, quoteSections } = require("./format");
 const { createEvidenceLog } = require("./evidence");
 const { runReviewLoop } = require("./reviewLoop");
 
@@ -26,12 +26,12 @@ function analysisPart(draft) {
   return (m ? s.slice(0, m.index) : s).trim();
 }
 
-// The customer-facing reply as a Slack quote block (">"), humanized + flattened
-// to clean plain text that pastes straight into an email/ticket reply.
+// The customer-facing reply as a Slack quote (">"), humanized + flattened to
+// clean plain text that pastes straight into an email/ticket reply. Several
+// sections when it's long, so nothing is cut off (quoteSections).
 function replyQuote(draft) {
   const reply = humanizeReply(stripMarkdown(extractReply(draft))).trim() || "(no reply)";
-  const quoted = reply.split("\n").map((l) => "> " + l).join("\n").slice(0, 2900);
-  return { type: "section", text: { type: "mrkdwn", text: quoted } };
+  return quoteSections(reply);
 }
 
 async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraContext, statusTs: preStatusTs }) {
@@ -96,7 +96,7 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
       blocks: [
         { type: "markdown", text: slackifyLinks(analysisPart(draft)).slice(0, 8000) },
         { type: "context", elements: [{ type: "mrkdwn", text: "✍️ *Suggested reply* — copy from the quote below:" }] },
-        replyQuote(draft),
+        ...replyQuote(draft),
         draftActions(ticket.id),
       ],
     });

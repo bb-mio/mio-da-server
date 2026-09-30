@@ -8,7 +8,7 @@ require("./env");
 
 const { createSlackClient } = require("./slackClient");
 const { runMioVaAsk, offersDraft, humanizeReply } = require("./mioVaRunner");
-const { slackifyLinks } = require("./format");
+const { slackifyLinks, quoteSections } = require("./format");
 const { escalateButton } = require("./escalate");
 const usage = require("./usage");
 const { createEvidenceLog } = require("./evidence");
@@ -177,10 +177,9 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
         store.close();
       } catch (e) { log("draft store failed: " + e.message); }
       const reply = humanizeReply(md).trim() || "(no reply)";
-      const quoted = reply.split("\n").map((l) => "> " + l).join("\n").slice(0, 2900);
       await slack.post({ text: "Mio DA draft", thread_ts, blocks: [
         { type: "section", text: { type: "mrkdwn", text: "✍️ *Draft customer reply* — review, then Copy:" } },
-        { type: "section", text: { type: "mrkdwn", text: quoted } },
+        ...quoteSections(reply), // several sections if long: never cut off
         { type: "actions", elements: [
           { type: "button", text: { type: "plain_text", text: "📋 Copy reply", emoji: true }, action_id: "copy_reply", value: thread_ts, style: "primary" },
           { type: "button", text: { type: "plain_text", text: "💬 Add context", emoji: true }, action_id: "va_add_ctx", value: `draft:${thread_ts}` },
