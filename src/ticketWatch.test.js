@@ -174,21 +174,23 @@ test("run: every post turns link previews off (a Slack permalink preview renders
   assert.equal(w.posts[0].unfurl, false);
 });
 
+const FRI_0900 = Date.parse("2026-09-25T13:00:00Z"); // a full business day before MON_0900
+
 test("customer waiting on us: one ping per unanswered stretch (first message after our last reply)", () => {
-  const out = { id: "o1", inbound: false }, in1 = { id: "i1", inbound: true, text: "Still broken" }, in2 = { id: "i2", inbound: true, text: "Also tried Edge" };
+  const out = { id: "o1", inbound: false }, in1 = { id: "i1", inbound: true, text: "Still broken", ts: FRI_0900 }, in2 = { id: "i2", inbound: true, text: "Also tried Edge", ts: FRI_0900 };
   const base = { ticket: ticket(), now: at(MON_0900), slaRes: res("ok") };
   const d1 = decide({ ...base, state: {}, emails: [out, in1] });
   assert.deepEqual(types(d1), ["waiting"]);
   assert.equal(d1.actions[0].first.id, "i1");
   assert.deepEqual(types(decide({ ...base, state: d1.state, emails: [out, in1] })), []); // same stretch
   assert.deepEqual(types(decide({ ...base, state: d1.state, emails: [out, in1, in2] })), []); // they wrote again before we replied
-  const out2 = { id: "o2", inbound: false }, in3 = { id: "i3", inbound: true, text: "One more question" };
+  const out2 = { id: "o2", inbound: false }, in3 = { id: "i3", inbound: true, text: "One more question", ts: FRI_0900 };
   assert.deepEqual(types(decide({ ...base, state: d1.state, emails: [out, in1, in2, out2, in3] })), ["waiting"]); // we replied, then they wrote
   assert.deepEqual(types(decide({ ...base, state: {}, emails: [out] })), []); // ball is with them
 });
 
 test("waiting ping: not for a thank-you, not escalated, not outside our court; an SLA ping in the same pass covers it", () => {
-  const e = [{ id: "o1", inbound: false }, { id: "i1", inbound: true, text: "x" }];
+  const e = [{ id: "o1", inbound: false }, { id: "i1", inbound: true, text: "x", ts: FRI_0900 }];
   assert.deepEqual(types(decide({ ticket: ticket(), state: {}, now: at(MON_0900), emails: e, thankYou: { match: true, text: "thanks" }, slaRes: res("ok"), autoclose: "off" })), []);
   assert.deepEqual(types(decide({ ticket: ticket(), state: {}, now: at(MON_0900), emails: e, escalation: { source: "stage", where: "x" }, slaRes: res("ok") })), []);
   assert.deepEqual(types(decide({ ticket: ticket({ stageName: "Waiting on contact" }), state: {}, now: at(MON_0900), emails: e, slaRes: null })), []);
@@ -235,4 +237,16 @@ test("run: a ticket marked as spam gets no 'customer waiting' ping; the SLA ping
   assert.equal(w.posts[0].thread_ts, "9.9");
   assert.match(w.posts[0].text, /SLA breach/);
   assert.equal(JSON.parse(w.meta.get("watch:8")).waitingFor, "i"); // recorded: not re-checked every pass
+});
+
+test("waiting ping waits for 1 business hour (Karen Monroe was pinged 4 minutes after writing, 2026-09-30)", () => {
+  const e = (iso) => [{ id: "o1", inbound: false }, { id: "i1", inbound: true, text: "x", ts: Date.parse(iso) }];
+  const now = at("2026-09-30T14:37:00Z"); // Wed 10:37 ET
+  const soon = decide({ ticket: ticket(), state: {}, now, emails: e("2026-09-30T14:33:00Z"), slaRes: res("ok") }); // 10:33, 4 min ago
+  assert.deepEqual(types(soon), []);
+  assert.equal(soon.state.waitingFor, undefined); // not recorded: it pings once the hour is up
+  assert.deepEqual(types(decide({ ticket: ticket(), state: {}, now: at("2026-09-30T15:33:00Z"), emails: e("2026-09-30T14:33:00Z"), slaRes: res("ok") })), ["waiting"]); // 11:33
+  // An after-hours email: the hour counts from 9 AM, so Tue 6:28 PM pings Wed 10:00.
+  assert.deepEqual(types(decide({ ticket: ticket(), state: {}, now: at("2026-09-30T13:59:00Z"), emails: e("2026-09-29T22:28:00Z"), slaRes: res("ok") })), []);
+  assert.deepEqual(types(decide({ ticket: ticket(), state: {}, now: at("2026-09-30T14:00:00Z"), emails: e("2026-09-29T22:28:00Z"), slaRes: res("ok") })), ["waiting"]);
 });

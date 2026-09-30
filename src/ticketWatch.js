@@ -6,6 +6,7 @@
 const sla = require("./sla");
 
 const REPING_HOURS = Number(process.env.SLA_REPING_BUSINESS_HOURS || 4);
+const WAITING_BUSINESS_MINUTES = Number(process.env.TICKET_WAITING_BUSINESS_MINUTES || 60);
 
 // Pure: what should happen to this ticket now? Returns { actions, state }.
 // Order matters: escalated → nothing else; a thank-you close → no SLA ping.
@@ -50,16 +51,19 @@ function decide({ ticket, state = {}, now, escalation = null, emails = [], thank
   }
 
   // A customer message waiting on us pings the owner once per unanswered stretch
-  // (their first message after our last reply), at the first pass inside posting
-  // hours, whatever the SLA says (Brandon, 2026-09-30). An SLA ping in the same
-  // pass covers it; a thank-you needs no reply.
+  // (their first message after our last reply), whatever the SLA says (Brandon,
+  // 2026-09-30), once they've waited WAITING_BUSINESS_MINUTES (a ping 4 minutes
+  // after Karen Monroe wrote was "way too soon"). An SLA ping in the same pass
+  // covers it; a thank-you needs no reply.
   const w = waitingStretch(emails);
-  if (w && w.first.id !== state.waitingFor && !(thankYou && thankYou.match)) {
+  if (w && w.first.id !== state.waitingFor && !(thankYou && thankYou.match) && waitedBusinessMinutes(w.first.ts, now) >= WAITING_BUSINESS_MINUTES) {
     if (!actions.length) actions.push({ type: "waiting", ...w, res: slaRes });
     next.waitingFor = w.first.id;
   }
   return { actions, state: next };
 }
+
+const waitedBusinessMinutes = (ts, now) => (Number.isFinite(ts) ? sla.businessMinutesBetween(sla.toEst(new Date(ts)), sla.toEst(now)) : 0);
 
 // The customer's messages since our last reply (emails oldest-first), or null.
 function waitingStretch(emails) {
