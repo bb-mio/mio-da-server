@@ -16,6 +16,9 @@ const ALWAYS_BLOCKED = [
   "write_code_action", "create_zapier_skill", "update_zapier_skill", "delete_zapier_skill", "send_feedback",
 ].map((t) => `mcp__zapier__${t}`);
 const WRITE_TOOL = "mcp__zapier__execute_zapier_write_action";
+// Node's default 250 ms happy-eyeballs attempt fails intermittently on the Air
+// ("fetch failed"); the same fix the DA's scripts use (--network-family-autoselection-attempt-timeout).
+try { require("net").setDefaultAutoSelectFamilyAttemptTimeout(5000); } catch {}
 const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 
 const wantsZapier = (text) => TOPIC.test(String(text || ""));
@@ -38,7 +41,14 @@ function zapierMcpArgs(mode, { env = process.env, tmpdir = os.tmpdir() } = {}) {
 }
 
 // Is the Membership.io test account on its test team? Fails closed.
-async function testAccountOnTestTeam({ env = process.env, fetchImpl = fetch } = {}) {
+async function testAccountOnTestTeam({ env = process.env, fetchImpl = fetch, retryMs = 2000 } = {}) {
+  const first = await checkOnce({ env, fetchImpl });
+  if (first.ok || !first.network) return first;
+  await new Promise((r) => setTimeout(r, retryMs)); // one retry on a network error, not on a wrong team
+  return checkOnce({ env, fetchImpl });
+}
+
+async function checkOnce({ env, fetchImpl }) {
   const host = env.MIO_HOST || "https://app.membership.io";
   const teamId = Number(env.ZAPIER_TEST_TEAM_ID || 86888);
   const email = env.ZAPIER_MIO_EMAIL || env.NOVA_EMAIL, password = env.ZAPIER_MIO_PASS || env.NOVA_PASS;
@@ -53,7 +63,7 @@ async function testAccountOnTestTeam({ env = process.env, fetchImpl = fetch } = 
     const me = await r.json(); // NOT data-wrapped: me.data.current_team_id would be undefined
     return Number(me.current_team_id) === teamId ? { ok: true } : { ok: false, why: `test account is on team ${me.current_team_id}, not ${teamId}` };
   } catch (e) {
-    return { ok: false, why: e.message };
+    return { ok: false, why: e.message, network: true };
   }
 }
 

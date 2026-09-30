@@ -525,6 +525,9 @@ function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thin
         // Prepend the DA write-guard shims so the agent's git/gh/curl resolve to versions
         // that BLOCK + alert on a GitHub write (read-only policy). Scoped to the DA's spawn.
         e.PATH = "/Users/brandon/nova-tools/da-shims:" + (e.PATH || process.env.PATH || "");
+        // zapBrowser (Zapier's editor; its step tests write to Membership.io) only runs
+        // on write-enabled Zapier runs; set explicitly so it's never inherited.
+        e.ZAPB_ALLOWED = zap.mode === "write" ? "1" : "";
         return e;
       })(),
     });

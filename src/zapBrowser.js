@@ -50,6 +50,8 @@ function extractZapShots(text) {
 }
 const stripZapShots = (text) => String(text || "").replace(/^ZAP_SHOT:.*$\n?/gm, "").replace(/\n{3,}/g, "\n\n");
 
+// Set by the DA's launcher (mioVaRunner) only on write-enabled Zapier runs.
+const startAllowed = (env = process.env) => env.ZAPB_ALLOWED === "1";
 const zapIdOf = (url) => (String(url).match(/\/editor\/(\d+)/) || [])[1] || null;
 const load = () => { try { return JSON.parse(fs.readFileSync(STATE, "utf8")); } catch { return null; } };
 const save = (s) => fs.writeFileSync(STATE, JSON.stringify(s), { mode: 0o600 });
@@ -110,6 +112,7 @@ async function serve(port) {
 async function main(cmd, arg) {
   if (cmd === "serve") return serve(Number(arg));
   if (cmd === "start") {
+    if (!startAllowed()) return "refused: zapBrowser only runs on write-enabled Zapier runs (this run is read-only; its step tests would write to Membership.io)";
     fs.mkdirSync(SHOTS, { recursive: true, mode: 0o700 });
     const port = await new Promise((res) => { const s = require("net").createServer(); s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => res(p)); }); });
     const child = require("child_process").spawn(process.execPath, [__filename, "serve", String(port)], { detached: true, stdio: "ignore", env: process.env });
@@ -179,4 +182,4 @@ if (require.main === module) {
     .catch((e) => { console.log("ERROR: " + e.message); process.exit(1); });
 }
 
-module.exports = { checkCode, accountViolation, extractZapShots, stripZapShots, zapIdOf, SHOTS };
+module.exports = { checkCode, accountViolation, extractZapShots, stripZapShots, zapIdOf, startAllowed, SHOTS };

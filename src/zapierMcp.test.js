@@ -83,3 +83,14 @@ test("writes are off unless ZAPIER_MCP_WRITES=1 (7 of 9 Membership.io connection
   assert.equal(checked, false);
   assert.equal(await zapierModeFor({ text: "zapier help", surface: "ask", env: { ...noWrites, ZAPIER_MCP_WRITES: "0" }, check: async () => ({ ok: true }) }), "read");
 });
+
+test("team check retries once on a network error, never on a wrong team", async () => {
+  let n = 0;
+  const flaky = async (url) => { n++; if (n === 1) throw new Error("fetch failed"); return fakeFetch()(url); };
+  assert.deepEqual(await testAccountOnTestTeam({ env: ENV, fetchImpl: flaky, retryMs: 1 }), { ok: true });
+  let m = 0;
+  const wrongTeam = fakeFetch({ team: 3001 });
+  const counting = async (u, o) => { m++; return wrongTeam(u, o); };
+  assert.equal((await testAccountOnTestTeam({ env: ENV, fetchImpl: counting, retryMs: 1 })).ok, false);
+  assert.equal(m, 2); // sign-in + /me once: no retry for a wrong team
+});

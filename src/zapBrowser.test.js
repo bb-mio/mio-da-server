@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const path = require("path");
-const { checkCode, accountViolation, extractZapShots, stripZapShots, zapIdOf, SHOTS } = require("./zapBrowser");
+const { checkCode, accountViolation, extractZapShots, stripZapShots, zapIdOf, startAllowed, SHOTS } = require("./zapBrowser");
 
 test("browser code: plain page actions pass", () => {
   assert.equal(checkCode(`await page.getByRole("button", { name: "Continue" }).click();\nawait page.keyboard.type("hi");`), null);
@@ -45,4 +45,10 @@ test("ZAP_SHOT lines: only files this tool wrote are uploaded; lines are strippe
 test("zap id from an editor URL", () => {
   assert.equal(zapIdOf("https://zapier.com/editor/381948361/draft/381948362/setup"), "381948361");
   assert.equal(zapIdOf("https://zapier.com/editor/sandbox/draft/1/setup"), null);
+});
+
+test("the browser only starts on write-enabled Zapier runs (its step tests write to Membership.io)", () => {
+  assert.equal(startAllowed({ ZAPB_ALLOWED: "1" }), true);
+  assert.equal(startAllowed({ ZAPB_ALLOWED: "" }), false);
+  assert.equal(startAllowed({}), false);
 });
