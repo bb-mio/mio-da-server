@@ -88,11 +88,18 @@ Ask for the three screenshots from "Resolve Zap issues": the **error**, the **Te
 - Course completion. New Achievement and New Audience Activity exist, but customers have asked for more (for example, email on New Audience Activity, Zapier issue Mar 2026). Test the payload before promising.
 - **Customers who want to avoid Zapier's per-task cost** (28 tickets): webhooks on Scale (Step 1), or Make.com listening to those webhooks. Don't promise an API or a native integration that doesn't exist.
 
-## Building with the Zapier MCP (when it's connected)
+## Testing with the Zapier MCP
 
-- Our Zapier account is a **sandbox**: test-mode Stripe (the "Membership.io Team" test account) and test hubs only. Never touch a customer's Zapier, hub or data from it.
-- Use it to **prove the recipe before answering**: build the Zap, run the test trigger, and confirm the fields and the action's result (for example, the contact appears with hub access and the email setting you described). Then give the customer the steps; don't hand over a Zap. We're support, not done-for-you, so they build it in their account.
-- If the test shows the recipe doesn't work (a missing field, a gap above), say so and give the workaround instead of the recipe.
+- **It runs actions, not Zaps.** It can sample a trigger's data (`inspect_zapier_actions` lists each app's read action that samples a trigger; `include_output_schema: true` shows what it sends) and run an action. It can't create, publish or fire a Zap. A person builds the Zap from your steps.
+- **Connections:** Membership.io is the production **test** account (team+scraper, team 86888 "Brandon test", hub "GameDev Hacks Hub"). Stripe is fkw's **test-mode** Stripe (team+testing). There's no ThriveCart connection yet: stand in with made-up purchase data (name, email).
+- **Writes:** `execute_zapier_write_action` is only available on runs a person asked for in Slack, after the code confirmed the test account is on team 86888. If it's missing, this run is read-only (an automatic ticket draft, or the check failed): say so, and never claim you tested something you didn't run.
+- **To test a recipe:**
+  1. Inspect the trigger's sample data or output schema to confirm the fields it sends (for example, whether New Audience includes the hub).
+  2. Run the Membership.io action with those fields and a throwaway email such as `team+zaptest-<ticket id>@membership.io` (any hub login email goes there).
+  3. Read the result back (Find Audience) and report exactly what happened.
+  Leave test contacts on the test team.
+- **Native Payments can't be tested this way** (the production test team and fkw's Stripe don't connect). Test Payments on fkw.
+- **Never** use the MCP on a customer's data, and never try to change the MCP's apps, connections or skills (those tools are blocked).
 
 ## How to write the answer
 

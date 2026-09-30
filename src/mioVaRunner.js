@@ -491,7 +491,7 @@ function killTree(child) {
 
 // One claude spawn. Rejects with a `.stalled` error if no output arrives for
 // STALL_MS (a hung first response) so the caller can retry.
-function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thinkTokens = MAX_THINKING, model = MODEL, stallMs = STALL_MS, resume, onSessionId, onTool, onEvidence, cwd, effort = process.env.MIOVA_EFFORT, configDir = process.env.MIOVA_CLAUDE_CONFIG_DIR } = {}) {
+function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thinkTokens = MAX_THINKING, model = MODEL, stallMs = STALL_MS, resume, onSessionId, onTool, onEvidence, cwd, effort = process.env.MIOVA_EFFORT, configDir = process.env.MIOVA_CLAUDE_CONFIG_DIR, zapier = "off" } = {}) {
   const { spawn } = require("child_process");
   return new Promise((resolve, reject) => {
     // Resume a prior claude session (a Slack thread's ongoing chat) when given an
@@ -502,8 +502,11 @@ function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thin
     // SECOND Claude account (the backup on weekly-limit) — its own file credential,
     // isolated from the primary and self-refreshing.
     const effortArgs = effort ? ["--effort", String(effort)] : [];
-    console.log(new Date().toISOString(), `[mioda] spawn (model=${model}${effort ? ` effort=${effort}` : ""}${configDir ? " [BACKUP account]" : ""} MAX_THINKING_TOKENS=${thinkTokens}${resume ? ` resume=${String(resume).slice(0, 8)}…` : ""})`);
-    const child = spawn("claude", ["-p", ...resumeArgs, ...effortArgs, "--dangerously-skip-permissions", "--model", model, "--output-format", "stream-json", "--verbose", "--include-partial-messages"], {
+    // Zapier MCP (zapierMcp.js): read or write per run; its config file is private
+    // and removed when the run ends. Its args go last: --disallowedTools takes a list.
+    const zap = require("./zapierMcp").zapierMcpArgs(zapier);
+    console.log(new Date().toISOString(), `[mioda] spawn (model=${model}${effort ? ` effort=${effort}` : ""}${configDir ? " [BACKUP account]" : ""} MAX_THINKING_TOKENS=${thinkTokens}${resume ? ` resume=${String(resume).slice(0, 8)}…` : ""}${zap.mode !== "off" ? ` zapier=${zap.mode}` : ""})`);
+    const child = spawn("claude", ["-p", ...resumeArgs, ...effortArgs, "--dangerously-skip-permissions", "--model", model, "--output-format", "stream-json", "--verbose", "--include-partial-messages", ...zap.args], {
       cwd: cwd || MIOVA_DIR, shell: true, env: (() => {
         // Auth: prefer the PRIMARY account's long-lived setup-token (CLAUDE_CODE_OAUTH_TOKEN)
         // — it bypasses the launchd-unreachable keychain and has no refresh token to rotate,
@@ -527,7 +530,7 @@ function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thin
     });
     let buf = "", result = null, err = "", lastProgress = Date.now(), done = false, curTool = null, sessionSeen = false;
     const emit = (msg) => { if (onProgress) { try { onProgress(msg); } catch {} } }; const evid = (x) => { if (onEvidence) { try { onEvidence(x); } catch {} } }; const seenTools = new Set(); const tool = (id, name) => { if (!name) return; if (id) { if (seenTools.has(id)) return; seenTools.add(id); } if (onTool) { try { onTool(String(name)); } catch {} } };
-    const finish = (fn, arg) => { if (done) return; done = true; clearTimeout(timer); clearInterval(stall); killTree(child); fn(arg); };
+    const finish = (fn, arg) => { if (done) return; done = true; clearTimeout(timer); clearInterval(stall); killTree(child); zap.cleanup(); fn(arg); };
     const timer = setTimeout(() => finish(reject, new Error("mio-da run timed out")), timeoutMs);
     // Watchdog: fire if no real PROGRESS (a completed turn / tool call / result)
     // for STALL_MS. Basing this on actual turns — not raw stdout bytes — is key:
@@ -693,7 +696,11 @@ async function runMioVaRaw(promptString, opts = {}) {
 function runMioVaForTicket(ticket, opts = {}) {
   const fallbackText = [ticket.subject, ticket.body || ticket.content].filter(Boolean).join("\n\n");
   const model = opts.model || pickModel(opts.mode, fallbackText, ticket);
-  return runMioVaRaw(withLessons(buildPrompt(ticket, opts), "desk"), { ...opts, model, fallbackText, cwd: DESK_DIR }).then(cleanDraft);
+  // Zapier tickets get the Zapier MCP read-only: drafts run on every new ticket, so
+  // they never write (zapierMcp.js).
+  return require("./zapierMcp").zapierModeFor({ text: fallbackText, surface: "ticket" })
+    .then((zapier) => runMioVaRaw(withLessons(buildPrompt(ticket, opts), "desk"), { ...opts, model, fallbackText, cwd: DESK_DIR, zapier }))
+    .then(cleanDraft);
 }
 
 // Free-form ask (/mio-da): raw answer, no preamble-stripping. opts.mode selects
@@ -717,7 +724,11 @@ async function runMioVaAsk(text, opts = {}) {
   // half-built sandbox is worse than a clean failure — so builds never fall back.
   const noFallback = isExec;
   const scope = DEEP_MODES.has(opts.mode) ? "engineer" : "desk";
-  const run = runMioVaRaw(withLessons(buildAskPrompt(text, { mode: opts.mode }), scope), { ...opts, thinkTokens, timeoutMs, model, stallMs, fallbackText: text, noFallback, cwd: contextDirFor(opts.mode) });
+  // Zapier MCP for asks about Zapier: writes only once the test account is confirmed
+  // on its test team, otherwise read-only (zapierMcp.js). Relay modes don't need it.
+  const zapier = opts.mode === "community" || opts.mode === "spy" ? "off"
+    : await require("./zapierMcp").zapierModeFor({ text, surface: "ask", log: (m) => console.log(new Date().toISOString(), "[mioda]", m) });
+  const run = runMioVaRaw(withLessons(buildAskPrompt(text, { mode: opts.mode }), scope), { ...opts, thinkTokens, timeoutMs, model, stallMs, fallbackText: text, noFallback, cwd: contextDirFor(opts.mode), zapier });
   if (!isExec) return run;
   // Always hand the token back, success or failure. The agent may switch teams
   // mid-run to read a customer's data; leaving it parked there is what made the
