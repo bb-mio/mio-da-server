@@ -62,3 +62,15 @@ test("relay: forwards allowed calls with the pinned connection; refuses the rest
   assert.ok(!JSON.stringify(logs).includes('"x"')); // field values aren't logged
   assert.equal(await handle({ jsonrpc: "2.0", method: "notifications/initialized" }), null);
 });
+
+test("policy: Google Forms calls may only touch the DA test form", () => {
+  const pins = parsePins('{"GoogleFormsCLIAPI":["66597132"]}');
+  const TEST = "1Z9zqQILFLYMuneb4U34PeO3HRdJwtx4pFWiXKhgYRCw", OTHER = "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-real";
+  const raw = (url, method) => ({ selected_api: "GoogleFormsCLIAPI", action: "_zap_raw_request", params: { url, ...(method ? { method } : {}) } });
+  assert.equal(decideCall("execute_zapier_read_action", raw(`https://forms.googleapis.com/v1/forms/${TEST}`), { pins }).ok, true);
+  assert.equal(decideCall("execute_zapier_write_action", raw(`https://forms.googleapis.com/v1/forms/${TEST}:batchUpdate`, "POST"), { pins, writes: true }).ok, true);
+  assert.match(decideCall("execute_zapier_read_action", raw(`https://forms.googleapis.com/v1/forms/${OTHER}/responses`), { pins }).why, /not a DA test form/);
+  assert.match(decideCall("execute_zapier_read_action", raw("https://forms.googleapis.com/v1/forms"), { pins }).why, /specific allowed form/);
+  assert.match(decideCall("execute_zapier_read_action", { selected_api: "GoogleFormsCLIAPI", action: "new_response", params: { form: OTHER } }, { pins }).why, /not a DA test form/);
+  assert.equal(decideCall("execute_zapier_read_action", { selected_api: "GoogleFormsCLIAPI", action: "new_response", params: { form: TEST } }, { pins }).ok, true);
+});

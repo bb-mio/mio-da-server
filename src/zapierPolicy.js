@@ -23,8 +23,25 @@ function parsePins(json) {
   return out;
 }
 
+// Within a pinned account, the only Google Forms the DA may touch (team@ also owns
+// real forms with real responses). Override with ZAPIER_FORM_IDS='["id1","id2"]'.
+const DEFAULT_FORM_IDS = ["1Z9zqQILFLYMuneb4U34PeO3HRdJwtx4pFWiXKhgYRCw"];
+const parseFormIds = (json) => (json ? [].concat(JSON.parse(json)).map(String) : [...DEFAULT_FORM_IDS]);
+
+// Google Forms calls must name an allowed form: a raw API URL (/forms/<id>) or a
+// `form` field. Nothing else in team@'s Drive is reachable.
+function formRefusal(args, formIds) {
+  const p = args.params || {};
+  const ids = [...String(p.url || "").matchAll(/\/forms\/([A-Za-z0-9_-]{20,})/g)].map((m) => m[1]);
+  if (p.form) ids.push(String(p.form));
+  if (p.url && !ids.length) return `raw Google Forms requests must target a specific allowed form (${formIds.join(", ")})`;
+  if (!ids.length && /_raw_request$/.test(String(args.action || ""))) return "raw Google Forms requests need a form URL";
+  const bad = ids.filter((id) => !formIds.includes(id));
+  return bad.length ? `form ${bad.join(", ")} is not a DA test form (allowed: ${formIds.join(", ")})` : null;
+}
+
 // { ok: true, args } (args with the pinned connection filled in) or { ok: false, why }.
-function decideCall(name, args = {}, { writes = false, pins = DEFAULT_PINS } = {}) {
+function decideCall(name, args = {}, { writes = false, pins = DEFAULT_PINS, formIds = DEFAULT_FORM_IDS } = {}) {
   if (BLOCKED.has(name)) return { ok: false, why: `${name} is not available to the DA` };
   if (name === WRITE && !writes) return { ok: false, why: "this run is read-only" };
   if (name !== WRITE && name !== READ) return { ok: true, args };
@@ -34,7 +51,8 @@ function decideCall(name, args = {}, { writes = false, pins = DEFAULT_PINS } = {
   if (args.connection_id != null && !allowed.includes(String(args.connection_id))) {
     return { ok: false, why: `connection ${args.connection_id} is not a test connection for ${api} (allowed: ${allowed.join(", ")})` };
   }
+  if (api === "GoogleFormsCLIAPI") { const why = formRefusal(args, formIds); if (why) return { ok: false, why }; }
   return { ok: true, args: { ...args, connection_id: String(args.connection_id != null ? args.connection_id : allowed[0]) } };
 }
 
-module.exports = { decideCall, parsePins, BLOCKED, WRITE, READ, DEFAULT_PINS };
+module.exports = { decideCall, parsePins, parseFormIds, BLOCKED, WRITE, READ, DEFAULT_PINS, DEFAULT_FORM_IDS };

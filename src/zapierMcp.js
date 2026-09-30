@@ -33,7 +33,8 @@ function zapierMcpArgs(mode, { env = process.env, tmpdir = os.tmpdir() } = {}) {
   const relay = { type: "stdio", command: process.execPath, args: [path.join(__dirname, "zapierRelay.js")],
     env: { ZAPIER_MCP_URL: env.ZAPIER_MCP_URL, ZAPIER_RELAY_WRITES: mode === "write" ? "1" : "0",
       ZAPIER_RELAY_LOG: env.ZAPIER_RELAY_LOG || path.join(__dirname, "..", "data", "zapier-relay.log"),
-      ...(env.ZAPIER_PINS ? { ZAPIER_PINS: env.ZAPIER_PINS } : {}) } };
+      ...(env.ZAPIER_PINS ? { ZAPIER_PINS: env.ZAPIER_PINS } : {}),
+      ...(env.ZAPIER_FORM_IDS ? { ZAPIER_FORM_IDS: env.ZAPIER_FORM_IDS } : {}) } };
   fs.writeFileSync(file, JSON.stringify({ mcpServers: { zapier: relay } }), { mode: 0o600 });
   const blocked = mode === "write" ? ALWAYS_BLOCKED : [...ALWAYS_BLOCKED, WRITE_TOOL];
   return { mode, args: ["--mcp-config", file, "--disallowedTools", ...blocked],
