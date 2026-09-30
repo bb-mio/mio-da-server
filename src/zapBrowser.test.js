@@ -30,6 +30,8 @@ test("a Membership.io step selected on a brandon.b@ account is a violation; the 
   assert.equal(accountViolation("Account\nbrandon.b@membership.io Used in 24 Zaps Change"), true);
   assert.equal(accountViolation("Searchie brandon.b@searchie.io Used in 5 Zaps Change"), true);
   assert.equal(accountViolation("team+scraper@membership.io Used in 1 Zap Change"), false);
+  assert.equal(accountViolation("br.boualavong@gmail.com Used in 1 Zap Change"), true); // his personal Gmail (Google Forms)
+  assert.equal(accountViolation("team@membership.io Used in 1 Zap Change"), false);
   assert.equal(accountViolation("brandon.b@membership.io Personal - 24 Zaps - v1.6.7"), false); // an option in the picker, not selected
 });
 
