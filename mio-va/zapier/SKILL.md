@@ -120,22 +120,59 @@ The MCP can't build Zaps; `zapBrowser` can. It drives Zapier's editor headless w
 
 ```bash
 cd ~/mio-da-server
-node src/zapBrowser.js start                     # "browser ready, signed in" (or: login expired, tell Brandon)
-node src/zapBrowser.js new "Karen placement quiz" # one Zap per session
-node src/zapBrowser.js run /tmp/zb-1.js          # Playwright code using `page`; prints what's on screen
-node src/zapBrowser.js shot "Trigger: test result"  # prints a ZAP_SHOT line
-node src/zapBrowser.js finish                    # names it "DA test: <name>", prints its link
-node src/zapBrowser.js stop                      # ALWAYS, even after an error
+node src/zapBrowser.js start                       # "browser ready, signed in" (or: login expired, tell Brandon)
+node src/zapBrowser.js new "Karen placement quiz"  # one Zap per session
+node src/zapBrowser.js plan /tmp/zb-step1.txt      # several moves, one per line; stops at the first failure
+node src/zapBrowser.js do map "Tags" "Placement"   # one move
+node src/zapBrowser.js shot "Step 1: trigger test" # evidence only; prints a ZAP_SHOT line
+node src/zapBrowser.js finish                      # names it "DA test: <name>", prints its link
+node src/zapBrowser.js stop                        # ALWAYS, even after an error
 ```
 
-- **Write each step as a small snippet** (click, fill, choose, test) and read the printed `onScreen` list before the next one. Only `page` actions are allowed: no `evaluate`, `route`, `fetch` or `require`, and `goto` only to the Zap editor or a Google Form. Refusals print `refused: …`.
-- **Accounts:** every Membership.io step must use **team+scraper@membership.io**. If `run` prints `VIOLATION`, fix the account before anything else. For Google apps use the team@membership.io account, never a personal one. Stripe must be the test-mode account.
-- **Test every step** in the editor (Test trigger, Test step) and screenshot its settings and its test result. The free plan can't switch on a 3+ step Zap, and you must never publish or switch on anything: those buttons are removed.
-- **Editor tips** (each one tested):
-  - *Map data into a text field:* click the field (`getByRole("textbox", { name: "Name", exact: true })`), type `/`, fill the picker's `input[aria-label="Search"]` with the field label, then click the button whose first line is that label.
-  - *Map data into a dropdown such as Tags:* dropdowns only list existing values. Hover the field, click its **Select field map type** button (`getByLabel("List of Tags").locator("xpath=ancestor::*[4]").getByRole("button", { name: "Select field map type" })`), and choose **Custom** (`getByLabel("Select Custom field map type")`). The field becomes a textbox (`name: "Tags"`) that you map with `/`.
-  - *Trigger samples:* Test trigger loads 3 records. After a new form response or sheet row, click **Find new records**; the new record gets the next letter (Spreadsheet Row D).
-  - *Re-test with another record:* open step 1 > Test, click the record, **Continue with selected record**, then step 2 > **Retest step**.
+**Moves** (`do <move>` or one per line in a `plan` file; quote anything with spaces). Each one checks its own result and prints it:
+
+| Move | What it does |
+|---|---|
+| `app "<App>" "<Event>"` | choose the app and event on the empty step (the trigger after `new`, the next step after `use-record`) |
+| `account "<email>"` | pick the connection named exactly that (refuses Brandon's real accounts) |
+| `continue` | the step's Continue button |
+| `choose "<Field>" "<value>"` | pick a dropdown value (Spreadsheet, Worksheet, Hubs, a tag that exists) |
+| `map "<Field>" "<data label>"` | insert a previous step's data; dropdowns like Tags are switched to Custom for you |
+| `fields` | what the step's fields are set to now |
+| `test` | Test trigger (prints the sample records and the first one's data: those labels are what `map` takes) or Test step (prints the Data out) |
+| `record <letter>` / `use-record` | select a trigger sample (e.g. `record B`) / Continue with selected record |
+| `find-new` | trigger: pull records added since the last test (a new response gets the next letter) |
+| `retest <letter>` | re-run the last step with trigger record `<letter>` |
+| `open <n>` | open step n |
+
+The Sheets build from build E, as run in the dry run (about 2 minutes of browser time for everything below):
+
+```
+# /tmp/zb-step1.txt
+app "Google Sheets" "New Spreadsheet Row"
+account "team@membership.io"
+continue
+choose "Spreadsheet" "Test Sheet for Support Agent (Do not delete)"
+choose "Worksheet" "Form responses 1"
+test
+
+# /tmp/zb-step2.txt
+use-record
+app "Membership.io" "Add or Update Audience"
+account "team+scraper@membership.io"
+continue
+map "Name" "Name"
+map "Email" "Email address"
+map "Tags" "Placement"
+fields
+test
+```
+
+- **Plan a whole step at once**, then read the results. A failed move stops the plan and prints the screen (`onScreen`): fix that one move with `do`, then run the rest.
+- **`run <file.js>`** (Playwright code with `page`) is only for what the moves don't cover, such as a Yes/No field. No `evaluate`, `route`, `fetch` or `require`; `goto` only to the Zap editor or a Google Form.
+- **Screenshots are evidence, not a way to look around.** Take one of each step's fields and one of each test result, after the move that produced it. `shot` refuses after 12. To see what's on the page, use `do fields`, the move results and `onScreen`.
+- **Accounts:** every Membership.io step must use **team+scraper@membership.io**. If a result says `VIOLATION`, fix the account before anything else. For Google apps use the team@membership.io account, never a personal one. Stripe must be the test-mode account.
+- **Test every step** and never publish or switch on anything (those buttons are removed). The free plan can't switch on a Zap with 3 or more steps. One test per outcome is enough (e.g. `retest B` for a second placement) unless someone asks for more.
 - **Confirm the Membership.io result** through the MCP afterwards (Find Audience on the test contact) and say what it showed.
 - **Missing pieces:** if the trigger app has no test data (for example, no Google Form in the account), stop at that step, screenshot it, and say what's needed. Don't fake a sample.
 - **In your answer:** the Zap link from `finish`, the form link if any, one `ZAP_SHOT:` line per screenshot (copy them exactly as printed; they're uploaded to the thread and removed from the text), and a short table: each step, what you tested, and the result.

@@ -11,8 +11,10 @@
 //
 //   node src/zapBrowser.js start
 //   node src/zapBrowser.js new "<short name>"   create a Zap (renamed "DA test: <name>" by `finish`)
+//   node src/zapBrowser.js do <verb> [args]     one editor move (see zapSteps.js): app, account, map, test, ...
+//   node src/zapBrowser.js plan <file.txt>      several `do` moves, one per line; stops at the first failure
 //   node src/zapBrowser.js run <file.js>        run Playwright code with `page`; prints what's on screen
-//   node src/zapBrowser.js shot "<caption>"     screenshot; prints the ZAP_SHOT line to put in the answer
+//   node src/zapBrowser.js shot "<caption>"     screenshot for the evidence; prints the ZAP_SHOT line (max ZAPB_MAX_SHOTS)
 //   node src/zapBrowser.js finish               rename to "DA test: <name>", print the Zap link
 //   node src/zapBrowser.js stop
 const fs = require("fs");
@@ -24,6 +26,7 @@ const SHOTS = path.join(DIR, "shots");
 const SESSION = process.env.ZAPIER_SESSION_FILE || path.join(__dirname, "..", "data", "zapier-session.json");
 const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
 const BLOCKED_PAGES = /zapier\.com\/(app\/(settings|billing|connections|account|team|members|admin|history)|account|billing|pricing)/i;
+const MAX_SHOTS = Number(process.env.ZAPB_MAX_SHOTS || 12);
 const GOTO_OK = /^https:\/\/(zapier\.com\/(webintent\/create-zap|editor\b)|docs\.google\.com\/forms\/|forms\.gle\/)/i;
 
 // Snippet code the DA may run: Playwright page actions only.
@@ -109,7 +112,27 @@ async function serve(port) {
   setInterval(() => {}, 1 << 30);
 }
 
-async function main(cmd, arg) {
+// Run editor moves; each result says what it did. A failure stops the rest and shows the screen.
+async function runMoves(st, page, moves) {
+  const { VERBS } = require("./zapSteps");
+  const done = [];
+  const t0 = Date.now();
+  for (const [verb, ...args] of moves) {
+    const fn = VERBS[verb];
+    if (!fn) return JSON.stringify({ done, failed: `${verb}: unknown verb (${Object.keys(VERBS).join(", ")})` });
+    const t = Date.now();
+    let result, error;
+    try { result = await fn(page, args); } catch (e) { error = String(e.message).split("\n")[0].slice(0, 300); }
+    const moved = await stayOnOwnZap(st, page);
+    const violation = accountViolation(await page.locator("body").innerText().catch(() => "")) ? "VIOLATION: a step is on one of Brandon's real brandon.b@ accounts; switch it to team+scraper@membership.io before anything else" : null;
+    const entry = { do: [verb, ...args].join(" "), ms: Date.now() - t, ...(error ? { error } : { result }), ...(moved ? { moved } : {}), ...(violation ? { violation } : {}) };
+    done.push(entry);
+    if (error || violation) return JSON.stringify({ zapId: st.zapId, ms: Date.now() - t0, done, onScreen: await onScreen(page) });
+  }
+  return JSON.stringify({ zapId: st.zapId, ms: Date.now() - t0, done });
+}
+
+async function main(cmd, arg, argv = []) {
   if (cmd === "serve") return serve(Number(arg));
   if (cmd === "start") {
     if (!startAllowed()) return "refused: zapBrowser only runs on write-enabled Zapier runs (this run is read-only; its step tests would write to Membership.io)";
@@ -158,7 +181,10 @@ async function main(cmd, arg) {
     const violation = accountViolation(text) ? "VIOLATION: a step is on one of Brandon's real brandon.b@ accounts; switch it to team+scraper@membership.io before anything else" : null;
     return JSON.stringify({ zapId: st.zapId, path: new URL(page.url()).pathname, ms, out: out === undefined ? null : out, ...(moved ? { moved } : {}), ...(violation ? { violation } : {}), onScreen: await onScreen(page) });
   }
+  if (cmd === "do") return runMoves(st, page, [argv]);
+  if (cmd === "plan") return runMoves(st, page, require("./zapSteps").parsePlan(fs.readFileSync(arg, "utf8")));
   if (cmd === "shot") {
+    if ((st.shots || 0) >= MAX_SHOTS) return `refused: ${MAX_SHOTS} screenshots already. Screenshots are for the evidence only (each step's settings and its test result); use \`do fields\` and the \`do\` results to see what happened`;
     await stayOnOwnZap(st, page);
     st.shots = (st.shots || 0) + 1; save(st);
     const file = path.join(SHOTS, `${String(st.shots).padStart(2, "0")}-${String(arg || "step").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40)}.png`);
@@ -179,11 +205,11 @@ async function main(cmd, arg) {
     }
     return JSON.stringify({ zapId: st.zapId, name: renamed ? want : "rename not confirmed", link: st.zapId ? `https://zapier.com/editor/${st.zapId}/draft` : null, state: "draft, off" });
   }
-  return "usage: start | new <name> | run <file.js> | shot <caption> | finish | stop";
+  return "usage: start | new <name> | do <verb> [args] | plan <file.txt> | run <file.js> | shot <caption> | finish | stop";
 }
 
 if (require.main === module) {
-  main(process.argv[2], process.argv.slice(3).join(" "))
+  main(process.argv[2], process.argv.slice(3).join(" "), process.argv.slice(3))
     .then((r) => { if (r !== undefined) console.log(r); if (process.argv[2] !== "serve") process.exit(0); })
     .catch((e) => { console.log("ERROR: " + e.message); process.exit(1); });
 }
