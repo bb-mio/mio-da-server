@@ -69,6 +69,17 @@ For Kit, ActiveCampaign, Flodesk, MailerLite, Mailchimp or HubSpot:
 
 **Add Audience Tag** and **Remove Audience Tag**, or tags inside Add or Update Audience. Tags are for grouping contacts; attributes are profile data (help: "Contact Tags vs Contact/Member Attributes").
 
+### E. Logic before tagging (quiz scores, placement levels, "if X then tag Y")
+
+Most customers asking this aren't technical. **Offer the no-code build first**; Code by Zapier only if they're comfortable with JavaScript and on a paid Zapier plan.
+
+- **Google Forms quiz (tested 2026-09-30, Zap 381970071):** do the logic in the form's linked **responses sheet**, not in Zapier.
+  1. Add one column (e.g. **Placement**) and put the formula in its **header cell** as `={"Placement";ARRAYFORMULA(IF(A2:A="","", …))}`. A formula typed in row 2 won't reach new responses, because Forms inserts fresh rows. Compare answers with `TO_TEXT(E2:E)<>"4"` (answers can arrive as numbers).
+  2. Zap: Google Sheets **New Spreadsheet Row** → Membership.io **Add or Update Audience**, with Name and Email from the row and **Tags** = the Placement column.
+  That's 2 steps, which Zapier's free plan can run (new rows are checked every 15 minutes). If they edit the quiz later, the formula's column letters need a re-check.
+- **Simpler conditions** (tag only if a field matches): a **Filter** step, or **Formatter** > Lookup Table to turn a value into a tag. Either one adds a step, so the Zap needs a paid plan.
+- Write out their exact rule back to them (e.g. "2 or more wrong in a level = start at that level") and build the formula from it. Don't guess the rule.
+
 ## Broken Zap playbook (34% of Zapier tickets)
 
 Ask for the three screenshots from "Resolve Zap issues": the **error**, the **Test trigger**, and the action's **Configure** tab. Then check these in order:
@@ -93,13 +104,13 @@ Ask for the three screenshots from "Resolve Zap issues": the **error**, the **Te
 - **It runs actions, not Zaps.** It can sample a trigger's data (`inspect_zapier_actions` lists each app's read action that samples a trigger; `include_output_schema: true` shows what it sends) and run an action. It can't create, publish or fire a Zap. A person builds the Zap from your steps.
 - **Connections:** Membership.io is the production **test** account (team+scraper, team 86888 "Brandon test", hub "GameDev Hacks Hub"). Stripe is fkw's **test-mode** Stripe (team+testing). There's no ThriveCart connection yet: stand in with made-up purchase data (name, email).
 - **Writes:** `execute_zapier_write_action` is only available on runs a person asked for in Slack, after the code confirmed the test account is on team 86888. If it's missing, this run is read-only (an automatic ticket draft, or the check failed): say so, and never claim you tested something you didn't run.
-- **Connections are pinned for you.** A safety relay sends every Membership.io call to the test account's connection; don't pass `connection_id`. The same Zapier account also holds Brandon's real accounts, so if a call is refused by the relay, report it: never retry it with another connection. Apps without a pinned test connection (for now: anything except Membership.io) are refused; say which app you'd need.
+- **Connections are pinned for you.** A safety relay sends every Membership.io call to the test account's connection; don't pass `connection_id`. The same Zapier account also holds Brandon's real accounts, so if a call is refused by the relay, report it: never retry it with another connection. Google Forms and Google Sheets are pinned to team@membership.io and limited to the DA's test form and its responses sheet ("Test Sheet for Support Agent (Do not delete)"); any other form or sheet is refused. Other apps without a pinned test connection are refused; say which app you'd need.
 - **To test a recipe:**
   1. Inspect the trigger's sample data or output schema to confirm the fields it sends (for example, whether New Audience includes the hub).
   2. Run the Membership.io action with those fields and a throwaway email such as `team+zaptest-<ticket id>@membership.io` (any hub login email goes there).
   3. Read the result back (Find Audience) and report exactly what happened.
   Leave test contacts on the test team.
-- **Free Zapier plan:** our account can't switch on a Zap with 3 or more steps, but every step can be tested in the editor. Verify a multi-step recipe step by step; tell the customer that running a multi-step Zap needs a paid Zapier plan.
+- **Free Zapier plan:** our account can't switch on a Zap with 3 or more steps, but every step can be tested in the editor. Verify a multi-step recipe step by step; tell the customer that running a Zap with 3 or more steps needs a paid Zapier plan. When a 2-step design exists (see build E), prefer it.
 - **Native Payments can't be tested this way** (the production test team and fkw's Stripe don't connect). Test Payments on fkw.
 - **Never** use the MCP on a customer's data, and never try to change the MCP's apps, connections or skills (those tools are blocked).
 
@@ -120,6 +131,11 @@ node src/zapBrowser.js stop                      # ALWAYS, even after an error
 - **Write each step as a small snippet** (click, fill, choose, test) and read the printed `onScreen` list before the next one. Only `page` actions are allowed: no `evaluate`, `route`, `fetch` or `require`, and `goto` only to the Zap editor or a Google Form. Refusals print `refused: …`.
 - **Accounts:** every Membership.io step must use **team+scraper@membership.io**. If `run` prints `VIOLATION`, fix the account before anything else. For Google apps use the team@membership.io account, never a personal one. Stripe must be the test-mode account.
 - **Test every step** in the editor (Test trigger, Test step) and screenshot its settings and its test result. The free plan can't switch on a 3+ step Zap, and you must never publish or switch on anything: those buttons are removed.
+- **Editor tips** (each one tested):
+  - *Map data into a text field:* click the field (`getByRole("textbox", { name: "Name", exact: true })`), type `/`, fill the picker's `input[aria-label="Search"]` with the field label, then click the button whose first line is that label.
+  - *Map data into a dropdown such as Tags:* dropdowns only list existing values. Hover the field, click its **Select field map type** button (`getByLabel("List of Tags").locator("xpath=ancestor::*[4]").getByRole("button", { name: "Select field map type" })`), and choose **Custom** (`getByLabel("Select Custom field map type")`). The field becomes a textbox (`name: "Tags"`) that you map with `/`.
+  - *Trigger samples:* Test trigger loads 3 records. After a new form response or sheet row, click **Find new records**; the new record gets the next letter (Spreadsheet Row D).
+  - *Re-test with another record:* open step 1 > Test, click the record, **Continue with selected record**, then step 2 > **Retest step**.
 - **Confirm the Membership.io result** through the MCP afterwards (Find Audience on the test contact) and say what it showed.
 - **Missing pieces:** if the trigger app has no test data (for example, no Google Form in the account), stop at that step, screenshot it, and say what's needed. Don't fake a sample.
 - **In your answer:** the Zap link from `finish`, the form link if any, one `ZAP_SHOT:` line per screenshot (copy them exactly as printed; they're uploaded to the thread and removed from the text), and a short table: each step, what you tested, and the result.
