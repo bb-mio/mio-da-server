@@ -141,7 +141,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
     const { extractLogin } = require("./screenshot");
     const login = extractLogin(answer);
     // Display: strip the raw LOGIN_ markers, append a clean copyable login block.
-    let md = slackifyLinks(answer).replace(/^\s*LOGIN_(?:EMAIL|PASSWORD):.*$/gim, "").replace(/\n{3,}/g, "\n\n").trim().slice(0, 11000);
+    let md = slackifyLinks(answer).replace(/^\s*LOGIN_(?:EMAIL|PASSWORD):.*$/gim, "").replace(/^\s*ZAP_SHOT:.*$/gim, "").replace(/\n{3,}/g, "\n\n").trim().slice(0, 11000);
     if (login) md += `\n\n🔑 *Test login* (to view the build):\n\`\`\`\nEmail:    ${login.email}\nPassword: ${login.password}\n\`\`\``;
     const ephemeral = !!EPHEMERAL_USER && !viaUrl;
     if (ephemeral) {
@@ -278,7 +278,10 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
       const tmp = (n) => path.join(require("os").tmpdir(), `shot-ask-${process.pid}-${n}.png`);
       let n = 0;
       const previews = extractPreviewUrls(answer), clicks = extractClickShots(answer), imps = extractImpersonations(answer);
-      const any = previews.length || clicks.length || imps.length;
+      // Zapier builds (zapBrowser.js): the DA screenshots each step it built and tested
+      // and lists them as ZAP_SHOT lines; only files zapBrowser wrote are uploaded.
+      const zapShots = require("./zapBrowser").extractZapShots(answer);
+      const any = previews.length || clicks.length || imps.length || zapShots.length;
       if (any) await slack.update({ ts: statusTs, text: `📸 Capturing the live hub…${imps.length ? " (viewing as the member)" : login ? " (signing in as the test member)" : ""}` }).catch(() => {});
 
       for (const url of previews) {
@@ -328,6 +331,13 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
           log(`impersonation failed for audience=${imp.audience}: ${e2.message}`);
           await slack.post({ thread_ts, text: `🕵️ Couldn't view as member (audience ${imp.audience}): ${String(e2.message).slice(0, 120)}` }).catch(() => {});
         }
+      }
+      for (const zs of zapShots) {
+        try {
+          await slack.uploadImage({ path: zs.path, thread_ts, title: zs.caption, comment: `⚡ *Zap:* ${zs.caption}` });
+          fs.unlinkSync(zs.path);
+          log(`zap screenshot posted: ${zs.caption}`);
+        } catch (e2) { log(`zap screenshot failed (${zs.caption}): ${e2.message}`); }
       }
       if (any) await slack.update({ ts: statusTs, text: `✅ *Mio DA finished* — ${secs()}s` }).catch(() => {});
     }

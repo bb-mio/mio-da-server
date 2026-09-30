@@ -103,6 +103,27 @@ Ask for the three screenshots from "Resolve Zap issues": the **error**, the **Te
 - **Native Payments can't be tested this way** (the production test team and fkw's Stripe don't connect). Test Payments on fkw.
 - **Never** use the MCP on a customer's data, and never try to change the MCP's apps, connections or skills (those tools are blocked).
 
+## Building the Zap in the editor (zapBrowser)
+
+The MCP can't build Zaps; `zapBrowser` can. It drives Zapier's editor headless with Brandon's saved login. Use it when someone asks you to build, test or prove a Zap. It needs a write-enabled run (see Writes above).
+
+```bash
+cd ~/mio-da-server
+node src/zapBrowser.js start                     # "browser ready, signed in" (or: login expired, tell Brandon)
+node src/zapBrowser.js new "Karen placement quiz" # one Zap per session
+node src/zapBrowser.js run /tmp/zb-1.js          # Playwright code using `page`; prints what's on screen
+node src/zapBrowser.js shot "Trigger: test result"  # prints a ZAP_SHOT line
+node src/zapBrowser.js finish                    # names it "DA test: <name>", prints its link
+node src/zapBrowser.js stop                      # ALWAYS, even after an error
+```
+
+- **Write each step as a small snippet** (click, fill, choose, test) and read the printed `onScreen` list before the next one. Only `page` actions are allowed: no `evaluate`, `route`, `fetch` or `require`, and `goto` only to the Zap editor or a Google Form. Refusals print `refused: …`.
+- **Accounts:** every Membership.io step must use **team+scraper@membership.io**. If `run` prints `VIOLATION`, fix the account before anything else. For Google apps use the team@membership.io account, never a personal one. Stripe must be the test-mode account.
+- **Test every step** in the editor (Test trigger, Test step) and screenshot its settings and its test result. The free plan can't switch on a 3+ step Zap, and you must never publish or switch on anything: those buttons are removed.
+- **Confirm the Membership.io result** through the MCP afterwards (Find Audience on the test contact) and say what it showed.
+- **Missing pieces:** if the trigger app has no test data (for example, no Google Form in the account), stop at that step, screenshot it, and say what's needed. Don't fake a sample.
+- **In your answer:** the Zap link from `finish`, the form link if any, one `ZAP_SHOT:` line per screenshot (copy them exactly as printed; they're uploaded to the thread and removed from the text), and a short table: each step, what you tested, and the result.
+
 ## How to write the answer
 
 - Numbered steps using the exact Zapier names above (trigger, action, field names).
