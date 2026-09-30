@@ -55,6 +55,10 @@ async function testAccountOnTestTeam({ env = process.env, fetchImpl = fetch } = 
 async function zapierModeFor({ text, surface, env = process.env, check = testAccountOnTestTeam, log = () => {} }) {
   if (!env.ZAPIER_MCP_URL || env.ZAPIER_MCP === "0" || !wantsZapier(text)) return "off";
   if (surface === "ticket") return "read";
+  // Writes stay off until ZAPIER_MCP_WRITES=1: the MCP has no default Membership.io
+  // connection and 7 of its 9 are Brandon's real brandon.b@ accounts, so the team
+  // check alone can't keep a write on the test account (found 2026-09-30).
+  if (env.ZAPIER_MCP_WRITES !== "1") return "read";
   const t = await check({ env });
   if (!t.ok) log(`zapier MCP: read-only for this run (${t.why})`);
   return t.ok ? "write" : "read";

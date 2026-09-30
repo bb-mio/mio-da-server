@@ -4,7 +4,7 @@ const fs = require("fs");
 const os = require("os");
 const { wantsZapier, zapierMcpArgs, testAccountOnTestTeam, zapierModeFor, WRITE_TOOL } = require("./zapierMcp");
 
-const ENV = { ZAPIER_MCP_URL: "https://mcp.zapier.com/api/v1/connect?token=t0k", NOVA_EMAIL: "t@x.io", NOVA_PASS: "pw" };
+const ENV = { ZAPIER_MCP_URL: "https://mcp.zapier.com/api/v1/connect?token=t0k", NOVA_EMAIL: "t@x.io", NOVA_PASS: "pw", ZAPIER_MCP_WRITES: "1" };
 
 test("only Zapier-ish requests get the MCP", () => {
   for (const s of ["How do I connect ThriveCart with Zapier?", "my zap stopped", "two zaps", "Make.com instead?", "set up a webhook"]) assert.ok(wantsZapier(s), s);
@@ -69,4 +69,12 @@ test("mode: ticket drafts read-only; asks write only when the team check passes;
   assert.equal(await zapierModeFor({ text: "zapier help", surface: "ask", env: ENV, check: fail }), "read");
   assert.equal(await zapierModeFor({ text: "hub is slow", surface: "ask", env: ENV, check: pass }), "off");
   assert.equal(await zapierModeFor({ text: "zapier help", surface: "ask", env: {}, check: pass }), "off");
+});
+
+test("writes are off unless ZAPIER_MCP_WRITES=1 (7 of 9 Membership.io connections are real accounts)", async () => {
+  const { ZAPIER_MCP_WRITES, ...noWrites } = ENV;
+  let checked = false;
+  assert.equal(await zapierModeFor({ text: "zapier help", surface: "ask", env: noWrites, check: async () => { checked = true; return { ok: true }; } }), "read");
+  assert.equal(checked, false);
+  assert.equal(await zapierModeFor({ text: "zapier help", surface: "ask", env: { ...noWrites, ZAPIER_MCP_WRITES: "0" }, check: async () => ({ ok: true }) }), "read");
 });
