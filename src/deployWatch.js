@@ -6,6 +6,9 @@
 // DA thread, so they can tell the customer the fix is out (Brandon, 2026-10-01). A ticket
 // older than the DA's cards has no thread yet: its card is posted first, the way the
 // ticket watch does it, so the owner still gets the ping (SRCH-7675 in deploy #960).
+// A key with no HubSpot ticket was usually raised in Slack (an enterprise client's
+// Slack Connect channel, the support group DM, an escalation channel): those threads are
+// linked, and an internal escalation thread gets the "live" reply (escalationThreads.js).
 //
 //   node src/deployWatch.js run [--dry-run]   launchd (com.mioda.deploy-watch), every 5 min
 //   node src/deployWatch.js replay <days>     re-plan past deploys and print them; never posts
@@ -100,15 +103,36 @@ const hsUrl = (id) => `https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${i
 const threadUrl = (ts) => `${WORKSPACE}/archives/${TARGET}/p${String(ts).replace(".", "")}`;
 const cut = (s, n) => (String(s || "").length > n ? String(s).slice(0, n - 1) + "…" : String(s || ""));
 
-// rows: [{ key, summary, status, tickets: [{ id, subject, owner, closed, thread }] }]
+const day = (ts) => new Date(Number(ts) * 1000).toLocaleDateString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric" });
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+// One Slack escalation thread under a key. Its raiser is tagged here only when the thread
+// itself couldn't get the reply (client channel, group DM, bot not a member), and only
+// the first time that key ships (SRCH-7692 went out in #954, #955 and #959).
+function threadLine(t) {
+  const where = t.kind === "group" ? "support group DM" : `#${t.channelName || t.channel}`;
+  const bits = [`Slack: <${t.url}|${linkText(where)}>`];
+  if (t.raiser) bits.push(`raised by ${t.tag ? `<@${t.raiser.id}>` : t.raiser.name}`);
+  bits.push(day(t.raisedAt || t.firstTs));
+  if (t.kind === "client") bits.push("client's Slack Connect channel");
+  if (t.replied) bits.push("replied in thread");
+  return `      ↳ ${bits.join(" · ")}`;
+}
+
+// rows: [{ key, summary, status, tickets: [{ id, subject, owner, closed, thread }], threads: [...] }]
 function renderNotice(s, rows) {
   const nTickets = rows.reduce((n, r) => n + r.tickets.length, 0);
-  const out = [`🚀 *Live in production: app.membership.io* · deploy #${s.build} · ${when(s.ts)}${nTickets ? ` · ${nTickets} HubSpot ticket${nTickets === 1 ? "" : "s"}` : ""}`];
+  const nThreads = rows.reduce((n, r) => n + (r.threads || []).length, 0);
+  const counts = [nTickets && plural(nTickets, "HubSpot ticket"), nThreads && plural(nThreads, "Slack thread")].filter(Boolean);
+  const out = [`🚀 *Live in production: app.membership.io* · deploy #${s.build} · ${when(s.ts)}${counts.length ? " · " + counts.join(" · ") : ""}`];
   if (s.carried.length) out.push(`_Also ships the changes from failed build${s.carried.length > 1 ? "s" : ""} ${s.carried.map((b) => "#" + b).join(", ")}._`);
   for (const r of rows) {
     const status = r.status ? ` · Jira: ${r.status}` : "";
     const summary = r.summary ? " " + linkText(cut(r.summary, 90)) : "";
-    out.push(`• *<${jiraUrl(r.key)}|${r.key}>*${summary}${status}${r.tickets.length ? "" : " · no HubSpot tickets"}`);
+    const threads = r.threads || [];
+    const none = r.tickets.length ? "" : threads.length ? " · no HubSpot ticket, raised in Slack" : " · no HubSpot tickets or Slack escalations";
+    out.push(`• *<${jiraUrl(r.key)}|${r.key}>*${summary}${status}${none}`);
+    for (const t of threads) out.push(threadLine(t));
     for (const t of r.tickets) {
       const bits = [`<${hsUrl(t.id)}|${linkText(cut(t.subject || "ticket " + t.id, 70))}>`, t.owner || "unassigned"];
       if (t.closed) bits.push("closed");
@@ -123,8 +147,8 @@ function renderNotice(s, rows) {
   return out.join("\n");
 }
 
-function renderPing({ key, summary, build, ts, mention }) {
-  return `${mention ? mention + " " : ""}✅ *${key}* is now live in production (app.membership.io deploy #${build}, ${when(ts)})${summary ? `: ${cut(summary, 120)}` : ""}. If it fixes this ticket, let the customer know.`;
+function renderPing({ key, summary, build, ts, mention, slack = false }) {
+  return `${mention ? mention + " " : ""}✅ *${key}* is now live in production (app.membership.io deploy #${build}, ${when(ts)})${summary ? `: ${cut(summary, 120)}` : ""}. ${slack ? "If a client reported this, let them know." : "If it fixes this ticket, let the customer know."}`;
 }
 
 // ── IO ─────────────────────────────────────────────────────────────────────────
@@ -178,7 +202,9 @@ function defaultDeps({ dryRun }) {
   const hs = createHubspotTickets();
   const store = createStore(process.env.STORE_PATH || path.join(__dirname, "..", "data", "state.db"));
   const slack = createSlackClient({ channel: TARGET });
+  const esc = require("./escalationThreads").createEscalationFinder();
   return {
+    slackThreads: (key) => esc.threadsFor(key), canReply: (t) => esc.canReply(t), replyInThread: (t, text) => esc.reply(t, text),
     store, slack,
     fetchProdPosts, mergedPrs, jiraIssue,
     // Same card a new ticket gets (ticket.js); returns the thread it started.
@@ -204,7 +230,9 @@ async function rowsFor(s, deps) {
       const o = await Promise.resolve(deps.owner(t.ownerId)).catch(() => null);
       tickets.push({ ...t, owner: (o && o.firstName) || null, ownerEmail: (o && o.email) || null, thread: deps.store.get("ticket", t.id) || null });
     }
-    rows.push({ key, ...issue, tickets });
+    // No HubSpot ticket: look for where it was raised in Slack instead.
+    const threads = tickets.length || !deps.slackThreads ? [] : await deps.slackThreads(key).catch((e) => { deps.log(`slack threads ${key}: ${e.message}`); return []; });
+    rows.push({ key, ...issue, tickets, threads });
   }
   return { rows, githubChecked: !!prs };
 }
@@ -220,6 +248,20 @@ async function announce(s, deps) {
     t.thread = await deps.postCard(t.id).catch((e) => { deps.log(`card for ${t.id} failed: ${e.message}`); return null; });
     if (t.thread) carded++;
   }
+  // Slack escalation threads: reply in the internal ones (first, so the notice can say
+  // which got a reply and tag the raiser of the rest).
+  const slackPings = [];
+  for (const r of rows) for (const t of r.threads || []) {
+    if (!(await Promise.resolve(deps.canReply(t)).catch(() => false))) continue;
+    const k = `deploywatch:slackpinged:${t.channel}:${t.rootTs}:${r.key}`;
+    const text = renderPing({ key: r.key, summary: r.summary, build: s.build, ts: s.ts, mention: t.raiser ? `<@${t.raiser.id}>` : "", slack: true });
+    if (deps.dryRun) { slackPings.push({ where: `${t.channelName || t.channel} ${t.rootTs}`, text }); t.replied = true; continue; }
+    if (deps.store.getMeta(k)) { t.replied = true; continue; }
+    try { await deps.replyInThread(t, text); deps.store.setMeta(k, String(s.build)); t.replied = true; }
+    catch (e) { deps.log(`reply in ${t.channel}/${t.rootTs} failed: ${e.message}`); }
+  }
+  const tagKey = (t, key) => `deploywatch:slacktagged:${t.channel}:${t.rootTs}:${key}`;
+  for (const r of rows) for (const t of r.threads || []) t.tag = !!(t.raiser && !t.replied && !deps.store.getMeta(tagKey(t, r.key)));
   let notice = renderNotice(s, rows);
   if (!githubChecked) notice += `\n_Couldn't check the PRs merged on GitHub, so keys that only appear in branch names may be missing._`;
   const pings = [];
@@ -231,12 +273,14 @@ async function announce(s, deps) {
   if (deps.dryRun) {
     console.log(`\n----- notice → ${TARGET}\n${notice}`);
     for (const p of pings) console.log(`----- ping → thread ${p.thread} (ticket ${p.ticket})\n${p.text}`);
-    return { posted: false, pings };
+    for (const p of slackPings) console.log(`----- reply → escalation thread #${p.where}\n${p.text}`);
+    return { posted: false, pings, slackPings };
   }
   const noticed = deps.store.getMeta(`deploywatch:noticed:${s.build}`);
   if (!noticed) {
     const r = await deps.slack.post({ text: notice, unfurl: false });
     deps.store.setMeta(`deploywatch:noticed:${s.build}`, String((r && r.ts) || Date.now()));
+    for (const row of rows) for (const t of row.threads || []) if (t.tag) deps.store.setMeta(tagKey(t, row.key), String(s.build));
   } else if (carded && /^\d+\.\d+$/.test(noticed)) {
     await deps.slack.update({ ts: noticed, text: notice }).catch((e) => deps.log(`notice update failed: ${e.message}`)); // link the new threads
   }
@@ -246,7 +290,9 @@ async function announce(s, deps) {
     await deps.slack.post({ text: p.text, thread_ts: p.thread, unfurl: false });
     deps.store.setMeta(k, String(s.build));
   }
-  deps.log(`deploy #${s.build}: ${rows.length} key(s), ${carded} new card(s), ${pings.length} ping(s)`);
+  const threadCount = rows.reduce((n, r) => n + (r.threads || []).length, 0);
+  const replied = rows.reduce((n, r) => n + (r.threads || []).filter((t) => t.replied).length, 0);
+  deps.log(`deploy #${s.build}: ${rows.length} key(s), ${carded} new card(s), ${pings.length} ping(s), ${threadCount} Slack thread(s), ${replied} replied`);
   return { posted: true, pings };
 }
 

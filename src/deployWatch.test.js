@@ -86,7 +86,7 @@ test("notice: keys linked to Jira, tickets with owner and thread, closed and thr
   assert.match(n, /↳ <https:\/\/app.hubspot.com\/contacts\/\d+\/record\/0-5\/48249480469\|Unable to add media to a file> · Zyra · <https:\/\/northresults.slack.com\/archives\/[A-Z0-9]+\/p1790000000111111\|ticket thread>/);
   assert.match(n, /Old one> · Kat · closed/);
   assert.match(n, /HELP! Segments \/ not working> · unassigned · no DA thread/);
-  assert.match(n, /\|SRCH-7700>\* · no HubSpot tickets\n/);
+  assert.match(n, /\|SRCH-7700>\* · no HubSpot tickets or Slack escalations\n/);
   assert.match(n, /_Plus 2 changes with no Jira key._$/);
 });
 
@@ -170,4 +170,47 @@ test("announce: no keys means no post; a failed GitHub check is said out loud", 
   const noGh = fakeDeps({ mergedPrs: async () => null });
   await announce({ ts: "10000", build: 946, carried: [], changes: [{ msg: "SRCH-7680" }], keys: ["SRCH-7680"], prev: { ts: "5000", minutes: 13 } }, noGh.deps);
   assert.match(noGh.posts[0].text, /Couldn't check the PRs merged on GitHub/);
+});
+
+test("announce: a key with no HubSpot ticket links its Slack threads, replies in the internal one, tags the rest", async () => {
+  const s = { ts: "10000", build: 961, minutes: 14, carried: [], changes: [{ msg: "SRCH-7693 tag browsing" }], keys: ["SRCH-7693"], prev: { ts: "5000", minutes: 13 } };
+  const replies = [];
+  const threads = [
+    { channel: "C069EHJBV8W", channelName: "8-mio-engineer-support", kind: "escalation", rootTs: "1790778848.000100", firstTs: "1790778848.000100", raisedAt: "1790778848.000100", url: "https://northresults.slack.com/archives/C069EHJBV8W/p1790778848000100", raiser: { id: "U07EHN238HZ", name: "Brandon" } },
+    { channel: "C0C0G02JUVD", channelName: "mpdm-x", kind: "group", rootTs: "1790700000.000300", firstTs: "1790700000.000300", raisedAt: "1790700000.000300", url: "https://northresults.slack.com/archives/C0C0G02JUVD/p1790700000000300", raiser: { id: "U07AHJU4W7R", name: "Jamal" } },
+    { channel: "C0WAYNE", channelName: "8-mio-wayne", kind: "client", rootTs: "1790500000.000100", firstTs: "1790600000.000400", raisedAt: "1790500000.000100", url: "https://northresults.slack.com/archives/C0WAYNE/p1790500000000100", raiser: null },
+  ];
+  const { posts, meta, deps } = fakeDeps({
+    mergedPrs: async () => [], tickets: async () => [],
+    slackThreads: async () => threads.map((t) => ({ ...t })),
+    canReply: async (t) => t.kind === "escalation",
+    replyInThread: async (t, text) => { replies.push({ channel: t.channel, ts: t.rootTs, text }); },
+  });
+  await announce(s, deps);
+  assert.equal(replies.length, 1);
+  assert.deepEqual([replies[0].channel, replies[0].ts], ["C069EHJBV8W", "1790778848.000100"]);
+  assert.match(replies[0].text, /^<@U07EHN238HZ> ✅ \*SRCH-7693\* is now live in production .*If a client reported this, let them know\.$/);
+  const n = posts[0].text;
+  assert.match(n, /· 3 Slack threads/);
+  assert.match(n, /SRCH-7693>\* summary SRCH-7693 · Jira: Deployed · no HubSpot ticket, raised in Slack\n/);
+  assert.match(n, /Slack: <[^|]+\|#8-mio-engineer-support> · raised by Brandon · Sep 30 · replied in thread/);
+  assert.match(n, /Slack: <[^|]+\|support group DM> · raised by <@U07AHJU4W7R> · Sep 29\n/);
+  assert.match(n, /Slack: <[^|]+\|#8-mio-wayne> · Sep 27 · client's Slack Connect channel/);
+  assert.equal(meta["deploywatch:slackpinged:C069EHJBV8W:1790778848.000100:SRCH-7693"], "961");
+  await announce(s, deps); // retry: no second reply, no second notice
+  assert.equal(replies.length, 1);
+  assert.equal(posts.length, 1);
+  // The same key shipping again in a later deploy: no second tag for the group-DM raiser.
+  await announce({ ...s, build: 963 }, deps);
+  assert.equal(posts.length, 2);
+  assert.match(posts[1].text, /support group DM> · raised by Jamal · Sep 29/);
+  assert.equal(replies.length, 1);
+});
+
+test("announce: keys that have HubSpot tickets don't search Slack", async () => {
+  let searched = 0;
+  const s = { ts: "10000", build: 962, minutes: 14, carried: [], changes: [{ msg: "SRCH-7680" }], keys: ["SRCH-7680"], prev: { ts: "5000", minutes: 13 } };
+  const { deps } = fakeDeps({ mergedPrs: async () => [], slackThreads: async () => { searched++; return []; }, canReply: async () => false });
+  await announce(s, deps);
+  assert.equal(searched, 0);
 });

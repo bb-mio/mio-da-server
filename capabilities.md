@@ -187,7 +187,9 @@ search returns nothing, say so — absence in Jira is a real signal, not a reaso
 After every app.membership.io production push (Jenkins "searchie prod" in #8-searchie-jenkins), the DA posts a
 "🚀 Live in production" notice in #mio-digital-assistant: the SRCH keys that shipped (the Jenkins change list
 plus the PRs merged into master), each with its linked HubSpot tickets. It also pings each open ticket's owner
-in that ticket's DA thread. To answer "is SRCH-1234 live yet?" or "what shipped this week?":
+in that ticket's DA thread. A key with no HubSpot ticket gets the Slack threads where it was raised instead
+(an escalation channel, the support group DM, a client's Slack Connect channel). The internal escalation
+thread gets a "now live" reply tagging whoever raised it. A client's channel is linked, never posted in. To answer "is SRCH-1234 live yet?" or "what shipped this week?":
 `/usr/local/bin/node /Users/brandon/mio-da-server/src/deployWatch.js replay 14` prints every deploy of the last
 14 days with its keys and tickets (read-only, never posts).
 - Jira's status lags the deploy: "Merged" often means it is already live. Trust the deploy, not the status.
