@@ -65,3 +65,46 @@ test("thanks FOR an update is closure; asking for one is not", () => {
     ["Thanks, please send me an update when it's fixed", "asks for one"],
   ]) assert.equal(isThankYouOnly(t).match, false, `${why}: ${t}`);
 });
+
+// Replayed 140 real replies (60 days, 2026-10-01) against what support did next.
+test("stays open: accepting an offer or a plan means we still owe something", () => {
+  for (const [t, why] of [
+    ["I actually would love the one hour. Thank you!", "accepts a paid hour; we booked it"],
+    ["Sounds good, thank you.\r\n\r\nOn Fri, Sep 11, 2026 at 5:05 PM Membership.io <help@membership.io> wrote:\r\n> Hello", "agrees while we wait on engineering"],
+    ["Sounds great, thanks!", "agrees to a plan"],
+    ["Thanks! I'd like to go ahead with that.", "wants it done"],
+    ["Thank you, please go ahead.", "asks us to act"],
+  ]) assert.equal(isThankYouOnly(t).match, false, `${why}: ${t}`);
+});
+
+test("curly apostrophes count: wasn’t / can’t still block", () => {
+  const rachel = "OK, thanks Brandon. I wasn’t sure what to do because I can’t operate the\r\napp if there is no app yet.\r\n\r\nAppreciate your help!\r\n\r\n\r\nOn Wed, Sep 23, 2026 at 6:58 AM Membership.io <help@membership.io> wrote:\r\n> Hi";
+  assert.equal(isThankYouOnly(rachel).match, false);
+});
+
+test("signature blocks are cut, so contact details don't block a real thank-you", () => {
+  const ayla = "Appreciate it, thank you!\r\n\r\n*Team AYLA | Adapt Your Life Academy*\r\n\r\nEmail:  academy@adaptyourlife.com <Academy@adaptyourlife.com>\r\nWebsite:  www.adaptyourlifeacademy.com <http://www.Adaptyourlifeacademy.com>\r\n\r\n\r\n\r\nOn Wed, Sep 30, 2026 at 4:44 PM Membership.io <help@membership.io> wrote:\r\n> Hi";
+  assert.equal(stripReply(ayla), "Appreciate it, thank you!");
+  assert.equal(isThankYouOnly(ayla).match, true);
+  assert.equal(stripReply("Thanks so much!\nJane Doe\nPhone: 555 123 4567"), "Thanks so much! Jane Doe");
+});
+
+test("a new attachment or detail keeps it open, even once the signature is gone", () => {
+  for (const [t, why] of [
+    ["You're the best. Thank you! I've attached the export of all contacts with hub access. Thank you again!\n[image: Photo]\nLane Rebelo\nMembership.io Specialist", "attached a file"],
+    ["Thanks! Here is the screenshot you asked for", "screenshot"],
+    ["Thank you! Here's the screen recording", "recording"],
+    ["Thanks!\nhttps://www.loom.com/share/abc123", "a recording below the thanks is not a signature"],
+    ["Thanks!\nhttps://app.membership.io/hubs/3mVN9oMRD7/", "a link into the app"],
+  ]) assert.equal(isThankYouOnly(t).match, false, `${why}: ${t}`);
+  assert.equal(isThankYouOnly("Thanks!\n\nSarah Smith\nFitness Reset\nfitnessreset.com\n555-123-4567").match, true); // a plain signature still goes
+});
+
+test("an inline image is content, not a signature (real, 2026-09-16)", () => {
+  const rachel = "Thank you for getting back to me, Brandon!\r\n\r\nI am stuck on this page:\r\n\r\n[image: Screenshot 2026-09-16 at 10.28.31 AM.png]\r\n\r\nWhat do I upload here?\r\n\r\nAnd do I need to assign testers?\r\n\r\nThank you for your help with this,\r\nRachel\r\n\r\n\r\nOn Wed, Sep 16, 2026 at 8:30 AM Membership.io <help@membership.io> wrote:\r\n> Hi Rachel,";
+  assert.equal(isThankYouOnly(rachel).match, false);
+  assert.equal(isThankYouOnly("Thanks!\n[image: image.png]").match, false);
+  // A long bold signature ("*--*" then credentials and links) is cut: real, 2026-10-01.
+  const lori = "Remshar,\r\n\r\nWhew! Thanks!\r\n\r\nLori\r\n\r\n\r\n*--*\r\n*2024 Insightful Accountant Top 50 International ProAdvisor. *\r\nWebsite:                       www.lorikaitken.com\r\n*https://g.page/r/abc/review*";
+  assert.equal(isThankYouOnly(lori).match, true);
+});
