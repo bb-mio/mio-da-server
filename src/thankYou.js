@@ -32,6 +32,10 @@ function stripReply(text) {
 
 const THANKS = /\b(?:thanks|thank\s?you|thx|ty|cheers|appreciate(?:d| it)?|grateful|all set|all good|all done|that worked|works now|working now|perfect|sorted|resolved|got it|brilliant|awesome)\b/i;
 const BLOCK = /\?|n't\b|\b(?:still|not|no longer|never|issues?|problems?|errors?|broken|bug|but|however|although|also|another|questions?|please advise|how|when|why|where|can you|could you|would you|will you|urgent|asap|refund|cancel|wait|waiting|pending|updates?|let me know|let you know|hear back|hear from|look forward|try|trying|test|testing|see if|follow up|soon)\b/i;
+// Thanks FOR an update is closure ("Thanks for the update, Brandon. Crossing my fingers",
+// Doug Lietz on 2026-10-01, a reply to "a fix has been released"). It is taken out before
+// the block check, so "update" still blocks when it's asked for ("any update?").
+const THANKS_FOR_UPDATE = /\b(?:thanks|thank\s?you|appreciate)(?:\s+(?:so|very)\s+much)?(?:\s+for)?\s+(?:the|your|this|that)\s+(?:quick\s+|speedy\s+|kind\s+)?updates?\b/gi;
 const DETAILS = /https?:\/\/|www\.|\S+@\S+\.\S+|\d{3,}/i;
 const MAX_WORDS = 30;
 
@@ -41,7 +45,7 @@ function isThankYouOnly(raw) {
   const words = text.split(/\s+/).length;
   if (words > MAX_WORDS) return { match: false, reason: `too long (${words} words)` };
   if (!THANKS.test(text)) return { match: false, reason: "no thanks/closure phrase" };
-  const b = text.match(BLOCK);
+  const b = text.replace(THANKS_FOR_UPDATE, "thanks").match(BLOCK);
   if (b) return { match: false, reason: `contains "${b[0]}"` };
   if (DETAILS.test(text)) return { match: false, reason: "new details (link, email or number)" };
   return { match: true, reason: "thanks only", text };

@@ -52,3 +52,16 @@ test("attribution lines in any language (an address in <>, a date, ending in a c
   assert.equal(stripReply("Danke!\n\nAm 29.09.2026 um 13:44 schrieb Stu McLaren <stu@x.de>:\n> hallo"), "Danke!");
   assert.equal(stripReply("Write to <help@membership.io> on the 3rd, please."), "Write to <help@membership.io> on the 3rd, please."); // no colon at the end: not an attribution
 });
+
+test("thanks FOR an update is closure; asking for one is not", () => {
+  // Real, 2026-10-01 (ticket 45670655092): reply to "a fix for this has been released".
+  const doug = "Thanks for the update, Brandon. Crossing my fingers 😊 ~Doug\r\n\r\nFrom: Membership.io <help@membership.io>\r\nSent: Thursday, October 1, 2026 8:23 AM\r\nTo: Doug Lietz";
+  assert.equal(isThankYouOnly(doug).match, true);
+  for (const t of ["Thank you so much for the quick update!", "Appreciate the update, have a good one"]) assert.equal(isThankYouOnly(t).match, true, t);
+  for (const [t, why] of [
+    ["Thanks. Any update on this?", "asks for one"],
+    ["Thanks for the update, but it's still happening", "still"],
+    ["Thanks for the update, waiting for the fix then", "waiting"],
+    ["Thanks, please send me an update when it's fixed", "asks for one"],
+  ]) assert.equal(isThankYouOnly(t).match, false, `${why}: ${t}`);
+});
