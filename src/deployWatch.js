@@ -3,7 +3,9 @@
 // Jenkins posts every "searchie prod" build to #8-searchie-jenkins. After a successful
 // one, this posts the Jira issues that shipped, each with its linked HubSpot tickets, in
 // #mio-digital-assistant. Then it pings each open ticket's owner inside that ticket's
-// existing DA thread, so they can tell the customer the fix is out (Brandon, 2026-10-01).
+// DA thread, so they can tell the customer the fix is out (Brandon, 2026-10-01). A ticket
+// older than the DA's cards has no thread yet: its card is posted first, the way the
+// ticket watch does it, so the owner still gets the ping (SRCH-7675 in deploy #960).
 //
 //   node src/deployWatch.js run [--dry-run]   launchd (com.mioda.deploy-watch), every 5 min
 //   node src/deployWatch.js replay <days>     re-plan past deploys and print them; never posts
@@ -111,6 +113,7 @@ function renderNotice(s, rows) {
       const bits = [`<${hsUrl(t.id)}|${linkText(cut(t.subject || "ticket " + t.id, 70))}>`, t.owner || "unassigned"];
       if (t.closed) bits.push("closed");
       else if (t.thread) bits.push(`<${threadUrl(t.thread)}|ticket thread>`);
+      else if (t.newCard) bits.push("ticket card + thread to be posted");
       else bits.push("no DA thread");
       out.push(`      ↳ ${bits.join(" · ")}`);
     }
@@ -169,12 +172,17 @@ function defaultDeps({ dryRun }) {
   const { createStore } = require("./store");
   const { createSlackClient } = require("./slackClient");
   const { createHubspotTickets } = require("./hubspotTickets");
+  const { createHubspotClient } = require("./hubspotClient");
+  const { handleTicketEvent } = require("./ticket");
   const { parseMapping } = require("./ticketWatch");
   const hs = createHubspotTickets();
+  const store = createStore(process.env.STORE_PATH || path.join(__dirname, "..", "data", "state.db"));
+  const slack = createSlackClient({ channel: TARGET });
   return {
-    store: createStore(process.env.STORE_PATH || path.join(__dirname, "..", "data", "state.db")),
-    slack: createSlackClient({ channel: TARGET }),
+    store, slack,
     fetchProdPosts, mergedPrs, jiraIssue,
+    // Same card a new ticket gets (ticket.js); returns the thread it started.
+    postCard: async (id) => { await handleTicketEvent(await createHubspotClient().fetchTicket(id), { slack, store }); return store.get("ticket", id) || null; },
     tickets: (key) => hs.ticketsForJiraKey(key),
     owner: (id) => (id ? hs.owner(id) : null),
     mapping: parseMapping(process.env.SLACK_USER_MAPPING),
@@ -204,22 +212,33 @@ async function rowsFor(s, deps) {
 async function announce(s, deps) {
   const { rows, githubChecked } = await rowsFor(s, deps);
   if (!rows.length) { deps.log(`deploy #${s.build}: no Jira keys, nothing to announce`); return { posted: false, pings: [] }; }
+  // An open ticket with no thread gets its card first, so the ping has somewhere to go.
+  let carded = 0;
+  for (const r of rows) for (const t of r.tickets) {
+    if (t.closed || t.thread) continue;
+    if (deps.dryRun) { t.newCard = true; continue; }
+    t.thread = await deps.postCard(t.id).catch((e) => { deps.log(`card for ${t.id} failed: ${e.message}`); return null; });
+    if (t.thread) carded++;
+  }
   let notice = renderNotice(s, rows);
   if (!githubChecked) notice += `\n_Couldn't check the PRs merged on GitHub, so keys that only appear in branch names may be missing._`;
   const pings = [];
   for (const r of rows) for (const t of r.tickets) {
-    if (t.closed || !t.thread) continue;
+    if (t.closed || !(t.thread || t.newCard)) continue;
     const mention = t.ownerEmail && deps.mapping[String(t.ownerEmail).toLowerCase()] ? `<@${deps.mapping[String(t.ownerEmail).toLowerCase()]}>` : "";
-    pings.push({ ticket: t.id, key: r.key, thread: t.thread, text: renderPing({ key: r.key, summary: r.summary, build: s.build, ts: s.ts, mention }) });
+    pings.push({ ticket: t.id, key: r.key, thread: t.thread || "(new card)", text: renderPing({ key: r.key, summary: r.summary, build: s.build, ts: s.ts, mention }) });
   }
   if (deps.dryRun) {
     console.log(`\n----- notice → ${TARGET}\n${notice}`);
     for (const p of pings) console.log(`----- ping → thread ${p.thread} (ticket ${p.ticket})\n${p.text}`);
     return { posted: false, pings };
   }
-  if (!deps.store.getMeta(`deploywatch:noticed:${s.build}`)) {
-    await deps.slack.post({ text: notice, unfurl: false });
-    deps.store.setMeta(`deploywatch:noticed:${s.build}`, String(Date.now()));
+  const noticed = deps.store.getMeta(`deploywatch:noticed:${s.build}`);
+  if (!noticed) {
+    const r = await deps.slack.post({ text: notice, unfurl: false });
+    deps.store.setMeta(`deploywatch:noticed:${s.build}`, String((r && r.ts) || Date.now()));
+  } else if (carded && /^\d+\.\d+$/.test(noticed)) {
+    await deps.slack.update({ ts: noticed, text: notice }).catch((e) => deps.log(`notice update failed: ${e.message}`)); // link the new threads
   }
   for (const p of pings) {
     const k = `deploywatch:pinged:${p.ticket}:${p.key}`;
@@ -227,7 +246,7 @@ async function announce(s, deps) {
     await deps.slack.post({ text: p.text, thread_ts: p.thread, unfurl: false });
     deps.store.setMeta(k, String(s.build));
   }
-  deps.log(`deploy #${s.build}: ${rows.length} key(s), ${pings.length} ping(s)`);
+  deps.log(`deploy #${s.build}: ${rows.length} key(s), ${carded} new card(s), ${pings.length} ping(s)`);
   return { posted: true, pings };
 }
 

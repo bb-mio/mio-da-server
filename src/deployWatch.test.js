@@ -96,12 +96,14 @@ test("ping: mention first so Slack notifies", () => {
 });
 
 function fakeDeps(over = {}) {
-  const meta = {}, posts = [];
+  const meta = {}, posts = [], updates = [], cards = [];
+  const threads = { 48249480469: "1790000000.111111" };
   return {
-    posts, meta,
+    posts, meta, updates, cards,
     deps: {
-      store: { get: (kind, id) => ({ 48249480469: "1790000000.111111" })[id] || null, getMeta: (k) => meta[k], setMeta: (k, v) => { meta[k] = v; } },
-      slack: { post: async (m) => { posts.push(m); return { ts: "x" }; } },
+      store: { get: (kind, id) => threads[id] || null, getMeta: (k) => meta[k], setMeta: (k, v) => { meta[k] = v; } },
+      slack: { post: async (m) => { posts.push(m); return { ts: `17900000${posts.length}0.000100` }; }, update: async (m) => { updates.push(m); } },
+      postCard: async (id) => { cards.push(id); threads[id] = "1790000099.000001"; return threads[id]; },
       mergedPrs: async () => [{ mergedAt: 7000 * 1000, ref: "SRCH-7582", title: "fix(audience): tags" }],
       jiraIssue: async (k) => ({ summary: `summary ${k}`, status: "Deployed" }),
       tickets: async (k) => (k === "SRCH-7680" ? [{ id: "48249480469", subject: "Unable to add media", ownerId: "9", closed: false }, { id: "77", subject: "closed one", ownerId: "9", closed: true }] : []),
@@ -125,6 +127,40 @@ test("announce: posts the notice, pings open threaded tickets once, adds PR-only
   assert.equal(meta["deploywatch:pinged:48249480469:SRCH-7680"], "959");
   await announce(s, deps); // a retry never double-posts
   assert.equal(posts.length, 2);
+});
+
+test("announce: an open ticket with no DA thread gets its card first, then the ping (deploy #960)", async () => {
+  const s = { ts: "10000", build: 960, minutes: 14, carried: [], changes: [{ msg: "SRCH-7675 recovery" }], keys: ["SRCH-7675"], prev: { ts: "5000", minutes: 13 } };
+  const { posts, cards, deps } = fakeDeps({
+    mergedPrs: async () => [],
+    tickets: async () => [{ id: "45670655092", subject: "SRCH-7675 Transcript Issue", ownerId: "1", closed: false }],
+    owner: async () => ({ firstName: "Brandon", email: "brandon.b@membership.io" }),
+    mapping: { "brandon.b@membership.io": "U07EHN238HZ" },
+  });
+  await announce(s, deps);
+  assert.deepEqual(cards, ["45670655092"]);
+  assert.match(posts[0].text, /SRCH-7675 Transcript Issue> · Brandon · <https:\/\/northresults.slack.com\/archives\/[A-Z0-9]+\/p1790000099000001\|ticket thread>/);
+  assert.equal(posts[1].thread_ts, "1790000099.000001");
+  assert.match(posts[1].text, /^<@U07EHN238HZ> ✅ \*SRCH-7675\*/);
+});
+
+test("announce: a notice already posted is edited to link the thread a later run carded", async () => {
+  const s = { ts: "10000", build: 960, minutes: 14, carried: [], changes: [{ msg: "SRCH-7675" }], keys: ["SRCH-7675"], prev: { ts: "5000", minutes: 13 } };
+  const { posts, updates, meta, deps } = fakeDeps({ mergedPrs: async () => [], tickets: async () => [{ id: "45670655092", subject: "T", ownerId: "1", closed: false }] });
+  meta["deploywatch:noticed:960"] = "1790867103.617519";
+  await announce(s, deps);
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].ts, "1790867103.617519");
+  assert.match(updates[0].text, /ticket thread>/);
+  assert.equal(posts.length, 1); // only the ping; the notice isn't posted twice
+  assert.equal(posts[0].thread_ts, "1790000099.000001");
+});
+
+test("announce: a dry run never posts a card", async () => {
+  const s = { ts: "10000", build: 960, minutes: 14, carried: [], changes: [{ msg: "SRCH-7675" }], keys: ["SRCH-7675"], prev: { ts: "5000", minutes: 13 } };
+  const { posts, cards, deps } = fakeDeps({ dryRun: true, mergedPrs: async () => [], tickets: async () => [{ id: "45670655092", subject: "T", ownerId: "1", closed: false }] });
+  const r = await announce(s, deps);
+  assert.deepEqual([cards.length, posts.length, r.pings.length], [0, 0, 1]);
 });
 
 test("announce: no keys means no post; a failed GitHub check is said out loud", async () => {
