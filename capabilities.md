@@ -183,6 +183,17 @@ call new was already closed (and maybe regressed). **Reading is safe; do NOT cre
 that's the human's call (the `jira-audit` close flow is the one sanctioned write, human-driven). If the
 search returns nothing, say so — absence in Jira is a real signal, not a reason to stall.
 
+### Is a fix live in production yet? — deploy notices + `deployWatch.js` ✅ desk + deep
+After every app.membership.io production push (Jenkins "searchie prod" in #8-searchie-jenkins), the DA posts a
+"🚀 Live in production" notice in #mio-digital-assistant: the SRCH keys that shipped (the Jenkins change list
+plus the PRs merged into master), each with its linked HubSpot tickets. It also pings each open ticket's owner
+in that ticket's DA thread. To answer "is SRCH-1234 live yet?" or "what shipped this week?":
+`/usr/local/bin/node /Users/brandon/mio-da-server/src/deployWatch.js replay 14` prints every deploy of the last
+14 days with its keys and tickets (read-only, never posts).
+- Jira's status lags the deploy: "Merged" often means it is already live. Trust the deploy, not the status.
+- A failed or aborted build ships nothing; its changes go out with the next successful build.
+- app.membership.io (SRCH) only. V3 GitHub deploys (mio-hub, mio-platform, mio-backend) aren't covered.
+
 ### Is a feature a thing in Mio V3 / member.dev? — `v3feature.js` (read-only) ✅ desk + deep
 V3 (member.dev) is a SEPARATE, actively-changing alpha platform — **do NOT assume V2/production parity.** For any "does V3 have X / will X work after the V3 move?" question, CHECK against V3's own live source of truth (no credentials needed):
 ```bash

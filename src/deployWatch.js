@@ -1,0 +1,276 @@
+// deployWatch — what just went live on app.membership.io, and which tickets it closes out.
+//
+// Jenkins posts every "searchie prod" build to #8-searchie-jenkins. After a successful
+// one, this posts the Jira issues that shipped, each with its linked HubSpot tickets, in
+// #mio-digital-assistant. Then it pings each open ticket's owner inside that ticket's
+// existing DA thread, so they can tell the customer the fix is out (Brandon, 2026-10-01).
+//
+//   node src/deployWatch.js run [--dry-run]   launchd (com.mioda.deploy-watch), every 5 min
+//   node src/deployWatch.js replay <days>     re-plan past deploys and print them; never posts
+//
+// - Jenkins lists the commits since the previous BUILD. A failed or aborted build's
+//   commits ship with the next success, so they are carried forward.
+// - Commit messages miss keys that only the branch carries (PR #765 "stop contact tags
+//   being silently deleted" was branch SRCH-7582, deploy #959), and Jenkins cuts long
+//   lists off with "…". So every deploy also takes the keys of the PRs merged into
+//   master between the previous deploy's start and this one's (github-ro prs).
+// - The DA bot isn't in the Jenkins channel; the user token reads it, as slackReader does.
+// - The first run starts at the newest post and never backfills old deploys.
+require("./env");
+const path = require("path");
+const { execFile } = require("child_process");
+const { jiraTarget } = require("./jiraApi");
+
+const SOURCE = process.env.DEPLOY_WATCH_SOURCE || "CVD2S9188"; // #8-searchie-jenkins
+const JENKINS_BOT = process.env.DEPLOY_WATCH_BOT || "B06AT2G4Q2K";
+const JOB = "searchie prod";
+const TARGET = process.env.DEPLOY_WATCH_CHANNEL || process.env.SLACK_TICKET_CHANNEL || "C0BER0XHD2S"; // #mio-digital-assistant
+const WORKSPACE = "https://northresults.slack.com";
+const PORTAL = process.env.HUBSPOT_PORTAL_ID || "23365482";
+const GITHUB_RO = process.env.GITHUB_RO || "/Users/brandon/nova-tools/github-ro.mjs";
+const NODE = process.env.GITHUB_RO_NODE || "/usr/local/bin/node";
+const DEFAULT_BUILD_MIN = 13; // typical "searchie prod" build; used when a post doesn't say
+const LOOKBACK_DAYS = 30;     // how far back the first run looks for the previous deploy
+const KEY_RE = /\b(?:SRCH|MIO)-\d+(?![\d…])/g; // a key cut off by "…" is not a key
+const SHIPPED = /^(Success|Back to normal|Fixed)$/i;
+
+// ── parsing (pure) ─────────────────────────────────────────────────────────────
+// "13 min", "9 min 5 sec", "6 days 19 hr" → minutes; only build-sized values count,
+// because "Back to normal after 6 days" is the time since the failure, not the build.
+function durationMin(s) {
+  let m = 0;
+  for (const [, n, unit] of String(s || "").matchAll(/(\d+)\s*(day|hr|min|sec)/g)) m += Number(n) * ({ day: 1440, hr: 60, min: 1, sec: 1 / 60 })[unit];
+  return m > 0 && m <= 120 ? m : null;
+}
+
+// One Jenkins post → { job, build, result, shipped, minutes, changes, truncated } or null.
+function parseJenkinsPost(text) {
+  const lines = String(text || "").split("\n");
+  const head = (lines[0] || "").match(/^(.+?) - #(\d+) (.+?) after (.+?)(?: \(<|$)/);
+  if (!head) return null;
+  const result = head[3].trim();
+  const changes = [];
+  for (const l of lines.slice(1)) {
+    const m = l.match(/^\s*- (.+?)(?: \[([^\]]+)\])?\s*$/);
+    if (m && !/^No new changes$/i.test(m[1].trim())) changes.push({ msg: m[1].trim(), author: m[2] || null });
+  }
+  return { job: head[1].trim(), build: Number(head[2]), result, shipped: SHIPPED.test(result), minutes: durationMin(head[4]), changes, truncated: /…\s*$/.test(String(text).trim()) };
+}
+
+const keysIn = (texts) => [...new Set(texts.flatMap((t) => String(t || "").match(KEY_RE) || []))];
+
+// Walk prod posts oldest-first. A shipped build takes its own changes plus any carried
+// from failed builds since the last success. State: { pending, lastShipped }.
+function planShipments(posts, state = {}) {
+  let pending = state.pending || { builds: [], changes: [] };
+  let last = state.lastShipped || null;
+  const shipments = [];
+  for (const p of posts) {
+    const j = p.parsed;
+    if (!j || j.job !== JOB) continue;
+    if (!j.shipped) { pending = { builds: [...pending.builds, j.build], changes: [...pending.changes, ...j.changes] }; continue; }
+    const changes = [...pending.changes, ...j.changes];
+    shipments.push({ ts: p.ts, build: j.build, minutes: j.minutes, carried: pending.builds, changes, keys: keysIn(changes.map((c) => c.msg)), truncated: j.truncated, prev: last });
+    pending = { builds: [], changes: [] };
+    last = { ts: p.ts, minutes: j.minutes };
+  }
+  return { shipments, state: { pending, lastShipped: last } };
+}
+
+// A PR is in a deploy when it merged after the previous deploy's build started and
+// before this one's did. Its keys come from the branch name, else the title's FIRST key:
+// titles name related work too ("SRCH-7684: … (SRCH-7680 follow-up)").
+function windowFor(s) {
+  const start = (x) => Number(x.ts) - (x.minutes || DEFAULT_BUILD_MIN) * 60;
+  return s.prev ? { from: start(s.prev), to: start(s) } : null;
+}
+function prKeysInWindow(prs, win) {
+  if (!win) return [];
+  const own = (p) => { const k = keysIn([p.ref]); return k.length ? k : keysIn([p.title]).slice(0, 1); };
+  return [...new Set(prs.filter((p) => p.mergedAt / 1000 > win.from && p.mergedAt / 1000 <= win.to).flatMap(own))];
+}
+
+// ── rendering (pure) ───────────────────────────────────────────────────────────
+const when = (ts) => new Date(Number(ts) * 1000).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " ET";
+const linkText = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\|/g, "/").replace(/\s+/g, " ").trim();
+const jiraUrl = (key) => `https://${jiraTarget().site}/browse/${key}`;
+const hsUrl = (id) => `https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${id}`;
+const threadUrl = (ts) => `${WORKSPACE}/archives/${TARGET}/p${String(ts).replace(".", "")}`;
+const cut = (s, n) => (String(s || "").length > n ? String(s).slice(0, n - 1) + "…" : String(s || ""));
+
+// rows: [{ key, summary, status, tickets: [{ id, subject, owner, closed, thread }] }]
+function renderNotice(s, rows) {
+  const nTickets = rows.reduce((n, r) => n + r.tickets.length, 0);
+  const out = [`🚀 *Live in production: app.membership.io* · deploy #${s.build} · ${when(s.ts)}${nTickets ? ` · ${nTickets} HubSpot ticket${nTickets === 1 ? "" : "s"}` : ""}`];
+  if (s.carried.length) out.push(`_Also ships the changes from failed build${s.carried.length > 1 ? "s" : ""} ${s.carried.map((b) => "#" + b).join(", ")}._`);
+  for (const r of rows) {
+    const status = r.status ? ` · Jira: ${r.status}` : "";
+    const summary = r.summary ? " " + linkText(cut(r.summary, 90)) : "";
+    out.push(`• *<${jiraUrl(r.key)}|${r.key}>*${summary}${status}${r.tickets.length ? "" : " · no HubSpot tickets"}`);
+    for (const t of r.tickets) {
+      const bits = [`<${hsUrl(t.id)}|${linkText(cut(t.subject || "ticket " + t.id, 70))}>`, t.owner || "unassigned"];
+      if (t.closed) bits.push("closed");
+      else if (t.thread) bits.push(`<${threadUrl(t.thread)}|ticket thread>`);
+      else bits.push("no DA thread");
+      out.push(`      ↳ ${bits.join(" · ")}`);
+    }
+  }
+  const unkeyed = s.changes.filter((c) => !(c.msg.match(KEY_RE) || []).length).length;
+  if (unkeyed) out.push(`_Plus ${unkeyed} change${unkeyed === 1 ? "" : "s"} with no Jira key._`);
+  return out.join("\n");
+}
+
+function renderPing({ key, summary, build, ts, mention }) {
+  return `${mention ? mention + " " : ""}✅ *${key}* is now live in production (app.membership.io deploy #${build}, ${when(ts)})${summary ? `: ${cut(summary, 120)}` : ""}. If it fixes this ticket, let the customer know.`;
+}
+
+// ── IO ─────────────────────────────────────────────────────────────────────────
+const axios = () => require("axios");
+
+async function fetchProdPosts({ oldest, latest } = {}) {
+  const posts = [];
+  let cursor;
+  do {
+    const r = await axios().get("https://slack.com/api/conversations.history", {
+      headers: { Authorization: `Bearer ${process.env.SLACK_USER_TOKEN}` }, timeout: 20000,
+      params: { channel: SOURCE, limit: 200, cursor, ...(oldest ? { oldest } : {}), ...(latest ? { latest } : {}) },
+    });
+    if (!r.data.ok) throw new Error(`Slack history: ${r.data.error}`);
+    for (const m of r.data.messages || []) {
+      if (m.bot_id !== JENKINS_BOT) continue;
+      const a = (m.attachments || [])[0] || {};
+      const text = (a.fields && a.fields[0] && a.fields[0].value) || a.text || a.fallback || m.text || "";
+      const parsed = parseJenkinsPost(text);
+      if (parsed && parsed.job === JOB) posts.push({ ts: m.ts, parsed });
+    }
+    cursor = r.data.response_metadata && r.data.response_metadata.next_cursor;
+  } while (cursor);
+  return posts.sort((a, b) => Number(a.ts) - Number(b.ts));
+}
+
+function mergedPrs(sinceSec) {
+  return new Promise((resolve) => {
+    execFile(NODE, [GITHUB_RO, "prs", "searchie", "master", "--since", new Date(sinceSec * 1000).toISOString(), "--limit", "30"], { timeout: 60000 }, (err, stdout) => {
+      if (err) return resolve(null); // the notice says the GitHub check didn't run
+      resolve(String(stdout).trim().split("\n").filter(Boolean).map((l) => { const [number, merged, ref, title] = l.split("\t"); return { number: Number(number), mergedAt: Date.parse(merged), ref, title }; }));
+    });
+  });
+}
+
+async function jiraIssue(key) {
+  const { host, prefix } = jiraTarget();
+  const auth = "Basic " + Buffer.from(`${process.env.JIRA_EMAIL}:${process.env.JIRA_TOKEN || process.env.JIRA_API_TOKEN}`).toString("base64");
+  const r = await axios().get(`https://${host}${prefix}/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,status`, { headers: { Authorization: auth, accept: "application/json" }, timeout: 20000 });
+  const f = r.data.fields || {};
+  return { summary: f.summary || "", status: (f.status || {}).name || "" };
+}
+
+function defaultDeps({ dryRun }) {
+  const { createStore } = require("./store");
+  const { createSlackClient } = require("./slackClient");
+  const { createHubspotTickets } = require("./hubspotTickets");
+  const { parseMapping } = require("./ticketWatch");
+  const hs = createHubspotTickets();
+  return {
+    store: createStore(process.env.STORE_PATH || path.join(__dirname, "..", "data", "state.db")),
+    slack: createSlackClient({ channel: TARGET }),
+    fetchProdPosts, mergedPrs, jiraIssue,
+    tickets: (key) => hs.ticketsForJiraKey(key),
+    owner: (id) => (id ? hs.owner(id) : null),
+    mapping: parseMapping(process.env.SLACK_USER_MAPPING),
+    dryRun,
+    log: (...a) => console.log(new Date().toISOString(), "[deploy-watch]", ...a),
+  };
+}
+
+// Build the rows for one shipment: keys from Jenkins + merged PRs, Jira, HubSpot.
+async function rowsFor(s, deps) {
+  const win = windowFor(s);
+  const prs = win ? await deps.mergedPrs(win.from - 3600) : null;
+  const keys = [...new Set([...s.keys, ...(prs ? prKeysInWindow(prs, win) : [])])];
+  const rows = [];
+  for (const key of keys) {
+    const issue = await deps.jiraIssue(key).catch((e) => { deps.log(`jira ${key}: ${e.message}`); return { summary: "", status: "" }; });
+    const tickets = [];
+    for (const t of await deps.tickets(key).catch((e) => { deps.log(`hubspot ${key}: ${e.message}`); return []; })) {
+      const o = await Promise.resolve(deps.owner(t.ownerId)).catch(() => null);
+      tickets.push({ ...t, owner: (o && o.firstName) || null, ownerEmail: (o && o.email) || null, thread: deps.store.get("ticket", t.id) || null });
+    }
+    rows.push({ key, ...issue, tickets });
+  }
+  return { rows, githubChecked: !!prs };
+}
+
+async function announce(s, deps) {
+  const { rows, githubChecked } = await rowsFor(s, deps);
+  if (!rows.length) { deps.log(`deploy #${s.build}: no Jira keys, nothing to announce`); return { posted: false, pings: [] }; }
+  let notice = renderNotice(s, rows);
+  if (!githubChecked) notice += `\n_Couldn't check the PRs merged on GitHub, so keys that only appear in branch names may be missing._`;
+  const pings = [];
+  for (const r of rows) for (const t of r.tickets) {
+    if (t.closed || !t.thread) continue;
+    const mention = t.ownerEmail && deps.mapping[String(t.ownerEmail).toLowerCase()] ? `<@${deps.mapping[String(t.ownerEmail).toLowerCase()]}>` : "";
+    pings.push({ ticket: t.id, key: r.key, thread: t.thread, text: renderPing({ key: r.key, summary: r.summary, build: s.build, ts: s.ts, mention }) });
+  }
+  if (deps.dryRun) {
+    console.log(`\n----- notice → ${TARGET}\n${notice}`);
+    for (const p of pings) console.log(`----- ping → thread ${p.thread} (ticket ${p.ticket})\n${p.text}`);
+    return { posted: false, pings };
+  }
+  if (!deps.store.getMeta(`deploywatch:noticed:${s.build}`)) {
+    await deps.slack.post({ text: notice, unfurl: false });
+    deps.store.setMeta(`deploywatch:noticed:${s.build}`, String(Date.now()));
+  }
+  for (const p of pings) {
+    const k = `deploywatch:pinged:${p.ticket}:${p.key}`;
+    if (deps.store.getMeta(k)) continue;
+    await deps.slack.post({ text: p.text, thread_ts: p.thread, unfurl: false });
+    deps.store.setMeta(k, String(s.build));
+  }
+  deps.log(`deploy #${s.build}: ${rows.length} key(s), ${pings.length} ping(s)`);
+  return { posted: true, pings };
+}
+
+const loadState = (store) => { try { return JSON.parse(store.getMeta("deploywatch:state") || "{}"); } catch { return {}; } };
+const saveState = (store, st) => store.setMeta("deploywatch:state", JSON.stringify(st));
+
+async function run(deps) {
+  const { store, log } = deps;
+  let cursor = store.getMeta("deploywatch:cursor");
+  let state = loadState(store);
+  if (!cursor) {
+    // First run: start at the newest post, but remember the last deploy (and any failed
+    // builds after it) so the next deploy's PR window and carry-forward are right.
+    const posts = await deps.fetchProdPosts({ oldest: String(Date.now() / 1000 - LOOKBACK_DAYS * 86400) });
+    state = planShipments(posts, {}).state;
+    cursor = posts.length ? posts[posts.length - 1].ts : String(Date.now() / 1000);
+    if (!deps.dryRun) { saveState(store, state); store.setMeta("deploywatch:cursor", cursor); }
+    log(`initialized at ${cursor} (last deploy ${state.lastShipped ? state.lastShipped.ts : "none in " + LOOKBACK_DAYS + " days"})`);
+    return { initialized: true };
+  }
+  const posts = await deps.fetchProdPosts({ oldest: cursor });
+  for (const p of posts) {
+    const plan = planShipments([p], state);
+    for (const s of plan.shipments) await announce(s, deps); // throws → cursor stays, next run retries
+    state = plan.state;
+    if (!deps.dryRun) { saveState(store, state); store.setMeta("deploywatch:cursor", p.ts); }
+  }
+  return { processed: posts.length };
+}
+
+async function replay(days, deps) {
+  const posts = await deps.fetchProdPosts({ oldest: String(Date.now() / 1000 - (days + LOOKBACK_DAYS) * 86400) });
+  const { shipments } = planShipments(posts, {});
+  const since = Date.now() / 1000 - days * 86400;
+  for (const s of shipments.filter((x) => Number(x.ts) >= since)) await announce(s, { ...deps, dryRun: true });
+}
+
+module.exports = { parseJenkinsPost, durationMin, keysIn, planShipments, windowFor, prKeysInWindow, renderNotice, renderPing, run, replay, announce };
+
+if (require.main === module) {
+  const [cmd, arg] = process.argv.slice(2);
+  const dryRun = process.argv.includes("--dry-run");
+  const deps = defaultDeps({ dryRun });
+  const go = cmd === "run" ? run(deps) : cmd === "replay" ? replay(Number(arg) || 7, deps) : Promise.reject(new Error("usage: deployWatch.js run [--dry-run] | replay <days>"));
+  go.then(() => { deps.store.close(); process.exit(0); }, (e) => { deps.log("error: " + e.message); try { deps.store.close(); } catch {} process.exit(1); });
+}

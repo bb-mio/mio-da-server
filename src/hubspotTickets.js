@@ -4,6 +4,8 @@
 // The only write is setStage (auto-close and its Reopen button). The bug report
 // adds read-only lookups: open Jira-linked tickets, the customer, their spend.
 const API = "https://api.hubapi.com";
+// The Jira integration stores several keys on one ticket, comma-separated.
+const splitKeys = (v) => String(v || "").split(",").map((s) => s.trim()).filter(Boolean);
 
 function createHubspotTickets({ token = process.env.HUBSPOT_TOKEN, http = require("axios") } = {}) {
   const auth = () => ({ headers: { Authorization: `Bearer ${token}` }, timeout: 20000 });
@@ -57,7 +59,7 @@ function createHubspotTickets({ token = process.env.HUBSPOT_TOKEN, http = requir
   // its status and priority lists.
   async function openJiraTickets() {
     const closed = (await pipelines()).flatMap((p) => (p.stages || []).filter(isClosed).map((s) => String(s.id)));
-    const split = (v) => String(v || "").split(",").map((s) => s.trim()).filter(Boolean);
+    const split = splitKeys;
     const out = [];
     let after;
     do {
@@ -115,16 +117,31 @@ function createHubspotTickets({ token = process.env.HUBSPOT_TOKEN, http = requir
     return Math.max(Number(p.mio_customer_value) || 0, Number(p.total_revenue) || 0);
   }
 
-  let firstNames = null;
-  async function ownerFirstName(ownerId) {
-    if (!firstNames) {
-      firstNames = {};
-      for (const o of ((await http.get(`${API}/crm/v3/owners?limit=500`, auth())).data || {}).results || []) firstNames[String(o.id)] = o.firstName || null;
+  let owners = null;
+  async function owner(ownerId) {
+    if (!owners) {
+      owners = {};
+      for (const o of ((await http.get(`${API}/crm/v3/owners?limit=500`, auth())).data || {}).results || []) owners[String(o.id)] = { firstName: o.firstName || null, email: o.email || null };
     }
-    return firstNames[String(ownerId)] || null;
+    return owners[String(ownerId)] || null;
+  }
+  const ownerFirstName = async (ownerId) => ((await owner(ownerId)) || {}).firstName || null;
+
+  // Tickets linked to one Jira key, open or closed (the deploy watch). CONTAINS_TOKEN
+  // finds candidates; the exact split confirms the key (SRCH-76 is not SRCH-7690).
+  async function ticketsForJiraKey(key) {
+    const closed = new Set((await pipelines()).flatMap((p) => (p.stages || []).filter(isClosed).map((s) => String(s.id))));
+    const r = await http.post(`${API}/crm/v3/objects/tickets/search`, {
+      filterGroups: [{ filters: [{ propertyName: "si_jira_issue_key", operator: "CONTAINS_TOKEN", value: key }] }],
+      properties: ["subject", "hubspot_owner_id", "hs_pipeline_stage", "si_jira_issue_key"],
+      sorts: [{ propertyName: "hs_lastmodifieddate", direction: "DESCENDING" }], limit: 50,
+    }, auth());
+    return ((r.data && r.data.results) || [])
+      .filter((t) => splitKeys((t.properties || {}).si_jira_issue_key).includes(key))
+      .map((t) => { const p = t.properties || {}; return { id: String(t.id), subject: p.subject || "", ownerId: p.hubspot_owner_id || null, closed: closed.has(String(p.hs_pipeline_stage)) }; });
   }
 
-  return { emails, stageEnteredAt, closedStageFor, setStage, openJiraTickets, customerEmail, contactSpend, ownerFirstName };
+  return { emails, stageEnteredAt, closedStageFor, setStage, openJiraTickets, customerEmail, contactSpend, ownerFirstName, owner, ticketsForJiraKey };
 }
 
 module.exports = { createHubspotTickets };
