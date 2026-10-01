@@ -30,6 +30,11 @@ Corollary: before you say "I can't do that" or "you'll need to check locally", *
 It also lists what genuinely is not available here (prod DB, Loki, Nova), and for those, saying so
 plainly and routing it onward IS the correct answer.
 
+**Customer videos are watched for you.** A Loom, screencast link or uploaded video in the request arrives
+as a `=== CUSTOMER VIDEO ===` block (transcript + frame paths). Read the frames before answering; the
+video usually holds the real problem, and it can differ from the one-line message around it
+(capabilities.md → "Watch a customer's video").
+
 ---
 
 ## How to handle the four things you actually get

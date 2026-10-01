@@ -88,11 +88,17 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
     const onFallback = (t) => { usedTier = t; };
     const onTool = (n) => { toolTally[n] = (toolTally[n] || 0) + 1; };
     const evidence = createEvidenceLog();
+    // Videos uploaded straight into the thread never reach the prompt text, so look for
+    // them here. A chat turn resumes a session that already watched them.
+    const videoFiles = ["chat", "execute", "spy"].includes(mode) ? []
+      : await require("./watchVideo").slackThreadVideos(channel, thread_ts).catch((e) => { log("thread video lookup failed: " + e.message); return []; });
+    let videoSeen = ""; // the reviewer gets the transcript too, or it flags video-based claims as unsupported
     const firstAnswer = await runMioVaAsk(prompt, {
       onProgress, mode,
       resume: resumeSession || undefined,
       onSessionId: (sid) => { capturedSession = sid; },
       onFallback, onTool, onEvidence: evidence.onEvidence,
+      videoFiles, onVideo: (b) => { videoSeen = b; },
     });
     // Codex second opinion on first-invoke answers, gated by the measure (reviewGate.js);
     // a clean answer adds no delay. Builds/repros are never reviewed (a revision would
@@ -101,7 +107,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
     const REVIEWABLE = new Set(["answer", "chat", "community"]);
     const reviewed = REVIEWABLE.has(mode) ? await runReviewLoop({
       mode: "quick",
-      question: prompt,
+      question: prompt + videoSeen,
       answer: firstAnswer,
       evidence: evidence.render(),
       toolCount: evidence.count(),
@@ -118,6 +124,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
           resume: resumeFrom || undefined,
           onSessionId: (sid) => { capturedSession = sid; },
           onFallback, onTool, onEvidence: ev2.onEvidence,
+          videoFiles: resumeFrom ? [] : videoFiles,
         });
         // A resumed revision only re-runs the checks the critique raised, so the
         // re-review needs the original evidence as well as the new checks.

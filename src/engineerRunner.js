@@ -184,9 +184,16 @@ function withLessons(prompt) {
 // onEvidence receives the run's tool calls/results (for the Codex reviewer); critique
 // is a reviewer critique to answer on a revision round. onFallback used to be dropped
 // here, so callers never learned a backup model had answered; it now passes through.
-async function runEngineer(input, { onProgress, onTool, onEvidence, onFallback, critique } = {}) {
+async function runEngineer(input, { onProgress, onTool, onEvidence, onFallback, critique, videoFiles, onVideo } = {}) {
   if (!ENGINEER_DIR) throw new Error("ENGINEER_DIR not set — engineer is not configured on this server");
-  const raw = await spawnWithRetry(withLessons(buildPrompt(input, { critique })), { onProgress, onTool, onEvidence, onFallback, fallbackText: String(input || "").slice(0, 4000) });
+  // Watch any customer video in the issue first (watchVideo.js), same as the desk; a
+  // video the desk run already watched comes straight from the cache.
+  let video = "";
+  try {
+    video = await require("./watchVideo").videoContext(input, { files: videoFiles || [], onProgress, log });
+    if (video && onVideo) onVideo(video);
+  } catch (e) { log("video watch skipped: " + e.message); }
+  const raw = await spawnWithRetry(withLessons(buildPrompt(input, { critique }) + video), { onProgress, onTool, onEvidence, onFallback, fallbackText: String(input || "").slice(0, 4000) });
   return String(raw || "").trim();
 }
 

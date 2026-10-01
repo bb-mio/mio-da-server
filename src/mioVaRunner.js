@@ -699,6 +699,20 @@ async function runMioVaRaw(promptString, opts = {}) {
   throw lastErr;
 }
 
+// Customer videos (Loom and other screencast links, Slack uploads, video attachments)
+// are watched BEFORE the claude run: frames + transcript, processed on this machine
+// (watchVideo.js). The answer then rests on what the customer showed rather than the
+// line of text around the link. Never fatal: a failed watch is stated in the block.
+const NO_VIDEO_MODES = new Set(["spy", "execute"]);
+async function videoBlock(text, opts = {}) {
+  if (NO_VIDEO_MODES.has(opts.mode)) return "";
+  try {
+    const block = await require("./watchVideo").videoContext(text, { files: opts.videoFiles || [], onProgress: opts.onProgress, log: (m) => console.log(new Date().toISOString(), "[mioda]", m) });
+    if (block && opts.onVideo) { try { opts.onVideo(block); } catch {} }
+    return block;
+  } catch (e) { console.log(new Date().toISOString(), "[mioda] video watch skipped: " + e.message); return ""; }
+}
+
 // Ticket draft: build the structured prompt, then strip any chatty preamble.
 // fallbackText is the bare customer problem, for the tool-less backup tiers.
 function runMioVaForTicket(ticket, opts = {}) {
@@ -707,7 +721,7 @@ function runMioVaForTicket(ticket, opts = {}) {
   // Zapier tickets get the Zapier MCP read-only: drafts run on every new ticket, so
   // they never write (zapierMcp.js).
   return require("./zapierMcp").zapierModeFor({ text: fallbackText, surface: "ticket" })
-    .then((zapier) => runMioVaRaw(withLessons(buildPrompt(ticket, opts), "desk"), { ...opts, model, fallbackText, cwd: DESK_DIR, zapier }))
+    .then(async (zapier) => runMioVaRaw(withLessons(buildPrompt(ticket, opts) + await videoBlock(fallbackText, opts), "desk"), { ...opts, model, fallbackText, cwd: DESK_DIR, zapier }))
     .then(cleanDraft);
 }
 
@@ -737,7 +751,8 @@ async function runMioVaAsk(text, opts = {}) {
   // half-built sandbox is worse than a clean failure — so builds never fall back.
   const noFallback = isExec;
   const scope = DEEP_MODES.has(opts.mode) ? "engineer" : "desk";
-  const run = runMioVaRaw(withLessons(buildAskPrompt(text, { mode: opts.mode }), scope), { ...opts, thinkTokens, timeoutMs, model, stallMs, fallbackText: text, noFallback, cwd: contextDirFor(opts.mode), zapier });
+  const video = await videoBlock(text, opts);
+  const run = runMioVaRaw(withLessons(buildAskPrompt(text + video, { mode: opts.mode }), scope), { ...opts, thinkTokens, timeoutMs, model, stallMs, fallbackText: text, noFallback, cwd: contextDirFor(opts.mode), zapier });
   if (!isExec) return run;
   // Always hand the token back, success or failure. The agent may switch teams
   // mid-run to read a customer's data; leaving it parked there is what made the

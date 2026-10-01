@@ -51,13 +51,16 @@ const log = (...a) => console.log(new Date().toISOString(), "[engineer-worker]",
     const onTool = (n) => { toolTally[n] = (toolTally[n] || 0) + 1; };
     const onFallback = (t) => { usedTier = t; };
     const evidence = createEvidenceLog();
-    const firstFindings = await runEngineer(input, { onProgress, onTool, onFallback, onEvidence: evidence.onEvidence });
+    // Videos uploaded into the thread itself (links in the text are found by the runner).
+    const videoFiles = await require("./watchVideo").slackThreadVideos(channel, thread_ts).catch((e) => { log("thread video lookup failed: " + e.message); return []; });
+    let videoSeen = ""; // the reviewer gets the transcript too
+    const firstFindings = await runEngineer(input, { onProgress, onTool, onFallback, onEvidence: evidence.onEvidence, videoFiles, onVideo: (b) => { videoSeen = b; } });
     // Codex second opinion: always reviewed on this path when CODEX_REVIEW=1. If it
     // disagrees, re-run the investigation ONCE with its critique, then re-review. Never
     // blocks: a Codex failure just posts the findings flagged as unreviewed.
     const reviewed = await runReviewLoop({
       mode: "deep",
-      question: input,
+      question: input + videoSeen,
       answer: firstFindings,
       evidence: evidence.render(),
       toolCount: evidence.count(),
@@ -67,7 +70,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[engineer-worker]",
       context: { surface: "engineer", usageId, thread_ts },
       rerun: async (critique) => {
         const ev2 = createEvidenceLog();
-        const again = await runEngineer(input, { onProgress, onTool, onFallback, onEvidence: ev2.onEvidence, critique });
+        const again = await runEngineer(input, { onProgress, onTool, onFallback, onEvidence: ev2.onEvidence, critique, videoFiles });
         return { answer: again, evidence: ev2.render() };
       },
     });

@@ -65,14 +65,15 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
     let usedTier = null;
     const onFallback = (t) => { usedTier = t; };
     const evidence = createEvidenceLog();
-    const firstDraft = await runMioVaForTicket(ticket, { onProgress, onFallback, extraContext, onEvidence: evidence.onEvidence });
+    let videoSeen = ""; // a watched customer video, so the reviewer can check claims against its transcript
+    const firstDraft = await runMioVaForTicket(ticket, { onProgress, onFallback, extraContext, onEvidence: evidence.onEvidence, onVideo: (b) => { videoSeen = b; } });
     // Codex second opinion, only when the measure (reviewGate.js) says this draft is
     // worth one; a clean draft adds no delay. On a dispute, re-run the draft ONCE with the
     // critique in the same slot the "Add context & re-run" button uses, then re-review.
     // It posts after the review so an agent never acts on a flagged draft unchecked.
     const reviewed = await runReviewLoop({
       mode: "quick",
-      question: [ticket.subject, ticket.body || ticket.content].filter(Boolean).join("\n\n"),
+      question: [ticket.subject, ticket.body || ticket.content].filter(Boolean).join("\n\n") + videoSeen,
       answer: firstDraft,
       evidence: evidence.render(),
       toolCount: evidence.count(),
