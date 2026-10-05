@@ -38,3 +38,19 @@ test("calls: off without a key; the key goes only in the header; 402 and errors 
   assert.equal(await J.thankYouProbability("Thanks!", { fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ answers: { thanks: { noul: 0.96 } } }) }) }), 0.96);
   if (saved === undefined) delete process.env.JEV_API_KEY; else process.env.JEV_API_KEY = saved;
 });
+
+test("spend guard: past JEV_DAILY_MAX calls a day, no call goes out and it is logged once", async () => {
+  const saved = { key: process.env.JEV_API_KEY, max: process.env.JEV_DAILY_MAX };
+  process.env.JEV_API_KEY = "jv_live_test"; process.env.JEV_DAILY_MAX = "2";
+  J.spend.day = ""; // a fresh day
+  let calls = 0;
+  const fetchImpl = async () => (calls++, { ok: true, status: 200, json: async () => ({ answers: { thanks: { noul: 0.9 } } }) });
+  const logs = [];
+  for (let i = 0; i < 4; i++) await J.thankYouProbability("Thanks!", { fetchImpl, log: (m) => logs.push(m) });
+  assert.equal(calls, 2);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /daily cap of 2 calls/);
+  J.spend.day = "1999-01-01"; // the next day resets
+  assert.equal(await J.thankYouProbability("Thanks!", { fetchImpl }), 0.9);
+  for (const [k, v] of [["JEV_API_KEY", saved.key], ["JEV_DAILY_MAX", saved.max]]) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+});

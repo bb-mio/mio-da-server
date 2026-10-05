@@ -43,8 +43,24 @@ const TICKET_TYPES = {
 const SPAM_Q = "Is this NOT a real customer writing to membership.io support, but spam: phishing, a fake policy, copyright or account-violation notice, a vendor, agency, SEO or review-service pitch, a paid-collaboration or partnership offer, an automated notification, or a mass-marketing message?";
 const THANKS_Q = "Is this customer's message ONLY a thank-you or acknowledgement that needs no reply and no action from support? Answer no if it asks anything, reports a problem, adds new information or attachments, or agrees to something we still have to do.";
 
-async function decide(state, questions, { timeoutMs = 8000, fetchImpl = fetch } = {}) {
-  if (!configured()) return null;
+// Spend guard: at most JEV_DAILY_MAX calls a UTC day. A normal day is 25 to 60 new tickets
+// (one call each, stored) and the busiest so far was 127; past the cap the DA uses its own
+// answers until the next day. Calls cost about $0.00025 (2026-10-05).
+const spend = { day: "", calls: 0, logged: false };
+function underCap(log) {
+  const today = new Date().toISOString().slice(0, 10);
+  if (spend.day !== today) Object.assign(spend, { day: today, calls: 0, logged: false });
+  if (spend.calls >= Number(process.env.JEV_DAILY_MAX || 300)) {
+    if (!spend.logged && log) log(`jev: daily cap of ${spend.calls} calls reached, using the DA's own answers until tomorrow (UTC)`);
+    spend.logged = true;
+    return false;
+  }
+  spend.calls++;
+  return true;
+}
+
+async function decide(state, questions, { timeoutMs = 8000, fetchImpl = fetch, log } = {}) {
+  if (!configured() || !underCap(log)) return null;
   const r = await fetchImpl(URL, {
     method: "POST",
     headers: { Authorization: `Bearer ${process.env.JEV_API_KEY}`, "Content-Type": "application/json" },
@@ -82,4 +98,4 @@ async function thankYouProbability(replyText, opts = {}) {
   } catch (e) { if (opts.log) opts.log(`jev: ${e.message}`); return null; }
 }
 
-module.exports = { configured, redact, ticketState, readTicket, judgeTicket, thankYouProbability, decide, TICKET_TYPES, SPAM_Q, THANKS_Q };
+module.exports = { spend, configured, redact, ticketState, readTicket, judgeTicket, thankYouProbability, decide, TICKET_TYPES, SPAM_Q, THANKS_Q };
