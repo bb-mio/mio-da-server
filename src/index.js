@@ -1660,6 +1660,8 @@ async function main() {
       require("./spamActions").register(boltApp, { store, log, usage });
       // ↩️ Reopen on ticket-watch auto-closes (src/ticketWatch.js).
       require("./ticketWatch").register(boltApp, { hsTickets: require("./hubspotTickets").createHubspotTickets(), log });
+      // 📝 Weekly update draft: feeling picker, Approve (opens the prefilled form), feedback (src/weekly/slackActions.js).
+      require("./weekly/slackActions").register(boltApp, { store, log });
 
       // "🔕 Unsubscribe from Community" — the sender wrote in asking to stop
       // getting community notification emails. Drives the same opt-out flow the
