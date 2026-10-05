@@ -215,6 +215,19 @@ emails counted apart. Topic labels are cached per ticket in state.db (`topic:<ti
 "what are customers asking about" question instead of re-reading tickets. Vendors and what we use from each:
 `src/integrations/registry.js`.
 
+### Jev: a second judge on new tickets and thank-you closes — `jevTriage.js` (automatic)
+Jev (an outside decision model, `src/jev.js`) gives each new ticket a spam probability and a type (bug, feature,
+feasibility, general). It only sees the sender's domain, the subject and the start of the message, with emails,
+phone numbers and long numbers removed.
+- Spam: the rule filter still decides. On the card, "Jev: N% likely spam" means Jev added a flag the rules missed;
+  "Jev disagrees" means the rules flagged it and Jev thinks it is a real customer, so check before closing. A
+  "Not spam" mark always wins.
+- Type: when Jev is confident, its type decides whether the ticket gets an auto-draft. Stored per ticket in
+  state.db as `jev:<ticketId>`.
+- Thank-you closes: a "Would close as resolved" note needs the thank-you filter AND Jev to agree ("Jev agrees (N%)").
+If Jev is down, out of balance or off (`JEV=0`), everything runs as before. Asked why a ticket was or wasn't flagged,
+read `jev:<ticketId>` and the card's reasons; don't guess.
+
 ### Is a feature a thing in Mio V3 / member.dev? — `v3feature.js` (read-only) ✅ desk + deep
 V3 (member.dev) is a SEPARATE, actively-changing alpha platform — **do NOT assume V2/production parity.** For any "does V3 have X / will X work after the V3 move?" question, CHECK against V3's own live source of truth (no credentials needed):
 ```bash

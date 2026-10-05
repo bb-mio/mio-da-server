@@ -29,6 +29,7 @@ const unsub = require("./unsubscribe");
 const { auditCapabilities, auditNovaSession } = require("./capabilityAudit");
 const { cleanBody } = require("./format");
 const { detectSpam, senderParts, FREE_PROVIDERS } = require("./spam");
+const jevTriage = require("./jevTriage");
 const { createChargebeeClient } = require("./chargebeeClient");
 const { customerModalView } = require("./customerInfo");
 const { isDfyInquiry } = require("./successMatch");
@@ -350,6 +351,9 @@ async function pollTicketsOnce({ hubspot, slack, store, chargebee }) {
       const known = await chargebee.isCustomer(t.senderEmail);
       if (known === false) { score += 1; reasons = [...reasons, "sender not a member.io customer"]; spam = score >= 3; }
     }
+    // Jev (src/jevTriage.js), a second judge: adds a flag the rules missed or notes that it
+    // doubts one (an agent's "Not spam" wins), and sets the ticket type when confident.
+    ({ spam, score, reasons } = await jevTriage.triage(t, { spam, score, reasons, ham: s.ham }, { store, log }));
     if (spam) {
       spamCount++;
       t._spam = { spam: true, score, reasons };

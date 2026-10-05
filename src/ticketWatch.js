@@ -27,7 +27,7 @@ function decide({ ticket, state = {}, now, escalation = null, emails = [], thank
   if (ourCourt && autoclose !== "off") {
     const latest = emails[emails.length - 1], before = emails[emails.length - 2];
     if (latest && latest.inbound && before && !before.inbound && thankYou && thankYou.match && state.closedEmailId !== latest.id) {
-      actions.push({ type: autoclose === "on" ? "close" : "shadow-close", emailId: latest.id, quote: thankYou.text, fromStage: ticket.stageId });
+      actions.push({ type: autoclose === "on" ? "close" : "shadow-close", emailId: latest.id, quote: thankYou.text, fromStage: ticket.stageId, second: thankYou.second });
       next.closedEmailId = latest.id;
       return { actions, state: next };
     }
@@ -78,6 +78,7 @@ function mentionFor(ticket, mapping = {}) {
   return id ? `<@${id}>` : "";
 }
 const quoteOf = (s) => String(s || "").slice(0, 300).split("\n").map((l) => `> ${l}`).join("\n");
+const agrees = (a) => (a.second != null ? ` Jev agrees (${Math.round(a.second * 100)}%).` : "");
 const overdue = (m) => (m < 60 ? `${m}m overdue` : `${Math.floor(m / 60)}h ${m % 60}m overdue`);
 
 // Slack only notifies on mentions in `text`, so the mention always lives there.
@@ -86,9 +87,9 @@ function messageFor(action, { ticket, mention }) {
     case "escalated":
       return { text: `📌 *Escalated* in ${action.where}${action.link ? ` (<${action.link}|view>)` : ""}. SLA pings are paused for this ticket.` };
     case "shadow-close":
-      return { text: `🧪 *Would close as resolved* (test mode, nothing changed in HubSpot). The customer's latest reply looks like a thank-you:\n${quoteOf(action.quote)}` };
+      return { text: `🧪 *Would close as resolved* (test mode, nothing changed in HubSpot). The customer's latest reply looks like a thank-you.${agrees(action)}\n${quoteOf(action.quote)}` };
     case "close": {
-      const text = `✅ *Closed as resolved* ${mention}: the customer's latest reply was a thank-you.\n${quoteOf(action.quote)}`;
+      const text = `✅ *Closed as resolved* ${mention}: the customer's latest reply was a thank-you.${agrees(action)}\n${quoteOf(action.quote)}`;
       return { text, blocks: [
         { type: "section", text: { type: "mrkdwn", text } },
         { type: "actions", elements: [{ type: "button", text: { type: "plain_text", text: "↩️ Reopen", emoji: true }, action_id: "ticket_reopen", value: `${ticket.id}|${action.fromStage}` }] },
@@ -134,7 +135,7 @@ const saveState = (store, id, s) => store.setMeta(`watch:${id}`, JSON.stringify(
 async function runTicketWatch({
   hubspot, hsTickets, slack, store, mapping = {}, readThread = async () => [], searchSlack = null, ownChannel = "",
   escalationChannels = null, postCard = null, log = () => {}, now = new Date(), autoclose = process.env.TICKET_AUTOCLOSE || "shadow", canPost = canPostNow,
-  isSpam = async () => false,
+  isSpam = async () => false, secondOpinion = async (thankYou) => thankYou,
 }) {
   if (!canPost(now)) return { skipped: "outside hours", posts: 0 };
   const open = await hubspot.fetchOpenTickets({ cap: 500 });
@@ -154,6 +155,9 @@ async function runTicketWatch({
         emails = await hsTickets.emails(t.id, 10);
         const latest = emails[emails.length - 1];
         if (latest && latest.inbound) thankYou = isThankYouOnly(latest.text);
+        // A close needs Jev to agree it is only a thank-you (src/jevTriage.js). Asked once
+        // per reply, and not for one already handled.
+        if (thankYou && thankYou.match && state.closedEmailId !== latest.id) thankYou = await secondOpinion(thankYou, latest.text, { store, emailId: latest.id, log });
       }
       let slaRes = null;
       if (ourCourt) {
@@ -249,7 +253,8 @@ function depsFromEnv({ hubspot, slack, store, mapping, log }) {
   // auto-post every ticket, like #mio-hubspot-assist, would fake one).
   const escalationChannels = new Set(require("./escalate").escalateTargets().map((c) => c.id));
   return { hubspot, hsTickets: createHubspotTickets(), slack, store, mapping, readThread, searchSlack, ownChannel,
-    escalationChannels, postCard: (t) => handleTicketEvent(t, { slack, store }), log, isSpam: spamCheck(store) };
+    escalationChannels, postCard: (t) => handleTicketEvent(t, { slack, store }), log, isSpam: spamCheck(store),
+    secondOpinion: require("./jevTriage").secondOpinion };
 }
 
 module.exports = { decide, messageFor, mentionFor, runTicketWatch, register, depsFromEnv, parseMapping };

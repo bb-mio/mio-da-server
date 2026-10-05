@@ -129,6 +129,24 @@ test("run: live close moves the HubSpot stage BEFORE posting; a failed stage cha
   assert.equal(w2.meta.get("watch:5"), undefined); // retried next poll
 });
 
+test("run: the thank-you close needs Jev to agree, asked once per reply; its share shows on the note", async () => {
+  const tickets = [{ id: "6", stageName: "Waiting on us", stageId: "s-us", pipelineId: "p1", ownerEmail: "zyra@membership.io", createdAt: OLD }];
+  const emails = { 6: [{ id: "e1", inbound: false, text: "Here's the fix" }, { id: "e2", inbound: true, text: "Ok all done, thanks!" }] };
+  const run = (w, secondOpinion) => runTicketWatch({ ...w, mapping: { "zyra@membership.io": "UZ" }, now: at(MON_0900), canPost: () => true, secondOpinion, log: () => {} });
+  const w = world({ tickets, emails, threads: { 6: "6.6" } });
+  const asked = [];
+  const agree = async (ty, text, o) => (asked.push(o.emailId), { ...ty, second: 0.97 });
+  await run(w, agree);
+  assert.match(w.posts[0].text, /Would close as resolved.*Jev agrees \(97%\)/);
+  await run(w, agree);
+  assert.deepEqual(asked, ["e2"]); // handled reply: not asked again
+
+  const w2 = world({ tickets, emails, threads: { 6: "6.6" } });
+  await run(w2, async (ty) => ({ match: false, reason: "second opinion: only 20% a thank-you", second: 0.2 }));
+  assert.ok(w2.posts.every((p) => !/close as resolved/i.test(p.text)));
+  assert.equal(JSON.parse(w2.meta.get("watch:6")).closedEmailId, undefined);
+});
+
 test("run: Slack search only when about to ping; a hit becomes an escalation note instead", async () => {
   const w = world({ tickets: [{ id: "7", stageName: "Waiting on us", ownerEmail: "zyra@membership.io", createdAt: OLD }], threads: { 7: "7.7" } });
   let searches = 0;
