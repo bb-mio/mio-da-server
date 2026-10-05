@@ -157,7 +157,7 @@ async function runTicketWatch({
         if (latest && latest.inbound) thankYou = isThankYouOnly(latest.text);
         // A close needs Jev to agree it is only a thank-you (src/jevTriage.js). Asked once
         // per reply, and not for one already handled.
-        if (thankYou && thankYou.match && state.closedEmailId !== latest.id) thankYou = await secondOpinion(thankYou, latest.text, { store, emailId: latest.id, log });
+        if (thankYou && thankYou.match && state.closedEmailId !== latest.id) thankYou = await secondOpinion(thankYou, thankYou.text, { store, emailId: latest.id, log }); // the reply without quoted history
       }
       let slaRes = null;
       if (ourCourt) {

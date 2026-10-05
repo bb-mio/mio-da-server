@@ -8,13 +8,17 @@
 //   thanks  The thank-you closer acts only when its filter AND Jev both say the reply is
 //           only a thank-you.
 //
-// Thresholds come from the benchmark against the tickets labelled the week of Oct 5.
+// Thresholds from a benchmark over 554 tickets with the DA's topic labels (2026-10-05): spam at 0.9
+// caught 178 of 206 with no real ticket flagged (0.8 flagged a cancellation); the one rule flag
+// Jev put under 0.5 was a real customer; every debatable type call sat under 0.7. Thank-yous: of 17
+// filter matches in 60 days of replies, the two that weren't (a wrong-link report, a choice to act
+// on) scored 0.07 and 0.27; real ones 0.73 to 0.92, one at 0.5.
 const jev = require("./jev");
 
 const SPAM_FLAG = () => Number(process.env.JEV_SPAM_FLAG || 0.9);
-const SPAM_DOUBT = () => Number(process.env.JEV_SPAM_DOUBT || 0.1);
-const TYPE_MIN = () => Number(process.env.JEV_TYPE_MIN || 0.6);
-const THANKS_MIN = () => Number(process.env.JEV_THANKS_MIN || 0.85);
+const SPAM_DOUBT = () => Number(process.env.JEV_SPAM_DOUBT || 0.5);
+const TYPE_MIN = () => Number(process.env.JEV_TYPE_MIN || 0.7);
+const THANKS_MIN = () => Number(process.env.JEV_THANKS_MIN || 0.7);
 const pct = (p) => `${Math.round(p * 100)}%`;
 
 // Pure: the spam verdict and type after Jev.
@@ -23,7 +27,7 @@ function applyJev(verdict, jv) {
   if (!jv) return { verdict: v, type: null };
   if (!v.spam && !v.ham && jv.spamP >= SPAM_FLAG()) {
     v.spam = true; v.score = (v.score || 0) + 3; v.reasons.push(`Jev: ${pct(jv.spamP)} likely spam`);
-  } else if (v.spam && jv.spamP <= SPAM_DOUBT()) {
+  } else if (v.spam && jv.spamP < SPAM_DOUBT()) {
     v.reasons.push(`Jev disagrees: only ${pct(jv.spamP)} likely spam, check before closing`);
   }
   return { verdict: v, type: jv.typeConfidence >= TYPE_MIN() ? jv.type : null };
