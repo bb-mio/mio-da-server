@@ -7,7 +7,8 @@
 // uses (integrations/registry.js), watches tickets per integration for spikes, and puts
 // "their change" next to "our recent changes" so a bug check can tell the two apart.
 //
-//   node src/integrationWatch.js run [--dry-run]       launchd weekdays 8 AM ET: digest when there's news
+//   node src/integrationWatch.js run [--dry-run]       launchd weekdays 8 AM ET: the support digest
+//     (ticket topics every day, plus integration news when there is any; ticketTopics.js)
 //   node src/integrationWatch.js check <zoom|meta|…> [--days 30]   evidence for one integration (the DA's bug check)
 //   node src/integrationWatch.js list                  the integrations and their sources
 require("./env");
@@ -82,8 +83,11 @@ function renderCheck(ev) {
   return L.join("\n");
 }
 
-function renderDigest({ date, incidents, changes, pinned, spikes }) {
-  const L = [`🔌 *Integration watch* · ${date}`];
+function renderDigest({ date, topics = "", incidents, changes, pinned, spikes }) {
+  const L = [`☀️ *Support digest* · ${date}`];
+  if (topics) L.push("", topics);
+  const news = incidents.length + pinned.length + changes.length + spikes.length;
+  L.push("", news ? "🔌 *Integrations*" : "🔌 *Integrations:* no vendor outages or relevant changes.");
   if (incidents.length) { L.push("", "*Outages affecting what we use:*"); for (const i of incidents) L.push(`• *${i.integration}*: ${link(i.url, i.name)} (${i.status})`); }
   if (pinned.length) { L.push("", "*API versions:*"); for (const p of pinned) L.push(`• *${p.integration}*: our code is pinned to ${p.pinned}, which expired ${p.availableUntil}. Calls now run as ${p.runsAs} (until ${p.runsAsUntil}).`); }
   if (changes.length) {
@@ -224,12 +228,15 @@ async function run({ dryRun = false } = {}) {
   } catch (e) { log("ticket check failed:", e.message); }
 
   if (!dryRun) st.setMeta("intwatch:ran", new Date().toISOString());
+  // What customers asked about this week (labels are cached, so only new tickets cost a call).
+  let topics = "";
+  try { topics = (await require("./ticketTopics").topicsSection(st, { log })).text; }
+  catch (e) { log("ticket topics failed:", e.message); topics = `*Tickets:* couldn't count topics today (${e.message.slice(0, 120)}).`; }
   const date = new Date().toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "America/New_York" });
-  const news = incidents.length + pinned.length + changes.length + spikes.length;
-  const digest = renderDigest({ date, incidents, changes, pinned, spikes });
+  const digest = renderDigest({ date, topics, incidents, changes, pinned, spikes });
   log(`${cands.length} candidate change(s), ${changes.length} kept, ${incidents.length} incident(s), ${pinned.length} pinned, ${spikes.length} spike(s)${firstRun ? " (first run)" : ""}`);
-  if (dryRun) { console.log(news ? digest : "(nothing to report)"); st.close(); return; }
-  if (news) await require("./slackClient").createSlackClient({ channel: TARGET }).post({ text: digest, unfurl: false });
+  if (dryRun) { console.log(digest); st.close(); return; }
+  await require("./slackClient").createSlackClient({ channel: TARGET }).post({ text: digest, unfurl: false });
   st.close();
 }
 

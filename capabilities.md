@@ -208,8 +208,12 @@ It prints a verdict line, then the evidence:
 - tickets per week naming it, and known causes on our side.
 Lead with the verdict and cite the evidence. "No outage or relevant change, look at our end first" is a finding,
 not a dead end. Our Zoom importer swallows its errors, so no Sentry errors is NOT evidence that Zoom is fine.
-A digest also posts weekday mornings in #mio-digital-assistant when there's news: vendor outages, relevant
-changes, expired API versions, ticket spikes. Vendors and what we use from each: `src/integrations/registry.js`.
+The weekday support digest (8 AM, #mio-digital-assistant) carries this: vendor outages, relevant changes,
+expired API versions, ticket spikes. It also carries the week's ticket topics (`src/ticketTopics.js`): support
+requests by topic against the week before, the most requested specific asks, with spam and replies to broadcast
+emails counted apart. Topic labels are cached per ticket in state.db (`topic:<ticketId>`); read them there for a
+"what are customers asking about" question instead of re-reading tickets. Vendors and what we use from each:
+`src/integrations/registry.js`.
 
 ### Is a feature a thing in Mio V3 / member.dev? — `v3feature.js` (read-only) ✅ desk + deep
 V3 (member.dev) is a SEPARATE, actively-changing alpha platform — **do NOT assume V2/production parity.** For any "does V3 have X / will X work after the V3 move?" question, CHECK against V3's own live source of truth (no credentials needed):

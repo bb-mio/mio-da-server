@@ -60,9 +60,14 @@ test("digest: only the sections that have news", () => {
   const d = W.renderDigest({ date: "Mon, Oct 5", incidents: [], pinned: [{ integration: "Instagram / Facebook", pinned: "v18.0", availableUntil: "January 26, 2026", runsAs: "v21.0", runsAsUntil: "January 21, 2027" }],
     changes: [{ integration: "Zoom", verdict: "action", title: "Recording download needs header auth", url: "https://devforum.zoom.us/t/x/1", date: "2026-10-01T15:00:00Z", why: "Our download sends the token in the URL.", check: "ZoomRemoteSource::fetchFile" }],
     spikes: [{ integration: "Zoom", thisWeek: 6, baseline: 1.5, verdict: "No Zoom outage or relevant API change in the last 30 days. Look at our end first." }] });
-  assert.match(d, /^🔌 \*Integration watch\* · Mon, Oct 5/);
+  assert.match(d, /^☀️ \*Support digest\* · Mon, Oct 5\n\n🔌 \*Integrations\*\n/);
   assert.ok(!/Outages affecting/.test(d));
   assert.match(d, /our code is pinned to v18\.0, which expired January 26, 2026\. Calls now run as v21\.0 \(until January 21, 2027\)/);
   assert.match(d, /🟠 \*Zoom\*: <https:\/\/devforum\.zoom\.us\/t\/x\/1\|Recording download needs header auth> \(Oct 1\)\n {6}Our download sends the token in the URL\. Check: ZoomRemoteSource::fetchFile/);
   assert.match(d, /\*Zoom\*: 6 tickets in the last 7 days \(4-week average 1\.5\)\. No Zoom outage/);
+});
+
+test("digest: ticket topics lead, and a quiet day for integrations says so in one line", () => {
+  const d = W.renderDigest({ date: "Tue, Oct 6", topics: "*Tickets, last 7 days:* 6 support requests (Mio 6).", incidents: [], pinned: [], changes: [], spikes: [] });
+  assert.match(d, /^☀️ \*Support digest\* · Tue, Oct 6\n\n\*Tickets, last 7 days:\* 6 support requests \(Mio 6\)\.\n\n🔌 \*Integrations:\* no vendor outages or relevant changes\./);
 });
