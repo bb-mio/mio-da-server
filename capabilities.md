@@ -196,6 +196,21 @@ thread gets a "now live" reply tagging whoever raised it. A client's channel is 
 - A failed or aborted build ships nothing; its changes go out with the next successful build.
 - app.membership.io (SRCH) only. V3 GitHub deploys (mio-hub, mio-platform, mio-backend) aren't covered.
 
+### Is it the vendor or us? Third-party integration check — `integrationWatch.js` ✅ desk + deep
+When a ticket involves a connected app, run this BEFORE concluding anything about the cause:
+`/usr/local/bin/node /Users/brandon/mio-da-server/src/integrationWatch.js check <name> [--days 30]`
+Names: `zoom`, `youtube`, `vimeo`, `google-drive`, `dropbox`, `onedrive`, `meta` (Instagram/Facebook), `wistia`,
+`tiktok`, `stripe`, `zapier`, `openai` (AI Chat), `chargebee`, `app-stores` (App Store / Google Play).
+It prints a verdict line, then the evidence:
+- the vendor's live status, for the parts of it we actually use;
+- vendor changes that touch what our code uses, and any pinned API version past its end date;
+- our own recent commits to the code it runs through;
+- tickets per week naming it, and known causes on our side.
+Lead with the verdict and cite the evidence. "No outage or relevant change, look at our end first" is a finding,
+not a dead end. Our Zoom importer swallows its errors, so no Sentry errors is NOT evidence that Zoom is fine.
+A digest also posts weekday mornings in #mio-digital-assistant when there's news: vendor outages, relevant
+changes, expired API versions, ticket spikes. Vendors and what we use from each: `src/integrations/registry.js`.
+
 ### Is a feature a thing in Mio V3 / member.dev? — `v3feature.js` (read-only) ✅ desk + deep
 V3 (member.dev) is a SEPARATE, actively-changing alpha platform — **do NOT assume V2/production parity.** For any "does V3 have X / will X work after the V3 move?" question, CHECK against V3's own live source of truth (no credentials needed):
 ```bash
