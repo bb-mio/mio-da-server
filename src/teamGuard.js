@@ -65,6 +65,21 @@ async function ensureHomeTeam(token, log = () => {}) {
   return true;
 }
 
+// Replicate on dev (fkw): the write target is fkw, so the guard proves the DEV token works
+// there instead of checking the production token's team (Brandon, 2026-10-06: stay in dev,
+// production has the live Stripe integration). Fails closed like ensureHomeTeam.
+const FKW_HOST = process.env.FKW_BASE || "https://fkw1d1yjj47n6gp.membership.io";
+async function devReady(token = process.env.MIO_BEARER_TOKEN_FKW, log = () => {}, fetchImpl = fetch) {
+  if (!token) { log("dev guard: no fkw token"); return false; }
+  try {
+    const r = await fetchImpl(`${FKW_HOST}/api/v2/me`, { headers: headers(token) });
+    if (!r.ok) { log(`dev guard: fkw /me failed (HTTP ${r.status})`); return false; }
+    const me = await r.json();
+    log(`dev guard: fkw token OK (user ${me.id}, team ${me.current_team_id})`);
+    return true;
+  } catch (e) { log(`dev guard: fkw unreachable (${e.message})`); return false; }
+}
+
 // Run fn with the token pointed at `teamHash`, then put it back where it was.
 // Use for any read that needs a customer's team context.
 async function withTeam(teamHash, fn, token, log = () => {}) {
@@ -80,4 +95,4 @@ async function withTeam(teamHash, fn, token, log = () => {}) {
   }
 }
 
-module.exports = { ensureHomeTeam, withTeam, currentTeam, switchTeam, isForbidden, HOME_TEAM_ID, HOME_TEAM_HASH, FORBIDDEN };
+module.exports = { ensureHomeTeam, devReady, withTeam, currentTeam, switchTeam, isForbidden, HOME_TEAM_ID, HOME_TEAM_HASH, FORBIDDEN };

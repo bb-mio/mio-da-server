@@ -159,6 +159,7 @@ run, so the two checks above are still yours to do.
 FKW_BASE="${FKW_BASE:-https://fkw1d1yjj47n6gp.membership.io}"
 dapi () {  # dev (fkw) API — dapi <METHOD> <path> [curl args...]
   local method="$1" path="$2"; shift 2
+  [ -z "$FKW_TOKEN" ] && FKW_TOKEN="$MIO_BEARER_TOKEN_FKW"   # long-lived dev token, when set
   if [ -z "$FKW_TOKEN" ]; then
     FKW_TOKEN="$(curl -s -X POST "$FKW_BASE/api/v2/authenticate-user" -H 'content-type: application/json' \
       --data "{\"email\":\"$FKW_EMAIL\",\"password\":\"$FKW_PASSWORD\"}" \

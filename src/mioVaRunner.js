@@ -348,6 +348,9 @@ const WRITE_TARGET = () => (process.env.MIO_BEARER_TOKEN_FKW
 // 🛑 The single most damaging failure mode this server has: the owner token's
 // "current team" is SERVER-SIDE state, and impersonating a customer switches it.
 // A build started in that state creates hubs inside a LIVE CUSTOMER ACCOUNT.
+// Replicate on fkw (dev): no production team to check, and production is off-limits.
+const DEV_RULE = `🛑 DEV ONLY — this run reproduces on fkw, the dev environment. Create and change things there only: dapi() for the API, and a browser signed in to fkw as $FKW_EMAIL / $FKW_PASSWORD for anything you need to click. api() and sapi() reach PRODUCTION, where the live Stripe integration is: do not use them in this run, not even to read. Read the customer's real setup with the read-only Nova tools, then recreate what you need on fkw. The production team check does not apply here (fkw is its own instance; its team is 4059).`;
+const REPLICATE_RULE = () => (process.env.MIO_BEARER_TOKEN_FKW ? DEV_RULE : TEAM_RULE);
 const TEAM_RULE = `🛑 TEAM SAFETY — read before you create ANYTHING. The owner token has a "current team" that persists between calls, and reading a customer's data can leave it pointed at THEIR team. Before you create, update or delete anything, check GET /api/v2/me and confirm current_team_id is 66252 (Brandon's own team). If it is not, switch with PUT /api/internal/v2/teams/V53nWL8/switch and re-check before continuing. NEVER create or modify anything while the token is on a customer team. The TME team (id 3001, hash 6Mlmnz8) is ABSOLUTELY OFF-LIMITS for writes — it is a live customer account with real members; a stray hub there is visible to them. If you switch teams to READ something, switch back before your next write. If you cannot confirm the team, STOP and say so rather than guessing.`;
 
 const MIOVA_CORE = (mode) =>
@@ -411,7 +414,7 @@ function buildAskPrompt(text, { mode } = {}) {
       MIOVA_CORE(mode),
       `A support agent needs this issue REPRODUCED. Do not just describe it — go and ACTUALLY REPRODUCE it, then report what happened.`,
       `WHERE: ${WRITE_TARGET()} NEVER reproduce on a customer\u0027s hub, never on their production data, never contact the customer. If the bug only manifests with a specific customer\u0027s data you cannot recreate safely, say so and stop rather than touching their account.`,
-      TEAM_RULE,
+      REPLICATE_RULE(),
       `HOW: pick the tool that can actually observe the failure. A UI or client-side bug (a button that errors, a grid that breaks, a page that will not save) will NOT show up through api()/sapi() — drive a real browser for those. A data/permission/entitlement bug is confirmable with read-only API checks. Set up whatever preconditions the bug needs first (enough records, the right plan/tier, the right membership state).`,
       `THEN REPORT, in this order:`,
       `1. *Verdict* — one of: ✅ Reproduced / ❌ Not reproduced / ⚠️ Could not test. If Could not test, say exactly what blocked you (missing data, needs a real customer account, needs a plan tier you cannot set) — never pad it out with steps you did not run.`,
@@ -496,7 +499,7 @@ function killTree(child) {
 
 // One claude spawn. Rejects with a `.stalled` error if no output arrives for
 // STALL_MS (a hung first response) so the caller can retry.
-function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thinkTokens = MAX_THINKING, model = MODEL, stallMs = STALL_MS, resume, onSessionId, onTool, onEvidence, cwd, effort = process.env.MIOVA_EFFORT, configDir = process.env.MIOVA_CLAUDE_CONFIG_DIR, zapier = "off" } = {}) {
+function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thinkTokens = MAX_THINKING, model = MODEL, stallMs = STALL_MS, resume, onSessionId, onTool, onEvidence, cwd, effort = process.env.MIOVA_EFFORT, configDir = process.env.MIOVA_CLAUDE_CONFIG_DIR, zapier = "off", devOnly = false } = {}) {
   const { spawn } = require("child_process");
   return new Promise((resolve, reject) => {
     // Resume a prior claude session (a Slack thread's ongoing chat) when given an
@@ -519,6 +522,8 @@ function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thin
         // backup config dir (so failover switches accounts) and when it's unset (file cred).
         const e = { ...process.env, MAX_THINKING_TOKENS: String(thinkTokens), ...(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}) };
         require("./claudeAuthEnv")(e, { configDir });
+        // A dev-only run (replicate on fkw) gets no production API token at all.
+        if (devOnly) { delete e.MIO_BEARER_TOKEN; delete e.MIO_BEARER_TOKEN_STRIPE; }
         // claude 2.1.272 tries to open the login KEYCHAIN (which a launchd daemon can't
         // unlock — no login session) BEFORE falling back to the config-dir file cred, and
         // errors "OAuth session expired" instead of falling back. Point HOME at a
@@ -730,10 +735,17 @@ function runMioVaForTicket(ticket, opts = {}) {
 async function runMioVaAsk(text, opts = {}) {
   // "long run" = does real work with tools, not just writes text.
   const isExec = opts.mode === "execute" || opts.mode === "replicate";
+  // Replicate goes to fkw when the dev token is here (Brandon, 2026-10-06: stay in dev,
+  // production has the live Stripe integration). Then the guard checks the DEV token, the
+  // run gets no production token, and there is no production team to re-home afterwards.
+  const devRun = opts.mode === "replicate" && Boolean(process.env.MIO_BEARER_TOKEN_FKW);
+  if (devRun && !(await require("./teamGuard").devReady(undefined, (m) => console.log(new Date().toISOString(), "[mioda]", m)))) {
+    throw new Error("dev guard: refusing to replicate — the fkw dev token isn't working");
+  }
   // A write-capable run must start on the home team. The shared token's team is
   // server-side state, so a previous impersonation can leave it on a customer —
   // and then a build lands in THEIR account. Fail closed rather than guess.
-  if (isExec) {
+  if (isExec && !devRun) {
     const { ensureHomeTeam } = require("./teamGuard");
     const ok = await ensureHomeTeam(process.env.MIO_BEARER_TOKEN, (m) => console.log(new Date().toISOString(), "[mioda]", m));
     if (!ok) throw new Error("team guard: refusing to run a write-capable job — could not confirm the token is on the home team");
@@ -752,8 +764,8 @@ async function runMioVaAsk(text, opts = {}) {
   const noFallback = isExec;
   const scope = DEEP_MODES.has(opts.mode) ? "engineer" : "desk";
   const video = await videoBlock(text, opts);
-  const run = runMioVaRaw(withLessons(buildAskPrompt(text + video, { mode: opts.mode }), scope), { ...opts, thinkTokens, timeoutMs, model, stallMs, fallbackText: text, noFallback, cwd: contextDirFor(opts.mode), zapier });
-  if (!isExec) return run;
+  const run = runMioVaRaw(withLessons(buildAskPrompt(text + video, { mode: opts.mode }), scope), { ...opts, thinkTokens, timeoutMs, model, stallMs, fallbackText: text, noFallback, cwd: contextDirFor(opts.mode), zapier, devOnly: devRun });
+  if (!isExec || devRun) return run;
   // Always hand the token back, success or failure. The agent may switch teams
   // mid-run to read a customer's data; leaving it parked there is what made the
   // NEXT build land in a live account.
