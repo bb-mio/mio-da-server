@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.mioda.egress</string>
+  <key>ProgramArguments</key><array>
+    <string>/Users/brandon/.local/node/bin/node</string>
+    <string>/Users/brandon/mio-da-server/egress-proxy/egress-guard.js</string>
+  </array>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>/Users/brandon/.local/node/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/Users/brandon/mio-da-server/egress-proxy/egress.log</string>
+  <key>StandardErrorPath</key><string>/Users/brandon/mio-da-server/egress-proxy/egress.log</string>
+</dict></plist>

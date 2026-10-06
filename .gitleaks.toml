@@ -1,0 +1,21 @@
+# gitleaks: default rules, minus things reviewed on 2026-10-06 that are not
+# secrets. Used by src/ops/gitSync.js before every automatic push.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "fake tokens in tests (redaction, canary and endpoint fixtures)"
+paths = [
+  '''src/secrets\.test\.js''',
+  '''src/codexReviewer\.test\.js''',
+  '''src/evidence\.test\.js''',
+  '''src/endpointOf\.test\.js''',
+]
+
+[[allowlists]]
+description = "not secrets: Claude Code's public OAuth client id; curl -u with a shell variable"
+regexTarget = "line"
+regexes = [
+  '''REAUTH_CLIENT_ID \|\| "''',
+  '''-u "\$[A-Z_]+:"''',
+]

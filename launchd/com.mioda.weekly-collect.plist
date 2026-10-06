@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.mioda.weekly-collect</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/brandon/.local/node/bin/node</string>
+        <string>/Users/brandon/mio-da-server/src/weekly/collectDaily.js</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/brandon/mio-da-server</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/Users/brandon/.local/node/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>23</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+    </dict>
+    <key>RunAtLoad</key>
+    <false/>
+    <key>StandardOutPath</key>
+    <string>/Users/brandon/mio-da-server/data/weekly-collect.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/brandon/mio-da-server/data/weekly-collect.log</string>
+</dict>
+</plist>

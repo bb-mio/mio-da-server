@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>DISABLE_AUTOUPDATER</key>
+		<string>1</string>
+		<key>PATH</key>
+		<string>/Users/brandon/.local/node/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>KeepAlive</key>
+	<true/>
+	<key>Label</key>
+	<string>com.mioda.server</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/caffeinate</string>
+		<string>-dis</string>
+		<string>/Users/brandon/.local/node/bin/node</string>
+		<string>src/index.js</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/Users/brandon/mio-da-server/data/server.log</string>
+	<key>StandardOutPath</key>
+	<string>/Users/brandon/mio-da-server/data/server.log</string>
+	<key>WorkingDirectory</key>
+	<string>/Users/brandon/mio-da-server</string>
+</dict>
+</plist>
