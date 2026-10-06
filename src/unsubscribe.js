@@ -126,6 +126,13 @@ async function toggle(email, { fetchImpl = fetch, log } = {}) {
 
 // Slack summary for a toggle — leads with the new state, then the per-hub result.
 function formatToggle(email, { results, enabled, member }, by) {
+  // "Not a member" only when every hub said so. A failed check (e.g. the service's token
+  // rejected, "team switch 401" from 2026-09-26) used to read as "isn't a member" too.
+  const failed = (results || []).filter((r) => r.status !== "ok" && r.status !== "not_a_member");
+  if (!member && failed.length) {
+    return [`🔔 *Couldn't check community notifications* for \`${email}\`. Nothing was changed.`,
+      ...failed.map((r) => `• ${r.label} — ❌ ${String(r.error || "failed").slice(0, 100)}`)].join("\n");
+  }
   if (!member) return `🔔 *Community notifications* — \`${email}\` isn't a member of the community hubs, nothing to toggle.`;
   const lines = [`🔔 *Community notifications turned ${enabled ? "ON" : "OFF"}* — \`${email}\`${by ? ` _(by <@${by}>)_` : ""}`];
   for (const r of results) {

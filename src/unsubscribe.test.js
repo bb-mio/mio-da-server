@@ -90,3 +90,16 @@ test("the default targets are the two community hubs", () => {
   assert.strictEqual(DEFAULT_TARGETS.length, 2);
   assert.match(DEFAULT_TARGETS[1].label, /Membership Experience/);
 });
+
+test("toggle message: a failed check says so, it is not 'not a member'", () => {
+  const { formatToggle } = require("./unsubscribe");
+  const failed = formatToggle("e@x.com", { member: false, enabled: null, results: [
+    { label: "Membership.io Community", status: "error", error: "team switch 401" },
+    { label: "The Membership Experience™", status: "not_a_member" },
+  ] });
+  assert.match(failed, /Couldn't check community notifications/);
+  assert.match(failed, /Membership\.io Community — ❌ team switch 401/);
+  assert.doesNotMatch(failed, /isn't a member/);
+  const none = formatToggle("e@x.com", { member: false, enabled: null, results: [{ label: "A", status: "not_a_member" }] });
+  assert.match(none, /isn't a member of the community hubs/);
+});
