@@ -170,6 +170,15 @@ dapi () {  # dev (fkw) API — dapi <METHOD> <path> [curl args...]
 ```
 The token is cached in `$FKW_TOKEN` for the shell and is short-lived — if a call 401s, `unset FKW_TOKEN` and retry to re-mint. `/api/internal/v2/*` and `/api/v2/*` work on fkw exactly as on prod. **Keep the three straight: `$MIO_TOKEN`/`api` = production primary · `$SEC_TOKEN`/`sapi` = prod Stripe account · `dapi` = dev/fkw.** Never mix them in one call.
 
+### Screenshots and view counts (2026-10-06)
+
+- **Screenshots post themselves.** Save any screenshot you want in the thread as PNG in `"$MIODA_SHOT_DIR"`
+  (this run's folder). After your answer the worker posts every image there as ONE numbered message;
+  add `SHOT: <path> | <what it shows>` to caption one. Images saved anywhere else are never posted, so
+  don't say "screenshot posted" for them.
+- **Impersonated sessions never count views or plays** (the beacon is suppressed under impersonation,
+  SRCH-7699). To test view counting, use a REAL member you signed up on fkw, never an impersonated view.
+
 ### Owner / team context (confirmed)
 
 | Field | Value |

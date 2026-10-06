@@ -528,11 +528,14 @@ page link, who it was viewed as and the time, so the team can share it. Add a ca
 ```
 SHOT: <the --out path> | <what it shows, e.g. "Lesson 13 as Andy: 12 views next to Comments (62)">
 ```
-The worker hides SHOT lines. The images arrive AFTER your answer: say "screenshots below" and describe only
-what you actually saw in them. When you look at a page as evidence, take the screenshot: it's how others see
-what you saw. Clicking a video player starts playback, which can count a real view in the customer's
-analytics (it did on 2026-10-06): click tabs and buttons by their exact label, never the player, unless the
-request is to test plays or views; then play it on purpose and say that view was yours.
+The worker hides SHOT lines. Screenshots from your OWN browser scripts count too: save them as PNG in
+"$MIODA_SHOT_DIR" and they are posted the same way. The images arrive AFTER your answer: say "screenshots
+below" and describe only what you actually saw in them. When you look at a page as evidence, take the
+screenshot: it's how others see what you saw. Click tabs and buttons by their exact label.
+**Impersonated sessions never count views or plays** (the tracking beacon is suppressed under impersonation,
+SRCH-7699; confirmed on fkw 2026-10-06: a real member's play counted 0→1→2, the same member impersonated
+stayed at 2). So an impersonated view can neither test nor change a view count; never present it as evidence
+about views. To test view counting, replicate on fkw with a real signed-up member.
 
 Own-team / sandbox members only: emit the directive below and the worker mints the link itself, screenshots
 and posts the image. For another customer's team it 403s: use `impersonate-view.mjs` instead.
