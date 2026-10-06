@@ -133,30 +133,4 @@ async function captureUrl(url, outPath, { timeoutMs = 30000, login, click, sessi
   }
 }
 
-// SHOT directive: an image the DA captured itself (impersonate-view.mjs for a member on
-// another customer's team, where the IMPERSONATE mint 403s) and wants posted to the thread:
-//   SHOT: /tmp/mioda-shots/<name>.png | caption
-// Only PNG/JPG files inside SHOT_DIR (after resolving links) are posted, so a SHOT line
-// can never send anything else on this box to Slack. Before this (2026-10-06) cross-team
-// screenshots had no way out: the DA saw them, said so, and nothing reached the thread.
-const SHOT_DIR = process.env.MIODA_SHOT_DIR || "/tmp/mioda-shots";
-function ensureShotDir() {
-  try { require("fs").mkdirSync(SHOT_DIR, { recursive: true, mode: 0o700 }); } catch {}
-}
-function extractShots(text, max = 6) {
-  const fs = require("fs"), path = require("path");
-  let root;
-  try { root = fs.realpathSync(SHOT_DIR); } catch { return []; }
-  const seen = new Set(), out = [];
-  for (const m of String(text || "").matchAll(/^\s*SHOT:\s*(\S+\.(?:png|jpe?g))\s*(?:\|\s*(.+?))?\s*$/gim)) {
-    let real;
-    try { real = fs.realpathSync(m[1]); } catch { continue; } // missing file
-    if (!real.startsWith(root + path.sep) || seen.has(real) || out.length >= max) continue;
-    seen.add(real);
-    out.push({ path: real, caption: (m[2] || "Screenshot").replace(/[`*]/g, "").trim().slice(0, 200) });
-  }
-  return out;
-}
-const stripShots = (text) => String(text || "").replace(/^\s*SHOT:.*$\n?/gim, "").replace(/\n{3,}/g, "\n\n");
-
-module.exports = { extractPreviewUrls, extractLogin, extractClickShots, extractImpersonations, mintMagicLink, captureUrl, SHOT_DIR, ensureShotDir, extractShots, stripShots };
+module.exports = { extractPreviewUrls, extractLogin, extractClickShots, extractImpersonations, mintMagicLink, captureUrl };

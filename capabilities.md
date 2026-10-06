@@ -512,7 +512,7 @@ via Nova (so `currentTeamId` becomes the customer's team, and `AudiencePolicy::v
 the member's magic link, screenshots AS the member, and ALWAYS reverts (verified). READ-ONLY.
 ```
 node ~/nova-tools/impersonate-view.mjs --owner <ownerUserId> --member <memberEmail> --hub <hubHash> \
-     [--path /x] [--click "Label"] [--ua app] --out /tmp/mioda-shots/<name>.png --i-am-authorized
+     [--path /x] [--click "Label"] [--ua app] --out /tmp/<name>.png --i-am-authorized
 ```
 Resolve `ownerUserId` (the hub/team OWNER, not the member) + `hubHash` + the member's email via Nova first.
 It appends to `impersonate-audit.log`. **HARD RULES (behavioural, NOT tool-enforced — the session carries
@@ -520,19 +520,19 @@ full write power): never perform ANY write while impersonating; stay only as lon
 if it prints a 🔴 LEAVE-FAILED, the shared Nova session is polluted — re-run `nova_login.mjs` immediately
 and say so. See `~/nova-tools/NOVA-GUARDRAILS.md §2`.**
 
-**Posting your screenshots to the thread.** You see an `--out` image when you Read it; the thread does
-NOT, until you list it. Save it under `/tmp/mioda-shots/` and add one line per image to your answer:
+**Your screenshots are posted for you (the standard, Brandon 2026-10-06).** Every `impersonate-view.mjs`
+screenshot you take in this run is posted to the thread after your answer, in one numbered message with the
+page link, who it was viewed as and the time, so the team can share it. Add a caption saying what each shows:
 ```
-SHOT: /tmp/mioda-shots/<name>.png | <caption: what it shows>
+SHOT: <the --out path> | <what it shows, e.g. "Lesson 13 as Andy: 12 views next to Comments (62)">
 ```
-The worker uploads each listed image after your answer and hides the line (only images in
-`/tmp/mioda-shots/` are posted). **Never write "screenshot posted", "attached" or "grabbed screenshots"
-for an image you didn't list with SHOT or IMPERSONATE** (on 2026-10-06 the DA described two screenshots
-nobody could see). Clicking a video player starts playback, which can count a real view in the customer's
+The worker hides SHOT lines. The images arrive AFTER your answer: say "screenshots below" and describe only
+what you actually saw in them. When you look at a page as evidence, take the screenshot: it's how others see
+what you saw. Clicking a video player starts playback, which can count a real view in the customer's
 analytics (it did on 2026-10-06): click tabs and buttons by their exact label, never the player.
 
 Own-team / sandbox members only: emit the directive below and the worker mints the link itself, screenshots
-and posts the image. For another customer's team it 403s: use `impersonate-view.mjs` + SHOT instead.
+and posts the image. For another customer's team it 403s: use `impersonate-view.mjs` instead.
 ```
 IMPERSONATE: audience=<hash> hub=<hash> team=<teamHash> url=<path> click=<label>
 ```

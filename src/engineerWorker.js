@@ -3,6 +3,9 @@
 // the Slack thread. Read-only — it never mutates a production system.
 //   node engineerWorker.js <channel> <thread_ts> <input> [statusTs]
 require("./env");
+const shots = require("./shots");
+shots.startRun(); // this run's screenshot folder, handed to the DA's tools (src/shots.js)
+process.on("exit", () => shots.finish());
 
 const { createSlackClient } = require("./slackClient");
 const { runEngineer } = require("./engineerRunner");
@@ -89,7 +92,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[engineer-worker]",
     // stash the FULL findings and add a "Show full findings" button that opens them in a
     // modal (Slack has no inline accordion — a click-to-open modal is the reliable one).
     const PREVIEW_CHARS = Number(process.env.ENGINEER_PREVIEW_CHARS || 2600);
-    const body = slackifyLinks(findings || "(no findings returned)");
+    const body = slackifyLinks(shots.strip(findings || "(no findings returned)"));
     const key = thread_ts || statusTs || String(Date.now());
     try { const { createStore } = require("./store"); const p3 = require("path"); const s3 = createStore(process.env.STORE_PATH || p3.join(__dirname, "..", "data", "state.db")); s3.setMeta("findings:" + key, body); s3.close(); } catch (e) { log("findings store failed: " + e.message); }
     if (statusTs) await slack.update({ ts: statusTs, text: `🔎 *Mio DA — findings* _(${secs()}s)_` }).catch(() => {});
@@ -116,6 +119,8 @@ const log = (...a) => console.log(new Date().toISOString(), "[engineer-worker]",
       await slack.post({ text: reviewed.block, thread_ts: escTs, blocks: [{ type: "section", text: { type: "mrkdwn", text: reviewed.block.slice(0, 2900) } }] })
         .catch((e) => log("review post failed: " + (e.data ? e.data.error : e.message)));
     }
+    // Screenshots the DA took during the investigation: one standard message (src/shots.js).
+    if (process.env.MIOVA_SCREENSHOTS !== "0") await shots.post(slack, escTs, shots.collect(findings), log);
     // Refresh the thread context the Draft/Replicate buttons read. These findings
     // SUPERSEDE the earlier answer — without this the buttons keep re-asserting
     // whatever the first pass said, including anything just disproved.

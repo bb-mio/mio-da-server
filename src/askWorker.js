@@ -14,7 +14,9 @@ const usage = require("./usage");
 const { createEvidenceLog } = require("./evidence");
 const { runReviewLoop, enabled: reviewerOn } = require("./reviewLoop");
 const reviewContext = require("./reviewContext");
-require("./screenshot").ensureShotDir(); // where the DA saves screenshots it wants posted (SHOT lines)
+const shots = require("./shots");
+shots.startRun(); // this run's screenshot folder, handed to the DA's tools (src/shots.js)
+process.on("exit", () => shots.finish());
 
 // index.js opens the usage row and hands us its id, because only this process
 // knows how the run actually ended (and whether the backup LLM had to step in).
@@ -282,15 +284,15 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
       // step with draft.js by hand — the three loops mirror it; consolidate into
       // one screenshot.js helper if a third caller ever needs them.)
       const path = require("path"), fs = require("fs");
-      const { extractPreviewUrls, extractClickShots, extractImpersonations, extractShots, mintMagicLink, captureUrl } = require("./screenshot");
+      const { extractPreviewUrls, extractClickShots, extractImpersonations, mintMagicLink, captureUrl } = require("./screenshot");
       const tmp = (n) => path.join(require("os").tmpdir(), `shot-ask-${process.pid}-${n}.png`);
       let n = 0;
       const previews = extractPreviewUrls(answer), clicks = extractClickShots(answer), imps = extractImpersonations(answer);
       // Zapier builds (zapBrowser.js): the DA screenshots each step it built and tested
       // and lists them as ZAP_SHOT lines; only files zapBrowser wrote are uploaded.
       const zapShots = require("./zapBrowser").extractZapShots(answer);
-      const shots = extractShots(answer); // images the DA captured itself (impersonate-view.mjs)
-      const any = previews.length || clicks.length || imps.length || zapShots.length || shots.length;
+      const taken = shots.collect(answer); // every screenshot the DA took itself this run (src/shots.js)
+      const any = previews.length || clicks.length || imps.length || zapShots.length || taken.length;
       if (any) await slack.update({ ts: statusTs, text: `📸 Capturing the live hub…${imps.length ? " (viewing as the member)" : login ? " (signing in as the test member)" : ""}` }).catch(() => {});
 
       for (const url of previews) {
@@ -348,16 +350,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
           log(`zap screenshot posted: ${zs.caption}`);
         } catch (e2) { log(`zap screenshot failed (${zs.caption}): ${e2.message}`); }
       }
-      for (const s of shots) {
-        try {
-          await slack.uploadImage({ path: s.path, thread_ts, title: s.caption, comment: `📸 ${s.caption}` });
-          fs.unlinkSync(s.path);
-          log(`shot posted: ${s.caption}`);
-        } catch (e2) {
-          log(`shot failed (${s.caption}): ${e2.message}`);
-          await slack.post({ thread_ts, text: `📸 Couldn't post the screenshot "${s.caption}" (${String(e2.message).slice(0, 80)})` }).catch(() => {});
-        }
-      }
+      await shots.post(slack, thread_ts, taken, log); // one standard message, numbered
       if (any) await slack.update({ ts: statusTs, text: `✅ *Mio DA finished* — ${secs()}s` }).catch(() => {});
     }
   } catch (e) {
