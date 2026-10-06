@@ -12,6 +12,18 @@
 
 ---
 
+## Scope for the 2026-10-06 run (Brandon's call: Success Assistant and Rashid come later)
+
+- **Success Assistant: out.** Skip Task 21 entirely (it edits `src/index.js`, which holds uncommitted live code, see below). The code below already reflects this: `ORDER` has no `success`, the DA agent has no heartbeat yet, and deploy doesn't post to a Success thread. Skip Task 28 step 3 item 3.
+- **Rashid: out.** Skip Task 8 step 5 (collaborator invite), Task 28 step 3 item 4, Task 33 steps 2 and 4. `OPS_TME_IDS` defaults to empty, so TME buttons and failure pings are Brandon-only (set `OPS_TME_IDS=U252RG108` in the DA `.env` later). In Task 33, only replace the `git push air main` / rsync deploy notes; leave the maintainer section and `ops/air-add-maintainer.sh` alone. Task 34 proofs 1-2 are done by Brandon.
+- **Uncommitted live code in `~/mio-da-server`:** 8 files (`src/successPreview*.js`, `src/index.js`, `src/hubspotClient*.js`, `src/successRunner.js`, `success/CLAUDE.md`, `mio-va/membership-io-hub-editor-api.md`) last changed Sep 16 and Oct 5. The DA process started after them, so they are already running in production and a DA restart is safe. **Never commit, stash or edit them.** Consequences:
+  - Task 0 step 1: don't wait for them.
+  - Task 8 step 2 keeps them through the history swap (code below checks nothing is *staged* instead of requiring a clean tree).
+  - `~/bin/deploy mio-da-server` refuses while they exist. Wherever the plan says `~/bin/deploy mio-da-server`, instead run `ssh mio-air 'git -C ~/mio-da-server pull -q --ff-only'` and restart only what changed: `launchctl kickstart -k gui/502/com.mioda.ops` for `src/ops/` changes, `com.mioda.server` only for server code. Pulls work because this plan's changes never touch those 8 files.
+  - The backup job will post a daily "uncommitted files" notice in the Mio DA thread. That's correct, leave it.
+
+---
+
 ## Conventions for whoever executes this
 
 - **Where things run.** "Air" means `ssh mio-air` (LAN) or `ssh mio-air-ts` (Tailscale). "Mac" means Brandon's laptop. Air shell is zsh: quote globs.
@@ -28,10 +40,10 @@
 
 ### Task 0: Baseline and freeze check
 
-**Step 1: The Success session's work must be committed**
+**Step 1: Note the uncommitted files (don't touch them)**
 
-Run: `ssh mio-air 'cd ~/mio-da-server && git status --short'`
-Expected: no output. If files are listed (on 2026-10-06 it was `src/successPreview.js` and 7 others), STOP and ask Brandon to have that session commit. Phase 1 rewrites history and must not run under someone's uncommitted work.
+Run: `ssh mio-air 'cd ~/mio-da-server && git status --short && git diff --cached --quiet && echo "nothing staged"'`
+Expected (2026-10-06): exactly the 8 files listed in "Scope for the 2026-10-06 run", and `nothing staged`. If the list differs or something is staged, STOP and ask Brandon: someone is working in that folder right now.
 
 **Step 2: Record baseline test results**
 
@@ -480,7 +492,8 @@ ssh mio-air 'cd /tmp/scrub-da && git remote add origin git@gh-mio-da-server:bb-m
 
 ```bash
 ssh mio-air 'cd ~/mio-da-server
-test -z "$(git status --porcelain)" || { echo "DIRTY: stop and ask"; exit 1; }
+git diff --cached --quiet || { echo "STAGED CHANGES: stop and ask"; exit 1; }
+git status --short > /tmp/da-wip-before.txt
 git remote add origin git@gh-mio-da-server:bb-mio/mio-da-server.git && git fetch -q origin || exit 1
 [ "$(git rev-parse "HEAD^{tree}")" = "$(git rev-parse "origin/main^{tree}")" ] || { echo "TREES DIFFER: stop"; exit 1; }
 echo "same tree"
@@ -488,9 +501,10 @@ git reset -q --keep origin/main && git branch -q --set-upstream-to=origin/main m
 git reflog expire --expire=now --all && git gc -q --prune=now
 ~/.local/bin/gitleaks git --redact --no-banner .; echo "gitleaks_exit=$?"
 git log --oneline | wc -l
-rm -rf /tmp/scrub-da'
+git status --short | diff -q - /tmp/da-wip-before.txt >/dev/null && echo "uncommitted files kept" || echo "UNCOMMITTED FILES CHANGED: stop"
+rm -rf /tmp/scrub-da /tmp/da-wip-before.txt'
 ```
-Expected: `same tree`, `gitleaks_exit=0`, the same commit count as before. The running DA is unaffected (same files on disk). The old token-bearing objects are gone from the Air's `.git`, so the nightly git bundle won't carry them either.
+Expected: `same tree`, `gitleaks_exit=0`, the same commit count as before, `uncommitted files kept` (`reset --keep` leaves working-tree changes alone because the two trees are identical). The running DA is unaffected (same files on disk). The old token-bearing objects are gone from the Air's `.git`, so the nightly git bundle won't carry them either.
 
 **Step 3: Push the other three from the Air**
 
@@ -513,7 +527,7 @@ gh auth setup-git
 ```
 Expected: three clones; sales-advisor on `main` tracking `origin/main`. If the merge isn't a fast-forward, stop and ask (the Mac has commits the Air doesn't).
 
-**Step 5: Rashid as collaborator on sales-advisor only**
+**Step 5: Rashid as collaborator on sales-advisor only (DEFERRED: Rashid joins later)**
 
 Ask Brandon for Rashid's GitHub username, then:
 ```bash
@@ -1948,9 +1962,7 @@ async function deploy(name, opts = {}) {
       ...results.map((r) => (r.skipped ? `• ${r.label} not restarted: it's stopped` : r.ok ? `• ${r.label} back up in ${r.secs} s` : `• ${r.label} did NOT come back up`)),
     ];
     const out = say(bad.length ? "fail" : "info", lines.join("\n") + liveNote + (agent.log ? code(tail(readTail(agent.log), 15)) : ""));
-    if (repo.agent === "da" && results.some((r) => r.label === "com.mioda.server" && r.ok && !r.skipped)) {
-      emit({ agent: "success", level: "info", text: `🔄 Restarted by DA deploy \`${short(target)}\`` });
-    }
+    // Later, with the Success Assistant: also tell its thread when a DA deploy restarted com.mioda.server.
     recordDeploy(repo.agent, { sha: target, by, via, at: new Date().toISOString() });
     for (const s of restarts.filter((x) => x.last)) lc.kickstart(s.label);
     return { ...out, ok: !bad.length, target };
@@ -2335,7 +2347,7 @@ git commit -m "ops: heartbeat writer/reader and the success.disabled flag"
 git push
 ```
 
-### Task 21: DA heartbeat and Success flag in `src/index.js`
+### Task 21: DA heartbeat and Success flag in `src/index.js` (DEFERRED: later, with the Success Assistant)
 
 **Files:**
 - Modify: `src/index.js` (anchors below; line numbers are from 2026-10-06 and will have drifted, so match on text)
@@ -2562,23 +2574,29 @@ delete process.env.OPS_ADMIN_IDS;
 delete process.env.OPS_TME_IDS;
 const { REPOS, AGENTS, ORDER, canPress, mentionsFor } = require("./repos");
 
-test("repos: Rashid can press TME buttons only; Brandon can press all", () => {
-  assert.equal(canPress("U252RG108", "tme"), true);
-  assert.equal(canPress("U252RG108", "da"), false);
-  assert.equal(canPress("U252RG108", "success"), false);
+test("repos: until OPS_TME_IDS is set, only Brandon can press anything", () => {
   assert.equal(canPress("U07EHN238HZ", "da"), true);
   assert.equal(canPress("U07EHN238HZ", "tme"), true);
+  assert.equal(canPress("U252RG108", "tme"), false);
+  assert.equal(canPress("U252RG108", "da"), false);
   assert.equal(canPress("UNOBODY", "tme"), false);
   assert.equal(canPress("U07EHN238HZ", "nope"), false);
 });
 
-test("repos: TME failures ping Brandon and Rashid; the rest ping Brandon", () => {
-  assert.deepEqual(mentionsFor("tme"), ["U07EHN238HZ", "U252RG108"]);
+test("repos: OPS_TME_IDS adds TME-only users (Rashid, later)", () => {
+  const { run } = require("./sh");
+  const r = run(process.execPath, ["-e", 'const r=require("./src/ops/repos");console.log(JSON.stringify([r.canPress("U252RG108","tme"),r.canPress("U252RG108","da"),r.mentionsFor("tme")]))'],
+    { cwd: require("path").join(__dirname, "..", ".."), env: { ...process.env, OPS_TME_IDS: "U252RG108" } });
+  assert.deepEqual(JSON.parse(r.out), [true, false, ["U07EHN238HZ", "U252RG108"]]);
+});
+
+test("repos: failures ping Brandon", () => {
+  assert.deepEqual(mentionsFor("tme"), ["U07EHN238HZ"]);
   assert.deepEqual(mentionsFor("da"), ["U07EHN238HZ"]);
 });
 
 test("repos: config hangs together", () => {
-  assert.deepEqual(ORDER, ["air", "da", "success", "tme"]);
+  assert.deepEqual(ORDER, ["air", "da", "tme"]);
   for (const key of ORDER) {
     const a = AGENTS[key];
     for (const r of a.repos || []) assert.ok(REPOS[r], `${key} lists unknown repo ${r}`);
@@ -2599,7 +2617,8 @@ Expected: FAIL, `canPress is not a function`.
 ```js
 const ids = (v, d) => String(v || d).split(",").map((s) => s.trim()).filter(Boolean);
 const ADMINS = ids(process.env.OPS_ADMIN_IDS, "U07EHN238HZ"); // Brandon
-const TME_USERS = ids(process.env.OPS_TME_IDS, "U252RG108"); // Rashid
+// Rashid (U252RG108) joins later: set OPS_TME_IDS=U252RG108 in the DA .env.
+const TME_USERS = ids(process.env.OPS_TME_IDS, "");
 const DA_HB = path.join(HOME, "mio-da-server", "data", "heartbeat.json");
 
 // One status message per agent in #mio-agent-logs, in this order.
@@ -2612,7 +2631,7 @@ const AGENTS = {
     repos: ["mio-da-server", "nova-tools", "mio-unsubscribe"],
     services: ["com.mioda.server", "com.mioda.dashboard", "com.mioda.egress", "com.mioda.ollama", "com.mioda.unsub-receiver", "com.mioda.unsub-worker"],
     scheduled: ["com.mioda.authwatch", "com.mioda.deploy-watch", "com.mioda.integration-watch", "com.mioda.usage-report", "com.mioda.weekly-collect", "com.mioda.weekly-draft"],
-    heartbeat: { file: DA_HB, part: "da" },
+    // heartbeat: { file: DA_HB, part: "da" },  <- add back with Task 21 (later, with the Success Assistant)
     control: { restart: ["com.mioda.server"], stop: ["com.mioda.server"] },
     buttons: ["restart", "deploy", "stop"], allowed: ADMINS, detail: "minimal",
   },
@@ -2632,7 +2651,7 @@ const AGENTS = {
     log: path.join(HOME, "sales-advisor", "logs", "server.log"),
   },
 };
-const ORDER = ["air", "da", "success", "tme"];
+const ORDER = ["air", "da", "tme"]; // "success" goes between da and tme later
 const canPress = (userId, key) => !!AGENTS[key] && AGENTS[key].allowed.includes(userId);
 const mentionsFor = (key) => (key === "tme" ? [...ADMINS, ...TME_USERS] : ADMINS);
 ```
@@ -2747,6 +2766,18 @@ test("status: Air degrades on low disk and an old Mac copy", () => {
   assert.equal(s.lines.length, 3);
 });
 
+test("status: the DA isn't marked down for a heartbeat it doesn't write yet", () => {
+  const { AGENTS } = require("./repos");
+  const services = {};
+  for (const l of AGENTS.da.services) services[l] = { info: running(), disabled: false, startedAt: NOW - 3600e3 };
+  const scheduled = {};
+  for (const l of AGENTS.da.scheduled) scheduled[l] = { info: { loaded: true, lastExit: "0" }, lastRunAt: NOW - 3600e3 };
+  const repos = {};
+  for (const r of AGENTS.da.repos) repos[r] = tmeRepo();
+  const s = snapshotAgent("da", { ...base, services, scheduled, repos }, NOW);
+  assert.equal(s.level, "up", s.lines.join("\n"));
+});
+
 test("status: renderHash ignores the checked line", () => {
   const s = snapshotAgent("tme", tmeInput(), NOW);
   assert.equal(renderHash(renderAgent({ ...s, checkedAt: NOW })), renderHash(renderAgent({ ...s, checkedAt: NOW + 60e3 })));
@@ -2846,7 +2877,7 @@ function snapshotAgent(key, input, now = Date.now()) {
     }
   } else if (key === "da") {
     for (const label of a.services) add(serviceLine(nameOf(label), svc(label).info, { disabled: svc(label).disabled, now, startedAt: svc(label).startedAt }));
-    if (isRunning("com.mioda.server")) add(heartbeatLine(input.hb, "da", "DA", now));
+    if (a.heartbeat && isRunning("com.mioda.server")) add(heartbeatLine(input.hb, "da", "DA", now));
     const tu = input.toolUptime || {};
     if (tu.claude_oauth && tu.claude_oauth.status === "down") add({ level: "degraded", line: "🟡 Claude auth failing (DA is on the backup)" });
     if (tu.nova && tu.nova.status === "down") add({ level: "degraded", line: "🟡 Nova session logged out" });
@@ -3080,7 +3111,7 @@ git add src/ops/agent-ops-manifest.yaml && git commit -m "ops: Slack manifest fo
 2. **Install to Workspace** → **Allow**. Copy the **Bot User OAuth Token** (`xoxb-…`).
 3. **Basic Information** → **App-Level Tokens** → **Generate Token and Scopes** → name `socket`, scope `connections:write` → copy the `xapp-…` token.
 4. In `#mio-agent-logs`: `/invite @Mio Agent Ops`.
-5. Decide on the channel: it is **public** today (C0C71HWMYP7). The design assumed private, since DA commit messages and Rashid's deploys post there. Recommend: channel settings → **Change to a private channel**, then make sure Brandon, Rashid and the bot are members.
+5. Decide on the channel: it is **public** today (C0C71HWMYP7). The design assumed private, since DA commit messages and deploy results post there. Recommend: channel settings → **Change to a private channel**, then make sure Brandon and the bot are members (Rashid joins later).
 
 **Step 3: Brandon puts the tokens on the Air** (copy-paste one-liner, hidden input)
 
@@ -3391,8 +3422,8 @@ Expected: the deploy reply in the Mio DA thread lists `com.mioda.server back up�
 
 1. TME **Restart** → confirm → thread: `🔄 Restart requested by brandon`, then `🟢 TME Support Assistant back up in N s`.
 2. TME **Stop** → confirm → message shows `⏸️ … stopped by brandon`, **Start** replaces Stop. `ssh mio-air 'launchctl print-disabled gui/502 | grep sales-advisor'` → `disabled`. **Start** → back to 🟢.
-3. Success **Stop** → `data/success.disabled` exists, DA restarted, Success shows stopped, Mio DA still 🟢. **Start** → flag gone, Success 🟢 after the DA restart.
-4. Ask Rashid to press a **Mio DA** button → he sees the ephemeral "Not allowed". A TME button works for him.
+3. (DEFERRED with the Success Assistant) Success **Stop** → `data/success.disabled` exists, DA restarted, Success shows stopped, Mio DA still 🟢. **Start** → flag gone, Success 🟢 after the DA restart.
+4. (DEFERRED: Rashid) Ask Rashid to press a **Mio DA** button → he sees the ephemeral "Not allowed". A TME button works for him.
 5. Deploy button: covered in Task 34.
 
 ---
@@ -3778,7 +3809,7 @@ The bot's `.env` stays on the Air only and is never in git.
 ```
 In the "Hosted on the MacBook Air" section, replace the `git push air main` / rsync instructions with a pointer to "Deploying" above.
 
-**Step 2: Remove the maintainer script**
+**Step 2: Remove the maintainer script (DEFERRED: Rashid joins later)**
 
 ```bash
 git rm -q ops/air-add-maintainer.sh
@@ -3792,7 +3823,7 @@ Expected: no output (fix any remaining references).
 git add SETUP.md && git commit -m "SETUP: deploy through GitHub and #mio-agent-logs; retire the Air maintainer account plan" && git push origin main
 ```
 
-**Step 4: Draft Rashid's heads-up for Brandon to send** (written for Rashid; Brandon sends it)
+**Step 4: Draft Rashid's heads-up for Brandon to send (DEFERRED: Rashid joins later)** (written for Rashid; Brandon sends it)
 
 > Hi Rashid, the TME Support Assistant now lives at github.com/bb-mio/sales-advisor (accept the invite in your email). Push to main whenever; to go live, run `git push origin main:live` or press Deploy latest on its message in #mio-agent-logs. Results, restarts and alerts show up in that thread. You won't need an account on the Air.
 
