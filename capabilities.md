@@ -375,8 +375,10 @@ email. This is the single most useful Nova move; do it before ever saying you la
   duplicates + team). If a diagnosis truly hinges on that one field, say so and hand to a human with DB.
 - **Writes are a human's job.** To attach a price, restore, grant access, re-add a member, etc., you CANNOT
   act — hand over the direct Nova deep link + steps (see "Nova deep links" below).
-- **Session:** the tools reuse `~/nova-tools/.session`. If one prints "session lapsed / 2FA challenge", the
-  login expired — re-auth needs a human on a machine with a browser (`nova_login.mjs` + a 2FA code). Say so; never fake a read.
+- **Session:** the tools reuse `~/nova-tools/.session`. If a read says "Unauthenticated", "session lapsed" or
+  "expired", re-log in HERE, once: `node ~/mio-da-server/src/novaReauth.js auto` (automatic 2FA, about 15s; the
+  same thing the keepalive and the nova_reauth button do), then retry. It needs no human and no laptop: never
+  say it does (`nova_login.mjs` is the old Mac-only tool). If the re-login itself fails, say so plainly; never fake a read.
 
 ### HubSpot tickets, emails and attachments
 `$HUBSPOT_TOKEN`. Ticket → associated emails → `hs_attachment_ids` **and** `hs_email_html`
@@ -517,7 +519,7 @@ node ~/nova-tools/impersonate-view.mjs --owner <ownerUserId> --member <memberEma
 Resolve `ownerUserId` (the hub/team OWNER, not the member) + `hubHash` + the member's email via Nova first.
 It appends to `impersonate-audit.log`. **HARD RULES (behavioural, NOT tool-enforced — the session carries
 full write power): never perform ANY write while impersonating; stay only as long as the observation needs;
-if it prints a 🔴 LEAVE-FAILED, the shared Nova session is polluted — re-run `nova_login.mjs` immediately
+if it prints a 🔴 LEAVE-FAILED, the shared Nova session is polluted — run `node ~/mio-da-server/src/novaReauth.js auto` immediately
 and say so. See `~/nova-tools/NOVA-GUARDRAILS.md §2`.**
 
 **Your screenshots are posted for you (the standard, Brandon 2026-10-06).** Every `impersonate-view.mjs`
@@ -529,7 +531,8 @@ SHOT: <the --out path> | <what it shows, e.g. "Lesson 13 as Andy: 12 views next 
 The worker hides SHOT lines. The images arrive AFTER your answer: say "screenshots below" and describe only
 what you actually saw in them. When you look at a page as evidence, take the screenshot: it's how others see
 what you saw. Clicking a video player starts playback, which can count a real view in the customer's
-analytics (it did on 2026-10-06): click tabs and buttons by their exact label, never the player.
+analytics (it did on 2026-10-06): click tabs and buttons by their exact label, never the player, unless the
+request is to test plays or views; then play it on purpose and say that view was yours.
 
 Own-team / sandbox members only: emit the directive below and the worker mints the link itself, screenshots
 and posts the image. For another customer's team it 403s: use `impersonate-view.mjs` instead.
