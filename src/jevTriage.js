@@ -14,6 +14,7 @@
 // filter matches in 60 days of replies, the two that weren't (a wrong-link report, a choice to act
 // on) scored 0.07 and 0.27; real ones 0.73 to 0.92, one at 0.5.
 const jev = require("./jev");
+const cases = require("./commonCases");
 
 const SPAM_FLAG = () => Number(process.env.JEV_SPAM_FLAG || 0.9);
 const SPAM_DOUBT = () => Number(process.env.JEV_SPAM_DOUBT || 0.5);
@@ -44,10 +45,11 @@ async function triage(t, verdict, { store, log = () => {}, judge = jev.judgeTick
     jv = await judge(t, { log });
     if (!jv) return verdict;
     if (store && store.setMeta) store.setMeta(`jev:${t.id}`, JSON.stringify({ ...jv, at: new Date().toISOString() }));
-    log(`jev ${t.id}: spam ${pct(jv.spamP)}, ${jv.type} ${pct(jv.typeConfidence)}`);
+    log(`jev ${t.id}: spam ${pct(jv.spamP)}, ${jv.type} ${pct(jv.typeConfidence)}${jv.caseId ? `, case ${jv.caseId} ${pct(jv.caseConfidence)}` : ""}`);
   }
   const r = applyJev(verdict, jv);
   if (r.type) t.type = r.type;
+  t._case = cases.caseFor(jv); // the card's "Common case" line
   return r.verdict;
 }
 
@@ -56,6 +58,9 @@ function storedType(store, ticketId) {
   const jv = stored(store, `jev:${ticketId}`);
   return jv && jv.typeConfidence >= TYPE_MIN() ? jv.type : null;
 }
+
+// The common case Jev matched at triage, when confident (its playbook goes to the draft).
+const storedCase = (store, ticketId) => cases.caseFor(stored(store, `jev:${ticketId}`));
 
 // Thank-you closer: a match stands only if Jev agrees. Jev off or failing leaves it as is.
 // The watch re-reads open tickets every pass, so the answer is kept per email.
@@ -71,4 +76,4 @@ async function secondOpinion(thankYou, replyText, { store, emailId, log = () => 
   return p >= THANKS_MIN() ? { ...thankYou, second: p } : { match: false, reason: `second opinion: only ${pct(p)} a thank-you`, second: p };
 }
 
-module.exports = { applyJev, triage, storedType, secondOpinion };
+module.exports = { applyJev, triage, storedType, storedCase, secondOpinion };

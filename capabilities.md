@@ -225,6 +225,11 @@ phone numbers and long numbers removed.
 - Type: when Jev is confident, its type decides whether the ticket gets an auto-draft. Stored per ticket in
   state.db as `jev:<ticketId>`.
 - Thank-you closes: a "Would close as resolved" note needs the thank-you filter AND Jev to agree ("Jev agrees (N%)").
+- Common cases (`src/commonCases.js`): the same call matches a new ticket to one of 11 requests that keep coming
+  back (cancel, refund, delete account, card update, paid-but-no-access, joining without paying, member login,
+  unsubscribe, TME/workshop access, iPhone playback, Zoom imports). At 80%+ the card shows "📋 Common case" with what
+  to check first, and the case's playbook comes into your draft as "== COMMON CASE ==". It is how we usually handle
+  it, not a verdict: verify it against the ticket and drop it if the ticket is different.
 If Jev is down, out of balance or off (`JEV=0`), everything runs as before. Asked why a ticket was or wasn't flagged,
 read `jev:<ticketId>` and the card's reasons; don't guess.
 

@@ -95,6 +95,8 @@ function buildTicketBlocks(ticket, { store, spam: pre } = {}) {
   // Cleaned, truncated body as an inline preview (raw email HTML is stripped).
   const preview = excerpt(ticket.body);
   if (preview) blocks.push({ type: "section", text: { type: "mrkdwn", text: `>${preview}` } });
+  // A common case Jev matched (src/commonCases.js): what it is and what to check first.
+  if (ticket._case && !spam.spam) blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: require("./commonCases").cardNote(ticket._case) }] });
 
   const actions = [
     { type: "button", text: { type: "plain_text", text: "🤖 Run DA", emoji: true }, action_id: "run_va", value: ticket.id, style: "primary" },

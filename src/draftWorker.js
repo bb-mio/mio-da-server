@@ -42,10 +42,13 @@ const log = (...a) => console.log(new Date().toISOString(), "[draft-worker]", ..
     ticket.body = parts.join("");
     log(`ticket ${ticketId}: sender=${x.senderEmail || "?"} thread=${x.thread.length} history=${(x.contactHistory || []).length} screenshots=${x.screenshots.length}`);
   } catch (e) { log(`ticket extras failed for ${ticketId}: ${e.message}`); }
-  ticket.type = require("./jevTriage").storedType(store, ticketId) || classifyTicket(ticket); // Jev's type from the poll, when confident
+  const jt = require("./jevTriage");
+  ticket.type = jt.storedType(store, ticketId) || classifyTicket(ticket); // Jev's type from the poll, when confident
+  const known = jt.storedCase(store, ticketId); // a common case Jev matched: its playbook goes in with the ticket
+  const context = [extraContext, known && require("./commonCases").playbook(known)].filter(Boolean).join("\n\n") || null;
   const slack = createSlackClient({ channel: process.env.SLACK_TICKET_CHANNEL });
 
-  await runDraftAndPost({ ticket, slack, store, thread_ts, log, extraContext, statusTs });
+  await runDraftAndPost({ ticket, slack, store, thread_ts, log, extraContext: context, statusTs });
   store.close();
   process.exit(0);
 })().catch((e) => { log("worker error:", e.message); process.exit(1); });

@@ -18,6 +18,8 @@ test("answers: spam probability and the type with its own probability", () => {
     { spamP: 0.97, type: "general", typeConfidence: 0.82, typeProbs: { general: 0.82, bug: 0.1, feature: 0.05, feasibility: 0.03 } });
   assert.equal(J.readTicket(null), null);
   assert.equal(J.readTicket({ spam: { noul: 0.1 } }), null);
+  const withCase = J.readTicket({ spam: { noul: 0.1 }, type: { choice: "general", probabilities: { general: 0.9 } }, case: { choice: "refund", probabilities: { refund: 0.88, none: 0.1 } } });
+  assert.deepEqual([withCase.caseId, withCase.caseConfidence], ["refund", 0.88]);
 });
 
 test("calls: off without a key; the key goes only in the header; 402 and errors return null", async () => {
@@ -31,7 +33,8 @@ test("calls: off without a key; the key goes only in the header; 402 and errors 
   assert.equal(seen.init.headers.Authorization, "Bearer jv_live_test");
   assert.ok(!seen.init.body.includes("jv_live_test"));
   const body = JSON.parse(seen.init.body);
-  assert.deepEqual(Object.keys(body.questions), ["spam", "type"]);
+  assert.deepEqual(Object.keys(body.questions), ["spam", "type", "case"]);
+  assert.ok("none" in body.questions.case.criteria);
   const logs = [];
   assert.equal(await J.judgeTicket({ subject: "x" }, { fetchImpl: async () => ({ ok: false, status: 402, text: async () => "" }), log: (m) => logs.push(m) }), null);
   assert.match(logs[0], /balance is empty/);

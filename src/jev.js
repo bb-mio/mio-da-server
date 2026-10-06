@@ -77,15 +77,21 @@ async function decide(state, questions, { timeoutMs = 8000, fetchImpl = fetch, l
 function readTicket(answers) {
   if (!answers || !answers.spam || !answers.type) return null;
   const probs = answers.type.probabilities || {};
-  return { spamP: Number(answers.spam.noul), type: answers.type.choice, typeConfidence: Number(probs[answers.type.choice] ?? answers.type.confidence ?? 0), typeProbs: probs };
+  const out = { spamP: Number(answers.spam.noul), type: answers.type.choice, typeConfidence: Number(probs[answers.type.choice] ?? answers.type.confidence ?? 0), typeProbs: probs };
+  if (answers.case) { // the common case (src/commonCases.js), when asked
+    const cp = answers.case.probabilities || {};
+    Object.assign(out, { caseId: answers.case.choice, caseConfidence: Number(cp[answers.case.choice] ?? answers.case.confidence ?? 0) });
+  }
+  return out;
 }
 
-// One round trip: spam probability and ticket type.
+// One round trip: spam probability, ticket type and common case.
 async function judgeTicket(t, opts = {}) {
   try {
     return readTicket(await decide(ticketState(t), {
       spam: { type: "noul", instructions: SPAM_Q },
       type: { type: "choice", instructions: "What kind of support request is this?", criteria: TICKET_TYPES },
+      case: { type: "choice", instructions: "Which of these common support requests is this, if any?", criteria: require("./commonCases").criteria() },
     }, opts));
   } catch (e) { if (opts.log) opts.log(`jev: ${e.message}`); return null; }
 }

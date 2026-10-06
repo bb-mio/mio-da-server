@@ -39,6 +39,7 @@ test("triage: one call per ticket, stored; sets a confident type; off without a 
     assert.equal(v.spam, true);
     assert.equal(t.type, "feasibility");
     assert.equal(JSON.parse(store.m["jev:9"]).spamP, 0.95);
+    assert.equal(t._case, null); // no case asked
     await T.triage({ id: "9" }, clean, { store, judge });
     assert.equal(calls, 1);
     assert.deepEqual(await T.triage({ id: "10" }, clean, { store, judge: async () => null }), clean);
@@ -65,4 +66,15 @@ test("thank-you: both must agree; no second opinion leaves the filter's answer",
   assert.equal(calls, 1);
   assert.equal(again.match, false);
   if (saved === undefined) delete process.env.JEV_API_KEY; else process.env.JEV_API_KEY = saved;
+});
+
+test("common case: set on the ticket at triage and read back for the draft", async () => {
+  await withKey(async () => {
+    const store = memStore();
+    const t = { id: "12" };
+    await T.triage(t, clean, { store, judge: async () => ({ spamP: 0.05, type: "general", typeConfidence: 0.9, caseId: "cancel", caseConfidence: 0.86 }) });
+    assert.equal(t._case.id, "cancel");
+    assert.equal(T.storedCase(store, "12").name, "Cancel subscription or trial");
+    assert.equal(T.storedCase(store, "13"), null);
+  });
 });
