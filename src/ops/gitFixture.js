@@ -6,13 +6,18 @@ const os = require("os");
 const path = require("path");
 const { run } = require("./sh");
 
+// Ignore the machine's git config (signing, hooks, default branch) so tests
+// behave the same on the Mac and the Air.
 Object.assign(process.env, {
   GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.com",
   GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.com",
+  GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
 });
 
+const GIT = process.env.OPS_GIT || "/usr/bin/git";
+
 function sh(cwd, ...args) {
-  const r = run("/usr/bin/git", args, { cwd });
+  const r = run(GIT, args, { cwd });
   if (r.code !== 0) throw new Error(`git ${args.join(" ")}: ${r.err}`);
   return r.out;
 }

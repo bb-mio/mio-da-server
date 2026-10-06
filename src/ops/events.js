@@ -7,11 +7,15 @@ const fs = require("fs");
 const path = require("path");
 const { paths } = require("./paths");
 
+const LEVELS = ["info", "fail"];
+let seq = 0; // keeps same-millisecond events from one process in order
+
 function emit(event, { dir = paths().EVENTS_DIR, now = Date.now } = {}) {
   const e = { at: new Date(now()).toISOString(), level: "info", ...event };
   if (!e.agent || !e.text) throw new Error("event needs agent and text");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const name = `${now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`;
+  seq += 1;
+  const name = `${now()}-${process.pid}-${String(seq).padStart(9, "0")}-${Math.random().toString(36).slice(2, 8)}.json`;
   const tmp = path.join(dir, `.${name}`);
   fs.writeFileSync(tmp, JSON.stringify(e), { mode: 0o600 });
   fs.renameSync(tmp, path.join(dir, name));
@@ -39,7 +43,7 @@ module.exports = { emit, pending, done };
 // node src/ops/events.js emit <agent> <info|fail> <text...>
 if (require.main === module) {
   const [cmd, agent, level, ...words] = process.argv.slice(2);
-  if (cmd !== "emit" || !agent || !level || !words.length) {
+  if (cmd !== "emit" || !agent || !LEVELS.includes(level) || !words.length) {
     console.error("usage: node src/ops/events.js emit <agent> <info|fail> <text...>");
     process.exit(2);
   }

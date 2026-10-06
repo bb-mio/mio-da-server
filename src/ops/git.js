@@ -13,8 +13,10 @@ function count(repo, range) {
   return r.code === 0 ? Number(r.out) : null;
 }
 const isAncestor = (repo, a, b) => git(repo, ["merge-base", "--is-ancestor", a, b]).code === 0;
+// --no-optional-locks: a background status must not take index.lock or
+// rewrite the index under whoever is working in the repo.
 function dirtyFiles(repo) {
-  const r = git(repo, ["status", "--porcelain"]);
+  const r = git(repo, ["--no-optional-locks", "status", "--porcelain"]);
   return r.code === 0 && r.out ? r.out.split("\n") : [];
 }
 function branch(repo) {

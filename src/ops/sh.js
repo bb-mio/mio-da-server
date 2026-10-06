@@ -1,13 +1,18 @@
 "use strict";
+const os = require("os");
 const { spawnSync } = require("child_process");
 
 // Run a command without a shell. Never throws: returns { code, out, err }.
+// err carries stderr plus why the process failed to start or was killed.
 function run(cmd, args, { cwd, timeoutMs = 120000, env } = {}) {
   const r = spawnSync(cmd, args, { cwd, env: env || process.env, encoding: "utf8", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 });
+  const err = [(r.stderr || "").trim()];
+  if (r.error) err.push(String(r.error.message));
+  if (r.signal) err.push(`killed by ${r.signal}`);
   return {
     code: r.status === null ? -1 : r.status,
     out: (r.stdout || "").trim(),
-    err: (r.stderr || (r.error ? String(r.error.message) : "")).trim(),
+    err: err.filter(Boolean).join("\n"),
   };
 }
 
@@ -16,7 +21,9 @@ function run(cmd, args, { cwd, timeoutMs = 120000, env } = {}) {
 function cleanEnv(extra = {}) {
   const env = {};
   for (const k of ["HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "SHELL"]) if (process.env[k]) env[k] = process.env[k];
-  env.PATH = `${process.env.HOME}/.local/node/bin:${process.env.HOME}/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin`;
+  const home = process.env.HOME || os.homedir();
+  env.HOME = home;
+  env.PATH = `${home}/.local/node/bin:${home}/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin`;
   return { ...env, ...extra };
 }
 

@@ -14,13 +14,13 @@ test("paths: OPS_HOME is read on every call", () => {
   if (prev === undefined) delete process.env.OPS_HOME; else process.env.OPS_HOME = prev;
 });
 
-test("paths: writeJson is atomic and owner-only; readJson falls back", () => {
+test("paths: writeJson is atomic and owner-only; readJson falls back", (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ops-p-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const f = path.join(dir, "sub", "x.json");
   assert.deepEqual(readJson(f, { none: true }), { none: true });
   writeJson(f, { a: 1 });
   assert.deepEqual(readJson(f), { a: 1 });
   assert.equal(fs.statSync(f).mode & 0o777, 0o600);
   assert.deepEqual(fs.readdirSync(path.dirname(f)), ["x.json"]);
-  fs.rmSync(dir, { recursive: true, force: true });
 });
