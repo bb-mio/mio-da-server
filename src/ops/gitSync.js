@@ -3,6 +3,12 @@
 // fetch, push the Air's new commits after a gitleaks scan, report problems
 // to #mio-agent-logs, and deploy when `live` moves on repos that opt in.
 // Never commits, never force-pushes. Design: docs/plans/2026-10-06-air-github-backup-design.md
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const g = require("./git");
+const events = require("./events");
+const { run } = require("./sh");
 
 // What to do with a repo, from counts relative to origin/main.
 // remoteMissing = GitHub has no main yet (first push).
@@ -29,79 +35,133 @@ function dirtyNotice({ dirty, dirtySince, lastNoticeAt, now, ageMs = 24 * 3600e3
   return { dirtySince: since, lastNoticeAt: notify ? now : (lastNoticeAt ?? null), notify };
 }
 
-const path = require("path");
-const g = require("./git");
-const events = require("./events");
-const { run } = require("./sh");
+const plain = (s) => String(s || "").replace(/\u001b\[[0-9;]*m/g, "").trim();
+const firstLine = (s) => plain(s).split("\n")[0].trim().slice(0, 200);
+// The line of git's stderr that says what went wrong, rather than "To <url>" or a hint.
+function gitError(s) {
+  const lines = plain(s).split("\n");
+  return (lines.find((l) => /^(error|fatal|remote:|\s*!\s*\[)/.test(l)) || lines[0]).trim().slice(0, 200);
+}
+// gitleaks logs "4:01PM ERR <message>"; keep the message.
+const gitleaksError = (s) => firstLine(plain(s).replace(/^\d{1,2}:\d{2}[AP]M\s+[A-Z]{3}\s+/gm, ""));
 
-const firstLine = (s) => String(s || "").trim().split("\n")[0].slice(0, 200);
+// Once on GitHub, these loosen the scan for every later push, so a person pushes them.
+const ALLOWLIST_FILES = [".gitleaks.toml", ".gitleaksignore"];
+const DEFAULT_RULES = "[extend]\nuseDefault = true\n";
 
-// Fail closed: if gitleaks can't run, nothing is pushed.
-function gitleaksScan(repoPath, range) {
-  const bin = process.env.GITLEAKS || path.join(process.env.HOME, ".local", "bin", "gitleaks");
-  const args = ["git", "--no-banner", "--redact", "--exit-code", "1", "--log-level", "error"];
-  if (range) args.push("--log-opts", range);
-  args.push(".");
-  const r = run(bin, args, { cwd: repoPath, timeoutMs: 180000 });
-  if (r.code === 0) return { ok: true };
-  if (r.code === 1) {
-    return { ok: false, summary: `gitleaks found a possible secret, so nothing was pushed. On the Air: \`cd ~/${path.basename(repoPath)} && gitleaks git --redact -v${range ? ` --log-opts=${range}` : ""} .\`` };
+// Fail closed: nothing is pushed unless gitleaks ran cleanly. The rules are
+// GitHub's reviewed .gitleaks.toml (at originMain), never the working tree's;
+// .gitleaksignore files and gitleaks:allow comments don't count. gitleaks gets
+// the git dir as its source because it reads <source>/.gitleaksignore whatever
+// --gitleaks-ignore-path says. It exits 0 when its own `git log` fails, so a
+// clean run is exit 0 with nothing on stderr; a finding is exit 99.
+function gitleaksScan(repoPath, range, originMain) {
+  const bin = process.env.GITLEAKS || path.join(process.env.HOME || os.homedir(), ".local", "bin", "gitleaks");
+  const couldnt = (why) => ({ ok: false, summary: `gitleaks couldn't run (${why}), so nothing was pushed` });
+  const gitDir = g.git(repoPath, ["rev-parse", "--absolute-git-dir"]);
+  if (gitDir.code !== 0) return couldnt(gitError(gitDir.err) || `git exit ${gitDir.code}`);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ops-gitleaks-"));
+  try {
+    const reviewed = originMain ? g.git(repoPath, ["show", `${originMain}:.gitleaks.toml`]) : null;
+    const config = path.join(tmp, "gitleaks.toml");
+    fs.writeFileSync(config, reviewed && reviewed.code === 0 ? `${reviewed.out}\n` : DEFAULT_RULES, { mode: 0o600 });
+    const noIgnores = path.join(tmp, "ignore");
+    fs.mkdirSync(noIgnores, { mode: 0o700 });
+    const args = ["git", "--no-banner", "--redact", "--exit-code", "99", "--log-level", "error",
+      "--config", config, "--gitleaks-ignore-path", noIgnores, "--ignore-gitleaks-allow"];
+    if (range) args.push("--log-opts", range);
+    args.push(gitDir.out);
+    const r = run(bin, args, { cwd: tmp, timeoutMs: 180000 });
+    if (r.code === 99) {
+      return { ok: false, summary: `gitleaks found a possible secret, so nothing was pushed. On the Air: \`cd ~/${path.basename(repoPath)} && gitleaks git --redact -v${range ? ` --log-opts=${range}` : ""} .\`` };
+    }
+    if (r.code === 0 && !r.err) return { ok: true };
+    return couldnt(gitleaksError(r.err || r.out) || `exit ${r.code}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
-  return { ok: false, summary: `gitleaks couldn't run (${firstLine(r.err || r.out) || `exit ${r.code}`}), so nothing was pushed` };
+}
+
+// Fail closed: if git can't tell, treat the allowlist as changed.
+function touchesAllowlist(p, from, to) {
+  const r = from
+    ? g.git(p, ["diff", "--name-only", from, to, "--", ...ALLOWLIST_FILES])
+    : g.git(p, ["ls-tree", "--name-only", to, "--", ...ALLOWLIST_FILES]);
+  return r.code !== 0 || r.out !== "";
+}
+
+// Scan exactly origin/main..head as looked up, then push that same head, so a
+// commit made during the scan waits for the next run. Returns [kind, text] or null.
+function pushMain(p, s, outgoing, scan) {
+  if (touchesAllowlist(p, s.originMain, s.head)) {
+    return ["allowlist-change", "this push changes the gitleaks allowlist; push it by hand after reviewing it"];
+  }
+  const scanned = scan(p, outgoing, s.originMain);
+  if (!scanned.ok) return ["scan", scanned.summary];
+  const r = g.git(p, ["push", "--quiet", "origin", `${s.head}:refs/heads/main`], { timeoutMs: 120000 });
+  if (r.code !== 0) return ["push", `push to GitHub failed: ${gitError(r.err)}`];
+  Object.assign(s, { lastPushAt: s.checkedAt, originMain: s.head, ahead: 0, action: "in-sync" });
+  return null;
+}
+
+// Fetch, compare, push or request a deploy. Fills in s; returns [kind, text] or null.
+function syncMain(repo, s, scan) {
+  const p = repo.path;
+  const f = g.git(p, ["fetch", "--quiet", "--prune", "--no-auto-maintenance", "origin"], { timeoutMs: 60000 });
+  if (f.code !== 0) return ["fetch", `fetch from GitHub failed: ${gitError(f.err)}`];
+  s.branch = g.branch(p);
+  s.head = g.rev(p, "main");
+  s.originMain = g.rev(p, "origin/main");
+  if (!s.head) return ["no-main", "the Air has no `main` branch, so nothing can be pushed"];
+  s.headSubject = (g.commits(p, s.head, 1)[0] || {}).subject || null;
+  const remoteMissing = !s.originMain;
+  const outgoing = remoteMissing ? s.head : `${s.originMain}..${s.head}`;
+  s.ahead = g.count(p, outgoing);
+  s.behind = remoteMissing ? 0 : g.count(p, `${s.head}..${s.originMain}`);
+  s.pending = remoteMissing ? [] : g.commits(p, `${s.head}..${s.originMain}`, 10);
+  if (s.ahead == null || s.behind == null) return ["git", "git couldn't compare main with GitHub's main"];
+  s.action = classify({ ahead: s.ahead, behind: s.behind, remoteMissing });
+
+  let problem = null;
+  if (s.action === "push") problem = pushMain(p, s, outgoing, scan);
+  else if (s.action === "diverged") {
+    problem = ["diverged", "the Air and GitHub both have new commits on main; rebase the Air's commits onto GitHub before the next deploy"];
+  }
+
+  if (repo.live && !remoteMissing) {
+    s.live = g.rev(p, "origin/live");
+    const la = s.live
+      ? liveAction({ head: s.head, live: s.live, headIsAncestorOfLive: g.isAncestor(p, s.head, s.live), liveIsAncestorOfHead: g.isAncestor(p, s.live, s.head) })
+      : "none";
+    if (la === "deploy" && s.lastLiveAttempt !== s.live) s.deployRequested = s.live;
+    if (la === "diverged" && !problem) problem = ["live-diverged", "`live` on GitHub and the Air have both moved; rebase on the Air, then push to live again"];
+  }
+  return problem;
 }
 
 function syncRepo(name, repo, prev = {}, deps = {}) {
   const { now = Date.now, emit = events.emit, scan = gitleaksScan } = deps;
-  const p = repo.path;
   const t = now();
-  const s = { checkedAt: t, problem: null, lastPushAt: prev.lastPushAt ?? null, lastLiveAttempt: prev.lastLiveAttempt ?? null };
+  const s = { checkedAt: t, problem: null, problemKind: null, lastPushAt: prev.lastPushAt ?? null, lastLiveAttempt: prev.lastLiveAttempt ?? null };
+  const problem = syncMain(repo, s, scan);
+  if (problem) [s.problemKind, s.problem] = problem;
 
-  const f = g.git(p, ["fetch", "--quiet", "origin"], { timeoutMs: 60000 });
-  if (f.code !== 0) {
-    s.problem = `fetch from GitHub failed: ${firstLine(f.err)}`;
-  } else {
-    s.branch = g.branch(p);
-    s.head = g.rev(p, "main");
-    s.headSubject = (g.commits(p, "main", 1)[0] || {}).subject || null;
-    s.originMain = g.rev(p, "origin/main");
-    const remoteMissing = !s.originMain;
-    s.ahead = remoteMissing ? g.count(p, "main") : g.count(p, "origin/main..main");
-    s.behind = remoteMissing ? 0 : g.count(p, "main..origin/main");
-    s.pending = remoteMissing ? [] : g.commits(p, "main..origin/main", 10);
-    s.action = classify({ ahead: s.ahead, behind: s.behind, remoteMissing });
-
-    if (s.action === "push") {
-      const scanned = scan(p, remoteMissing ? null : "origin/main..main");
-      if (!scanned.ok) s.problem = scanned.summary;
-      else {
-        const r = g.git(p, ["push", "--quiet", "origin", "main"], { timeoutMs: 120000 });
-        if (r.code === 0) Object.assign(s, { lastPushAt: t, originMain: s.head, ahead: 0, action: "in-sync" });
-        else s.problem = `push to GitHub failed: ${firstLine(r.err)}`;
-      }
-    } else if (s.action === "diverged") {
-      s.problem = "the Air and GitHub both have new commits on main; on the Air run `git pull --rebase`";
-    }
-
-    if (repo.live && !remoteMissing) {
-      s.live = g.rev(p, "origin/live");
-      const la = s.live
-        ? liveAction({ head: s.head, live: s.live, headIsAncestorOfLive: g.isAncestor(p, s.head, s.live), liveIsAncestorOfHead: g.isAncestor(p, s.live, s.head) })
-        : "none";
-      if (la === "deploy" && s.lastLiveAttempt !== s.live) s.deployRequested = s.live;
-      if (la === "diverged" && !s.problem) s.problem = "`live` on GitHub and the Air have both moved; rebase on the Air, then push to live again";
-    }
-  }
-
-  s.dirty = g.dirtyFiles(p).length;
+  s.dirty = g.dirtyFiles(repo.path).length;
   const dn = dirtyNotice({ dirty: s.dirty > 0, dirtySince: prev.dirtySince ?? null, lastNoticeAt: prev.lastDirtyNoticeAt ?? null, now: t });
   s.dirtySince = dn.dirtySince;
   s.lastDirtyNoticeAt = dn.lastNoticeAt;
   if (dn.notify) emit({ agent: repo.agent, level: "info", text: `✏️ ${name} has had ${s.dirty} uncommitted file(s) for over a day. GitHub doesn't have that work until it's committed.` });
 
-  // Report a problem only once it has lasted two runs (a lock or network blip clears itself).
-  s.problemRuns = s.problem ? (s.problem === prev.problem ? (prev.problemRuns || 1) + 1 : 1) : 0;
-  if (s.problemRuns === 2) emit({ agent: repo.agent, level: "fail", text: `⚠️ ${name}: ${s.problem}` });
-  if (!s.problem && (prev.problemRuns || 0) >= 2) emit({ agent: repo.agent, level: "info", text: `✅ ${name}: back in sync with GitHub` });
+  // Alert once a kind of problem has lasted two runs (a lock or network blip
+  // clears itself; the wording can change between runs). After an alert, say
+  // so when everything clears, even if another problem came and went first.
+  s.problemRuns = s.problemKind ? (s.problemKind === prev.problemKind ? (prev.problemRuns || 1) + 1 : 1) : 0;
+  s.alerted = Boolean(prev.alerted && s.problemKind);
+  if (s.problemRuns === 2) {
+    emit({ agent: repo.agent, level: "fail", text: `⚠️ ${name}: ${s.problem}` });
+    s.alerted = true;
+  }
+  if (!s.problemKind && prev.alerted) emit({ agent: repo.agent, level: "info", text: `✅ ${name}: back in sync with GitHub` });
   return s;
 }
 

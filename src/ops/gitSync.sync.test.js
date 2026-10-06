@@ -10,9 +10,12 @@ function setup(t, opts) {
   t.after(fx.cleanup);
   const emitted = [];
   const scans = [];
-  const deps = { emit: (e) => emitted.push(e), scan: (p, range) => { scans.push(range); return { ok: true }; }, now: () => Date.now() };
-  return { fx, emitted, scans, deps, repo: { path: fx.air, agent: "da", live: false } };
+  const seen = {};
+  const deps = { emit: (e) => emitted.push(e), scan: (p, range, originMain) => { scans.push(range); seen.originMain = originMain; return { ok: true }; }, now: () => Date.now() };
+  return { fx, emitted, scans, seen, deps, repo: { path: fx.air, agent: "da", live: false } };
 }
+const tip = (fx) => fx.sh(fx.github, "rev-parse", "main");
+const fails = (emitted) => emitted.filter((e) => e.level === "fail");
 
 test("syncRepo: in sync does nothing", (t) => {
   const { deps, repo, scans } = setup(t);
@@ -20,17 +23,38 @@ test("syncRepo: in sync does nothing", (t) => {
   assert.equal(s.action, "in-sync");
   assert.equal(s.ahead, 0);
   assert.equal(s.problem, null);
+  assert.equal(s.problemKind, null);
   assert.equal(scans.length, 0);
 });
 
 test("syncRepo: Air ahead is scanned, then pushed", (t) => {
-  const { fx, deps, repo, scans } = setup(t);
+  const { fx, deps, repo, scans, seen } = setup(t);
+  const base = tip(fx);
   const sha = fx.commit(fx.air, "a.txt", "1", "air work");
   const s = syncRepo("r", repo, {}, deps);
-  assert.deepEqual(scans, ["origin/main..main"]);
+  assert.deepEqual(scans, [`${base}..${sha}`]);
+  assert.equal(seen.originMain, base, "the scan gets GitHub's main, for its reviewed allowlist");
   assert.equal(s.action, "in-sync");
   assert.ok(s.lastPushAt);
-  assert.equal(fx.sh(fx.github, "rev-parse", "main"), sha);
+  assert.equal(tip(fx), sha);
+});
+
+test("syncRepo: a commit made during the scan waits for the next run's scan", (t) => {
+  const { fx, deps, repo, scans } = setup(t);
+  const base = tip(fx);
+  const first = fx.commit(fx.air, "a.txt", "1", "scanned work");
+  let late = null;
+  deps.scan = (p, range) => {
+    scans.push(range);
+    if (!late) late = fx.commit(fx.air, "b.txt", "2", "landed during the scan");
+    return { ok: true };
+  };
+  const s1 = syncRepo("r", repo, {}, deps);
+  assert.equal(tip(fx), first, "only the scanned commit is on GitHub");
+  const s2 = syncRepo("r", repo, s1, deps);
+  assert.deepEqual(scans, [`${base}..${first}`, `${first}..${late}`]);
+  assert.equal(tip(fx), late);
+  assert.equal(s2.action, "in-sync");
 });
 
 test("syncRepo: a secret blocks the push and alerts on the second run, once", (t) => {
@@ -39,13 +63,44 @@ test("syncRepo: a secret blocks the push and alerts on the second run, once", (t
   fx.commit(fx.air, "a.txt", "1", "oops");
   const s1 = syncRepo("r", repo, {}, deps);
   assert.match(s1.problem, /gitleaks/);
+  assert.equal(s1.problemKind, "scan");
   assert.equal(emitted.length, 0, "a one-off blip doesn't page");
   const s2 = syncRepo("r", repo, s1, deps);
   assert.equal(emitted.length, 1);
   assert.equal(emitted[0].level, "fail");
   syncRepo("r", repo, s2, deps);
   assert.equal(emitted.length, 1, "no repeat while the problem stays the same");
-  assert.notEqual(fx.sh(fx.github, "rev-parse", "main"), fx.sh(fx.air, "rev-parse", "main"));
+  assert.notEqual(tip(fx), fx.sh(fx.air, "rev-parse", "main"));
+});
+
+test("syncRepo: a push changing the gitleaks allowlist is held for a human, unscanned", (t) => {
+  for (const file of [".gitleaks.toml", ".gitleaksignore"]) {
+    const { fx, deps, repo, scans } = setup(t);
+    const base = tip(fx);
+    fx.commit(fx.air, file, "[extend]\nuseDefault = true\n", "loosen the scan");
+    fx.commit(fx.air, "a.txt", "1", "more work");
+    const s = syncRepo("r", repo, {}, deps);
+    assert.equal(s.problemKind, "allowlist-change", file);
+    assert.match(s.problem, /changes the gitleaks allowlist; push it by hand after reviewing it/);
+    assert.equal(scans.length, 0);
+    assert.equal(tip(fx), base);
+  }
+});
+
+test("syncRepo: a push rejected because GitHub moved during the scan is a push problem, never forced", (t) => {
+  const { fx, deps, repo } = setup(t);
+  const other = fx.cloneOther();
+  fx.commit(fx.air, "a.txt", "1", "air");
+  let mac = null;
+  deps.scan = () => {
+    mac = fx.commit(other, "b.txt", "2", "mac");
+    fx.sh(other, "push", "-q", "origin", "main");
+    return { ok: true };
+  };
+  const s = syncRepo("r", repo, {}, deps);
+  assert.equal(s.problemKind, "push");
+  assert.match(s.problem, /^push to GitHub failed: ! \[rejected\]/);
+  assert.equal(tip(fx), mac);
 });
 
 test("syncRepo: GitHub ahead lists the pending commits and pushes nothing", (t) => {
@@ -68,24 +123,75 @@ test("syncRepo: diverged is a problem, reported after two runs", (t) => {
   fx.commit(fx.air, "c.txt", "3", "on the air");
   const s1 = syncRepo("r", repo, {}, deps);
   assert.equal(s1.action, "diverged");
-  assert.match(s1.problem, /pull --rebase/);
+  assert.equal(s1.problemKind, "diverged");
+  assert.match(s1.problem, /rebase the Air's commits onto GitHub before the next deploy/);
+  assert.doesNotMatch(s1.problem, /pull --rebase/, "no command that fails with uncommitted tracked files");
   syncRepo("r", repo, s1, deps);
-  assert.equal(emitted.filter((e) => e.level === "fail").length, 1);
+  assert.equal(fails(emitted).length, 1);
+});
+
+test("syncRepo: a failed fetch is a fetch problem with git's error line", (t) => {
+  const { fx, deps, repo } = setup(t);
+  fx.sh(fx.air, "remote", "set-url", "origin", path.join(fx.root, "missing.git"));
+  const s = syncRepo("r", repo, {}, deps);
+  assert.equal(s.problemKind, "fetch");
+  assert.match(s.problem, /^fetch from GitHub failed: fatal: /);
+  assert.notEqual(s.action, "in-sync");
+});
+
+test("syncRepo: the same kind of problem with different wording alerts on run 2", (t) => {
+  const { fx, deps, repo, emitted } = setup(t);
+  fx.sh(fx.air, "remote", "set-url", "origin", path.join(fx.root, "one.git"));
+  const s1 = syncRepo("r", repo, {}, deps);
+  fx.sh(fx.air, "remote", "set-url", "origin", path.join(fx.root, "two.git"));
+  const s2 = syncRepo("r", repo, s1, deps);
+  assert.notEqual(s1.problem, s2.problem);
+  assert.equal(s2.problemRuns, 2);
+  assert.equal(fails(emitted).length, 1);
 });
 
 test("syncRepo: recovery after a reported problem says so", (t) => {
   const { deps, repo, emitted } = setup(t);
-  syncRepo("r", repo, { problem: "push to GitHub failed: x", problemRuns: 2 }, deps);
+  syncRepo("r", repo, { problem: "push to GitHub failed: x", problemKind: "push", problemRuns: 2, alerted: true }, deps);
   assert.equal(emitted.length, 1);
   assert.match(emitted[0].text, /back in sync/);
 });
 
-test("syncRepo: first push of a new repo scans the whole history", (t) => {
-  const { fx, deps, repo, scans } = setup(t, { pushed: false });
+test("syncRepo: reported problem, then a different one for a run, then clear: recovery is still posted", (t) => {
+  const { fx, deps, repo, emitted } = setup(t);
+  const other = fx.cloneOther();
+  fx.commit(other, "b.txt", "2", "from the mac");
+  fx.sh(other, "push", "-q", "origin", "main");
+  fx.commit(fx.air, "c.txt", "3", "on the air");
+  let s = syncRepo("r", repo, {}, deps);
+  s = syncRepo("r", repo, s, deps); // diverged, reported
+  fx.sh(fx.air, "remote", "set-url", "origin", path.join(fx.root, "missing.git"));
+  s = syncRepo("r", repo, s, deps); // fetch fails for one run
+  assert.equal(s.problemKind, "fetch");
+  fx.sh(fx.air, "remote", "set-url", "origin", fx.github);
+  fx.sh(fx.air, "reset", "-q", "--hard", "origin/main");
+  s = syncRepo("r", repo, s, deps);
+  assert.equal(s.problemKind, null);
+  assert.deepEqual(emitted.map((e) => e.level), ["fail", "info"]);
+  assert.match(emitted[1].text, /back in sync/);
+});
+
+test("syncRepo: no local main is a problem, never in sync", (t) => {
+  const { fx, deps, repo } = setup(t);
+  fx.sh(fx.air, "branch", "-m", "main", "trunk");
   const s = syncRepo("r", repo, {}, deps);
-  assert.deepEqual(scans, [null]);
+  assert.equal(s.problemKind, "no-main");
+  assert.notEqual(s.action, "in-sync");
+});
+
+test("syncRepo: first push of a new repo scans the whole history", (t) => {
+  const { fx, deps, repo, scans, seen } = setup(t, { pushed: false });
+  const head = fx.sh(fx.air, "rev-parse", "main");
+  const s = syncRepo("r", repo, {}, deps);
+  assert.deepEqual(scans, [head]);
+  assert.equal(seen.originMain, null);
   assert.equal(s.action, "in-sync");
-  assert.equal(fx.sh(fx.github, "rev-parse", "main"), fx.sh(fx.air, "rev-parse", "main"));
+  assert.equal(tip(fx), head);
 });
 
 test("syncRepo: live ahead requests a deploy, but not twice for the same commit", (t) => {
@@ -99,6 +205,44 @@ test("syncRepo: live ahead requests a deploy, but not twice for the same commit"
   assert.equal(s.deployRequested, sha);
   const s2 = syncRepo("r", repo, { ...s, lastLiveAttempt: sha }, deps);
   assert.equal(s2.deployRequested, undefined);
+});
+
+test("syncRepo: a new live commit after a failed attempt requests a deploy again", (t) => {
+  const { fx, deps, repo } = setup(t);
+  repo.live = true;
+  const other = fx.cloneOther();
+  const failed = fx.commit(other, "c.txt", "3", "go live");
+  fx.sh(other, "push", "-q", "origin", "main:live");
+  const s1 = syncRepo("r", repo, { lastLiveAttempt: failed }, deps);
+  assert.equal(s1.deployRequested, undefined);
+  const fix = fx.commit(other, "d.txt", "4", "fix the deploy");
+  fx.sh(other, "push", "-q", "origin", "main:live");
+  assert.equal(syncRepo("r", repo, s1, deps).deployRequested, fix);
+});
+
+test("syncRepo: live and the Air both moved is a live-diverged problem", (t) => {
+  const { fx, deps, repo } = setup(t);
+  repo.live = true;
+  const other = fx.cloneOther();
+  fx.commit(other, "x.txt", "x", "live only");
+  fx.sh(other, "push", "-q", "origin", "main:live");
+  fx.commit(fx.air, "y.txt", "y", "air only");
+  const s = syncRepo("r", repo, {}, deps);
+  assert.equal(s.problemKind, "live-diverged");
+  assert.equal(s.deployRequested, undefined);
+});
+
+test("syncRepo: a live branch deleted on GitHub is forgotten", (t) => {
+  const { fx, deps, repo } = setup(t);
+  repo.live = true;
+  const other = fx.cloneOther();
+  fx.commit(other, "c.txt", "3", "go live");
+  fx.sh(other, "push", "-q", "origin", "main:live");
+  assert.ok(syncRepo("r", repo, {}, deps).deployRequested);
+  fx.sh(other, "push", "-q", "origin", ":live");
+  const s = syncRepo("r", repo, {}, deps);
+  assert.equal(s.live, null);
+  assert.equal(s.deployRequested, undefined);
 });
 
 test("syncRepo: uncommitted files are counted", (t) => {
