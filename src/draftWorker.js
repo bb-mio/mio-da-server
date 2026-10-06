@@ -2,6 +2,7 @@
 // stream never starves the server's event loop. Invoked as:
 //   node draftWorker.js <ticketId> [thread_ts]
 require("./env");
+require("./screenshot").ensureShotDir(); // where the DA saves screenshots it wants posted (SHOT lines)
 
 const path = require("path");
 const { createHubspotClient } = require("./hubspotClient");

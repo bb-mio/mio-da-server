@@ -3,7 +3,7 @@
 // competes with the server's Socket Mode / poll event loop.
 
 const { runMioVaForTicket, extractReply, stripMarkdown, humanizeReply } = require("./mioVaRunner");
-const { extractPreviewUrls, extractClickShots, extractImpersonations, mintMagicLink, captureUrl } = require("./screenshot");
+const { extractPreviewUrls, extractClickShots, extractImpersonations, extractShots, stripShots, mintMagicLink, captureUrl } = require("./screenshot");
 const { slackifyLinks, quoteSections } = require("./format");
 const { createEvidenceLog } = require("./evidence");
 const { runReviewLoop } = require("./reviewLoop");
@@ -87,7 +87,8 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
         return { answer: again, evidence: ev2.render() };
       },
     });
-    const draft = reviewed.answer;
+    const shots = extractShots(reviewed.answer); // images the DA captured itself, posted below
+    const draft = stripShots(reviewed.answer);
     clearInterval(heartbeat); heartbeat = null;
     await slack.update({ ts: statusTs, text: `✅ *Mio DA finished* — ${steps.length} steps · ${Math.round((Date.now() - start) / 1000)}s` }).catch(() => {});
     // Save the draft so the Copy button can retrieve it; post with action buttons.
@@ -157,6 +158,18 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
         } catch (e) {
           log(`impersonation failed for audience=${imp.audience}: ${e.message}`);
           await slack.post({ thread_ts, text: `🕵️ Couldn't view as member (audience ${imp.audience}): ${String(e.message).slice(0, 120)}` }).catch(() => {});
+        }
+      }
+
+      // 4. screenshots the DA took itself (SHOT lines; impersonate-view.mjs for cross-team members)
+      for (const s of shots) {
+        try {
+          await slack.uploadImage({ path: s.path, thread_ts, title: s.caption, comment: `📸 ${s.caption}` });
+          require("fs").unlinkSync(s.path);
+          log(`shot posted: ${s.caption}`);
+        } catch (e) {
+          log(`shot failed (${s.caption}): ${e.message}`);
+          await slack.post({ thread_ts, text: `📸 Couldn't post the screenshot "${s.caption}" (${String(e.message).slice(0, 80)})` }).catch(() => {});
         }
       }
     }
