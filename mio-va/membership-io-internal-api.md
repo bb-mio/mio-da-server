@@ -289,7 +289,7 @@ When a regular hub member authenticates via `/api/hub/{id}/auth`, the response i
 - Chargebee customer ID: `AzqbmsUK1RJSVsqZ`
 - Chargebee subscription ID: `16BlUEUK1RNft1ljY`
 - Payment source ID: `pm_6oay2UK1RZ3d1nXw`
-- Affiliate auth token: `REMOVED-SECRET`
+- Affiliate auth token: `<redacted>`
 - Complete feature flags and plan limits
 - Team owner ID
 - Subscription billing cycle dates

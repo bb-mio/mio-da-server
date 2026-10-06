@@ -15,7 +15,7 @@ import json
 import time
 from urllib import request, parse
 
-TOKEN = os.environ.get('MIO_TOKEN', 'REMOVED-SECRET')
+TOKEN = os.environ['MIO_TOKEN']
 HUB_HASH = 'KrplbarR18'
 HUB_ID = 53911
 

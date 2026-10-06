@@ -1,9 +1,10 @@
+import os
 import json, subprocess, sys
 
 TOKEN_CMD = "grep -m1 '^MIO_BEARER_TOKEN=' /Users/brandon/Documents/Projects/KibanaToolUI/.env 2>/dev/null | cut -d= -f2-"
 TOKEN = subprocess.run(TOKEN_CMD, shell=True, capture_output=True, text=True).stdout.strip()
 if not TOKEN:
-    TOKEN = "REMOVED-SECRET"
+    TOKEN = os.environ['MIO_TOKEN']
 
 PAGE_ID = 397106
 PAGE_HASH = "d7GNq"

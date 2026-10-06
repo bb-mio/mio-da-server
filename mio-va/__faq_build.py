@@ -13,22 +13,7 @@ try:
 except Exception:
     pass
 if not MIO_TOKEN:
-    MIO_TOKEN = (
-        "REMOVED-SECRET"
-        "REMOVED-SECRET"
-        "REMOVED-SECRET"
-        "REMOVED-SECRET"
-        "REMOVED-SECRET"
-        "REMOVED-SECRET"
-        "REMOVED-SECRET"
-        "REMOVED-SECRET"
-        "REMOVED-SECRET"
-        "REMOVED-SECRET"
-        "REMOVED-SECRET"
-        "REMOVED-SECRET"
-        "REMOVED-SECRET"
-        "REMOVED-SECRET"
-    )
+    MIO_TOKEN = os.environ["MIO_TOKEN"]
 
 HUB  = "KrplbarR18"
 BASE = "https://app.membership.io"

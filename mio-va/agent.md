@@ -97,8 +97,8 @@ This account is **Brandon's own membership.io account** (owner id `66202`, team 
 > ⚠️ This is a long-lived owner token (full account access). If it leaks, rotate it by re-issuing from `app.membership.io`. Prefer reading it from `MIO_BEARER_TOKEN` in `KibanaToolUI/.env` if present; otherwise use the embedded value.
 
 ```bash
-MIO_TOKEN="$(grep -m1 '^MIO_BEARER_TOKEN=' /Users/brandon/Documents/Projects/KibanaToolUI/.env 2>/dev/null | cut -d= -f2-)"
-MIO_TOKEN="${MIO_TOKEN:-REMOVED-SECRET}"
+MIO_TOKEN="${MIO_TOKEN:-$(grep -m1 '^MIO_BEARER_TOKEN=' /Users/brandon/Documents/Projects/KibanaToolUI/.env 2>/dev/null | cut -d= -f2-)}"
+MIO_TOKEN="${MIO_TOKEN:?MIO_TOKEN is not set; it lives in ~/mio-da-server/.env}"
 
 api () {  # api <METHOD> <path> [curl args...]
   local method="$1" path="$2"; shift 2
@@ -133,8 +133,8 @@ A **separate membership.io account** that has a **live connected Stripe gateway*
 > ⚠️ Long-lived owner token for the secondary account. Prefer `MIO_BEARER_TOKEN_STRIPE` from `KibanaToolUI/.env`; else the embedded value. Keep the two tokens straight — never mix `$MIO_TOKEN` (primary) and `$SEC_TOKEN` (Stripe) in the same call.
 
 ```bash
-SEC_TOKEN="$(grep -m1 '^MIO_BEARER_TOKEN_STRIPE=' /Users/brandon/Documents/Projects/KibanaToolUI/.env 2>/dev/null | cut -d= -f2-)"
-SEC_TOKEN="${SEC_TOKEN:-REMOVED-SECRET}"
+SEC_TOKEN="${SEC_TOKEN:-$(grep -m1 '^MIO_BEARER_TOKEN_STRIPE=' /Users/brandon/Documents/Projects/KibanaToolUI/.env 2>/dev/null | cut -d= -f2-)}"
+SEC_TOKEN="${SEC_TOKEN:?SEC_TOKEN is not set; it lives in ~/mio-da-server/.env}"
 
 sapi () {  # secondary-account API — sapi <METHOD> <path> [curl args...]
   local method="$1" path="$2"; shift 2
