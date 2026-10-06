@@ -361,7 +361,9 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
     // forget it so the NEXT @mention re-reads the thread fresh and starts a new
     // session — don't drop the session on a transient timeout/rate-limit.
     let msg = `⚠️ Mio DA couldn't finish (${String(e.message).slice(0, 120)}).`;
-    if (resumeSession && /resume|session|not found|no conversation|no such/i.test(String(e.message))) {
+    // ...but not a launcher failure: "/bin/sh: claude: command not found" matched "not found"
+    // and wiped a live thread's session (2026-10-06).
+    if (resumeSession && /resume|session|not found|no conversation|no such/i.test(String(e.message)) && !/command not found|ENOENT|spawn /i.test(String(e.message))) {
       forgetSession();
       msg = `⚠️ I lost this thread's chat session — @mention me again and I'll pick it back up from the thread.`;
       log(`cleared dead chat session for ${thread_ts}`);
