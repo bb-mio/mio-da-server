@@ -3849,3 +3849,63 @@ Each must pass. Record results in the design doc's status line when done.
 3. Update `reference_da_security_hardening.md`: gitleaks gate on every push; per-repo deploy keys; the prompt tokens moved to `.env` (closes the "raw JWTs in the prompt" item); the DA's `GITHUB_TOKEN` can still write bb-mio repos.
 4. Update `project_mio_surface_go_server.md`: the DA's code is in `bb-mio/mio-da-server`; the Mac's `mio-surface-go-server` folder is an archive.
 5. Update the `MEMORY.md` index lines for those files.
+
+
+---
+
+## Progress log (paused 2026-10-06, about 16:30 ET; resume here)
+
+**State at pause:** the Mac clone, GitHub and the Air are all at `45602ed` in mio-da-server. The Air's 8 uncommitted live files are untouched. The backup job is NOT installed yet. Nothing on the Air runs `src/ops/` code.
+
+### Done
+- **Task 0:** baseline green (DA 396/396, sales-advisor all pass).
+- **Task 1:** gitleaks 8.30.1 (checksum OK) and git-filter-repo v2.45.0 are in `~/.local/bin` on the Air.
+- **Task 2:** gitleaks found more than the regex scan, and it MISSED the `MIO_TOKEN`/`SEC_TOKEN` prompt defaults and the split JWT in `__faq_build.py`. Treated as fake fixtures (allowlisted): `src/{secrets,codexReviewer,evidence,endpointOf}.test.js`. Not secrets (line allowlist): Claude Code's public OAuth client ID in `src/reauth.js`, and `curl -u "$VAR:"` in agent.md. Real: the prompt defaults (`MIO_TOKEN` expired 2026-09-26; `SEC_TOKEN` live until 2027-06-15), JWTs in the three demo build scripts, and an affiliate token quoted in `mio-va/membership-io-internal-api.md`. sales-advisor: no findings.
+- **Task 3 (`c83d963`):** tokens moved to the DA `.env`. The prompts prefer the env (they used to overwrite it with a Mac-only KibanaToolUI path) and fail loudly if it's missing. The API doc was redacted with CRLF kept. The DA was restarted 15:21, and the agent shell gets both tokens (verified by length only). Incident: part of the expired `MIO_TOKEN` JWT was printed into the session transcript while viewing `__faq_build.py` (it expired 09-26, so it's useless).
+- **Task 4 (`d1dc8b9` → rewritten `d522fdf`):** `.gitleaks.toml` (`[[allowlists]]`), plus launchd copies in `launchd/`.
+- **Task 5:** the scrub list was gitleaks findings plus a sweep of every commit (18 strings, including the 14 pieces of the split JWT). Rewrite verified: 148 commits each side, identical tree, gitleaks clean, 0 strings left in any revision.
+- **Task 6:** nova-tools `4acf7dd` (`.captures/`, `.claude-flow/` and `.ship-safe/` ignored; `loki-ro.mjs` allowlisted) and mio-unsubscribe `0dfd766`.
+- **Task 7:** four private repos on bb-mio, a read-write deploy key per repo, Air aliases `gh-<repo>`, GitHub host key pinned.
+- **Task 8:** pushed. The live DA folder adopted the rewritten history with `reset --keep` (uncommitted files kept), and the old objects were pruned (`66927ca` is gone). Mac clones are in `~/Documents/Projects/air/`. The Mac's sales-advisor `origin` is now GitHub. Branch protection: NOT available (bb-mio is on the free plan), so the Mac's nightly git bundles are the fallback. Rashid's invite is deferred.
+- **Batch A (Tasks 9-12):** `90ddd32`..`70fc75c`, then review fixes `c0d68d0` and `45602ed`. 42 tests (Mac 41 + 1 skipped without GITLEAKS; Air 42/42). The code-quality review found two critical bypasses of the secret gate in the plan's own code (a commit made during the scan was pushed unscanned; gitleaks exits 0 when its git log fails) and several important issues, all fixed. gitleaks now gets GitHub's reviewed `.gitleaks.toml` via `--config`, scans the git dir (8.30.1 reads `<source>/.gitleaksignore` regardless of flags), and runs with `--ignore-gitleaks-allow`. Alerts are per problem kind, and `status` runs with `--no-optional-locks`. The reviewer APPROVED it.
+
+### Next, in order
+1. **Batch A, last small fix round** (not started; the stopped agent left no changes). Then a quick re-review:
+   1. An allowlist-change hold must scan first with GitHub's rules. A leak or scan error is reported as such; only a clean scan is held as allowlist-change ("scan with GitHub's rules is clean, push by hand after reviewing the allowlist change"). Update the test at `gitSync.sync.test.js` ~85 and add a "held push also contains a token" test.
+   2. Separate kinds: `leak` (exit 99) and `scan-error`.
+   3. If `git diff`/`ls-tree` fails during the allowlist check: fail closed with kind `git` and an honest message.
+   4. If `<gitDir>/.gitleaksignore` exists, report a scan-error asking to remove it.
+   5. The "possible secret" message's manual command should use GitHub's rules: `git show origin/main:.gitleaks.toml > $TMPDIR/gl.toml; gitleaks git -c $TMPDIR/gl.toml --ignore-gitleaks-allow --redact -v --log-opts=<range> .`
+   6. Test: a first push whose head contains `.gitleaks.toml` is held (after a clean scan).
+2. **Batch B (Task 13)** with the amendments below, then install `com.mioda.git-backup`.
+3. **Batch C (Tasks 14-17)** with the amendments below. Then D (18-19), E (20, 22), F (23-25), Task 26 (Brandon: Slack app), G (27-28), H (29-30), Task 31 (Brandon: sudo), I (32), Tasks 33-35.
+
+Execution method: one fresh implementer subagent per batch, then a spec review, then a code-quality review. Give each subagent only its tasks plus the Scope and Conventions sections and these amendments.
+
+### Amendments for Batch B (Task 13); they override Task 13's code where they differ
+(these OVERRIDE the Task 13 code above where they differ)
+
+Batch A's `syncRepo` changed after review. Read the current `src/ops/gitSync.js` before writing `runOnce`. Notably:
+- It now keeps `problemKind` (fetch, scan, leak, scan-error, push, diverged, live-diverged, allowlist-change, no-main, git), `problemRuns` (consecutive runs of the same kind), and a sticky `alerted` flag. It emits the fail alert on run 2 of a kind and "back in sync" when a problem clears after an alert.
+- It scans and pushes exact SHAs, and calls `scan(p, range, originMain)`.
+
+Required changes to `runOnce`:
+1. **Crash path:** don't hand-build `{ ...prev, problem: "sync crashed: ..." }`. Factor the alert logic in `syncRepo` into an exported helper (for example `applyProblem(name, repo, prev, s, emit)`) that both `syncRepo` and the crash path use, with kind `"crash"`. A repo that crashes every run must alert on run 2 and recover like any other problem. Carry over the non-problem fields from prev (`lastPushAt`, `lastLiveAttempt`, `dirtySince`, `lastDirtyNoticeAt`).
+2. **lastLiveAttempt:** still write it to state before calling deploy (crash safety). But if deploy throws, or returns `{ busy: true }` (the deploy lock was held; Batch C's deploy will return this), put it back to its previous value and write the state again, so the live commit is retried on the next run. `deploy.js` doesn't exist until Batch C: a failed `require("./deploy")` must count as "didn't run" (log it) and must never crash the backup run.
+3. **Tests:**
+   - A busy deploy is retried on the next run.
+   - A thrown deploy is retried.
+   - A crashing repo (make `syncRepo` throw with a repo path that doesn't exist, or inject it) alerts on run 2 and recovers when it stops crashing.
+   - The other repos are still synced when one crashes.
+4. Everything else in Task 13 stands: the plist, the install, and the BACKUP.md proof in nova-tools. One change to the proof: nova-tools is the only repo where the Air commits directly in this task. Afterwards, also `git pull` the Mac clone `~/Documents/Projects/air/nova-tools` so it isn't left behind.
+
+### Amendments for Batch C (Tasks 14-17); they override the code where they differ
+(these OVERRIDE the code above where they differ)
+
+Read the current `src/ops/git.js`, `src/ops/sh.js` and `src/ops/gitSync.js` first. They changed after review.
+
+1. **Busy lock:** when the deploy lock is held, `deploy()` must return `{ ok: false, busy: true, text }`, still emitting the "another deploy is running" event. The backup job's `runOnce` relies on `busy` to retry a live deploy later. Add a test.
+2. **Fetch:** use the same fetch flags as `syncRepo` (`--quiet --prune --no-auto-maintenance origin`). Report git failures with the same "first meaningful stderr line" logic Batch A added (reuse it; export it if needed, don't copy it).
+3. **Exact SHAs (same lesson as C1 in Batch A):** resolve the target SHA once, then use that SHA for everything (the ancestry checks, `merge --ff-only <sha>`, `push origin <sha>:refs/heads/live`). Never re-read a branch name later in the run.
+4. **Dirty check:** `dirtyFiles` now uses `--no-optional-locks`. Keep using it.
+5. **Waits:** `restartAndWait` is async with injectable sleep. Nothing here may block the Ops bot's event loop. The Ops bot (later) runs deploys as a detached process, so blocking calls inside deploy.js are fine.
