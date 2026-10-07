@@ -30,3 +30,11 @@ test("restartAndWait: a job that keeps crashing (a new pid every look) never cou
   const r = await restartAndWait("svc", { lc, sleep: noSleep, waitMs: 20 });
   assert.equal(r.ok, false);
 });
+
+test("restartAndWait: a job launchd hasn't loaded is reported at once, without waiting", async () => {
+  const lc = fakeLc({ notLoaded: ["svc"] });
+  const t0 = Date.now();
+  const r = await restartAndWait("svc", { lc, sleep: noSleep, waitMs: 2000 });
+  assert.deepEqual(r, { label: "svc", ok: false, notLoaded: true });
+  assert.ok(Date.now() - t0 < 1000, "didn't wait out waitMs");
+});

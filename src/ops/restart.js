@@ -2,13 +2,14 @@
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Restart one launchd job and wait until a NEW pid has stayed up for stableMs.
-// A stopped (disabled) job is left alone. Async with an injectable sleep, so
-// waiting never blocks the caller's event loop.
+// A stopped (disabled) job is left alone; one launchd hasn't loaded is reported
+// at once (notLoaded) rather than waited for. Async with an injectable sleep,
+// so waiting never blocks the caller's event loop.
 async function restartAndWait(label, { lc, waitMs = 60000, sleep = delay, stableMs = 5000 } = {}) {
   if (lc.isDisabled(label)) return { label, ok: true, skipped: "stopped" };
   const before = lc.print(label).pid || null;
   const t0 = Date.now();
-  lc.kickstart(label);
+  if (!lc.kickstart(label)) return { label, ok: false, notLoaded: !lc.print(label).loaded };
   while (Date.now() - t0 < waitMs) {
     await sleep(1000);
     const a = lc.print(label);
