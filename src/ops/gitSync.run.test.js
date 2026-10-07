@@ -212,8 +212,9 @@ test("runOnce: a repo whose sync crashes is a problem, alerted on run 2, and rec
 
   await runOnce(opts);
   assert.equal(state().bad.problemRuns, 2);
+  assert.deepEqual(emitted, [{ agent: "da", level: "fail", text: "⚠️ bad: sync crashed: boom" }], "alerted on the second crash");
   await runOnce(opts);
-  assert.deepEqual(emitted, [{ agent: "da", level: "fail", text: "⚠️ bad: sync crashed: boom" }], "alerted once");
+  assert.equal(emitted.length, 1, "alerted once");
   assert.equal(logs.filter((l) => l.startsWith("bad problem:")).length, 1);
 
   crashing = false;
@@ -236,4 +237,27 @@ test("runOnce: the other repos are still backed up when one crashes", async (t) 
   assert.equal(tip(fx.good), head);
   assert.ok(logs.includes(`good pushed ${short(head)}`), logs.join("\n"));
   assert.equal(emitted.length, 0);
+});
+
+test("runOnce: an event that can't be written is logged, and the run still saves its state", async (t) => {
+  const { fx, logs, opts } = setup(t, ["bad"]);
+  fx.bad.commit(fx.bad.air, "a.txt", "1", "work");
+  opts.scan = () => { throw new Error("boom"); };
+  opts.emit = () => { throw new Error("EACCES: permission denied, mkdir 'events'"); };
+  await runOnce(opts);
+  await runOnce(opts); // the crash alert is due, and can't be written
+  assert.equal(state().bad.problemRuns, 2);
+  assert.ok(logs.includes("event not written: EACCES: permission denied, mkdir 'events' | ⚠️ bad: sync crashed: boom"), logs.join("\n"));
+});
+
+test("runOnce: a state file that won't parse is kept as .bad and the run starts fresh", async (t) => {
+  const { logs, opts } = setup(t);
+  const file = paths().REPOS_STATE;
+  fs.writeFileSync(file, "{ half a file");
+  t.after(() => fs.rmSync(`${file}.bad`, { force: true }));
+  const s = await runOnce(opts);
+  assert.equal(s.r.action, "in-sync");
+  assert.equal(fs.readFileSync(`${file}.bad`, "utf8"), "{ half a file");
+  assert.equal(state().r.action, "in-sync", "a good file replaces it");
+  assert.ok(logs.includes("repos-state.json didn't parse; kept it as repos-state.json.bad and started fresh"), logs.join("\n"));
 });

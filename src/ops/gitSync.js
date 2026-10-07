@@ -9,7 +9,7 @@ const path = require("path");
 const g = require("./git");
 const events = require("./events");
 const { run } = require("./sh");
-const { paths, readJson, writeJson } = require("./paths");
+const { paths, writeJson } = require("./paths");
 
 // What to do with a repo, from counts relative to origin/main.
 // remoteMissing = GitHub has no main yet (first push).
@@ -222,6 +222,30 @@ function liveNotRun(name, repo, s, sha, before, err, { emit, log }) {
 
 const logLine = (...words) => console.log(new Date().toISOString(), ...words);
 
+// An event that can't be written (say the events folder isn't writable) is
+// logged instead: it must never stop a run before the state is saved.
+const safeEmit = (emit, log) => (event) => {
+  try { return emit(event); } catch (e) {
+    log("event not written:", why(e), "|", firstLine(event.text));
+    return null;
+  }
+};
+
+// The last run's state. A file that won't parse is kept as <file>.bad, and
+// this run starts fresh (alerts may repeat once; nothing else depends on it).
+function readState(file, log) {
+  if (!fs.existsSync(file)) return {};
+  try {
+    const v = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (v && typeof v === "object" && !Array.isArray(v)) return v;
+  } catch {}
+  let kept;
+  try { fs.copyFileSync(file, `${file}.bad`); kept = `kept it as ${path.basename(file)}.bad`; }
+  catch (e) { kept = `couldn't keep a copy (${why(e)})`; }
+  log(`${path.basename(file)} didn't parse; ${kept} and started fresh`);
+  return {};
+}
+
 // One run of the backup job: sync every repo (a repo that throws never stops
 // the others), save the state, then run the live deploys it asked for.
 // deploy.js loads only when a deploy is due. Another deploy holding the lock
@@ -229,14 +253,15 @@ const logLine = (...words) => console.log(new Date().toISOString(), ...words);
 // load or throwing is retried too, but alerts and gives up (see liveNotRun).
 async function runOnce({ repos = require("./repos").REPOS, deploy, log = logLine, ...deps } = {}) {
   const file = paths().REPOS_STATE;
-  const prev = readJson(file, {});
+  const prev = readState(file, log);
+  const emit = safeEmit(deps.emit || events.emit, log);
   const next = {};
   for (const [name, repo] of Object.entries(repos)) {
     const was = prev[name] || {};
     let s;
     let crash = null;
-    try { s = syncRepo(name, repo, was, deps); }
-    catch (e) { crash = e; s = crashState(name, repo, was, e, deps); }
+    try { s = syncRepo(name, repo, was, { ...deps, emit }); }
+    catch (e) { crash = e; s = crashState(name, repo, was, e, { ...deps, emit }); }
     next[name] = s;
     if (s.lastPushAt && s.lastPushAt !== was.lastPushAt) log(name, "pushed", String(s.head).slice(0, 7));
     if (s.problemKind && s.problemRuns === 1) log(name, "problem:", crash ? `${s.problem}\n${crash.stack || crash}` : s.problem);
@@ -259,7 +284,7 @@ async function runOnce({ repos = require("./repos").REPOS, deploy, log = logLine
     } catch (e) {
       err = e;
     }
-    if (err) liveNotRun(name, repos[name], s, sha, before, err, { emit: deps.emit || events.emit, log });
+    if (err) liveNotRun(name, repos[name], s, sha, before, err, { emit, log });
     else if (r && r.busy) {
       s.lastLiveAttempt = before;
       log(name, "live deploy", short, "waits: another deploy is running; retrying next run");
