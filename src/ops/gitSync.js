@@ -162,7 +162,7 @@ function syncRepo(name, repo, prev = {}, deps = {}) {
   const t = now();
   const s = {
     checkedAt: t, problem: null, problemKind: null, lastPushAt: prev.lastPushAt ?? null,
-    lastLiveAttempt: prev.lastLiveAttempt ?? null, liveNotRun: prev.liveNotRun ?? null,
+    lastLiveAttempt: prev.lastLiveAttempt ?? null, liveNotRun: prev.liveNotRun ?? null, liveRefused: prev.liveRefused ?? null,
   };
   const problem = syncMain(repo, s, scan);
   if (problem) [s.problemKind, s.problem] = problem;
@@ -195,10 +195,19 @@ function applyProblem(name, repo, prev, s, emit) {
 function crashState(name, repo, prev, err, { now = Date.now, emit = events.emit } = {}) {
   const s = {
     checkedAt: now(), problem: `sync crashed: ${why(err)}`, problemKind: "crash",
-    lastPushAt: prev.lastPushAt ?? null, lastLiveAttempt: prev.lastLiveAttempt ?? null, liveNotRun: prev.liveNotRun ?? null,
+    lastPushAt: prev.lastPushAt ?? null, lastLiveAttempt: prev.lastLiveAttempt ?? null,
+    liveNotRun: prev.liveNotRun ?? null, liveRefused: prev.liveRefused ?? null,
     dirtySince: prev.dirtySince ?? null, lastDirtyNoticeAt: prev.lastDirtyNoticeAt ?? null,
   };
   return applyProblem(name, repo, prev, s, emit);
+}
+
+// Counts one more miss of this kind (s[key]) for the live commit sha; a new
+// commit starts over. Reset (null) once a deploy runs.
+function bump(s, key, sha) {
+  const count = (s[key] && s[key].sha === sha ? s[key].count : 0) + 1;
+  s[key] = { sha, count };
+  return count;
 }
 
 // deploy.js wouldn't load, or deploy() threw: the live deploy of sha didn't run.
@@ -206,8 +215,7 @@ function crashState(name, repo, prev, err, { now = Date.now, emit = events.emit 
 // after the third, the commit is recorded as attempted and waits until `live` moves.
 function liveNotRun(name, repo, s, sha, before, err, { emit, log }) {
   const short = sha.slice(0, 7);
-  const tries = (s.liveNotRun && s.liveNotRun.sha === sha ? s.liveNotRun.count : 0) + 1;
-  s.liveNotRun = { sha, count: tries };
+  const tries = bump(s, "liveNotRun", sha);
   if (tries === 1 && err && err.stack) log(name, "live deploy", short, "error:", err.stack);
   if (tries === 2) {
     emit({ agent: repo.agent, level: "fail", text: `⚠️ ${name}: live deploy of \`${short}\` couldn't run: ${why(err)}. One more try next run, then it waits until \`live\` moves.` });
@@ -218,6 +226,22 @@ function liveNotRun(name, repo, s, sha, before, err, { emit, log }) {
   } else {
     log(name, "live deploy", short, `didn't run ${tries} times, not retried until live moves:`, why(err));
   }
+}
+
+// deploy() refused before changing anything (not on main, uncommitted changes,
+// fetch failed, ...). It deploys on its own once that's fixed, so it's retried
+// every run with no cap. Counted in s.liveRefused; the second refusal in a row
+// alerts once, with the reason, and the log goes quiet after that.
+function liveRefused(name, repo, s, sha, before, text, { emit, log }) {
+  const short = sha.slice(0, 7);
+  const tries = bump(s, "liveRefused", sha);
+  const prefix = `${name}: not deployed, `;
+  const reason = String(text || "refused").startsWith(prefix) ? text.slice(prefix.length) : String(text || "refused");
+  if (tries === 2) {
+    emit({ agent: repo.agent, level: "fail", text: `⚠️ ${name}: live deploy of \`${short}\` is waiting: ${reason}. It will deploy on its own once that's fixed.` });
+  }
+  s.lastLiveAttempt = before;
+  if (tries <= 2) log(name, "live deploy", short, "refused, retrying next run:", reason);
 }
 
 const logLine = (...words) => console.log(new Date().toISOString(), ...words);
@@ -249,8 +273,9 @@ function readState(file, log) {
 // One run of the backup job: sync every repo (a repo that throws never stops
 // the others), save the state, then run the live deploys it asked for.
 // deploy.js loads only when a deploy is due. Another deploy holding the lock
-// (busy) is retried every run, however long it takes; deploy.js failing to
-// load or throwing is retried too, but alerts and gives up (see liveNotRun).
+// (busy) is retried every run, however long it takes, and so is a refusal
+// before anything changed (see liveRefused); deploy.js failing to load or
+// throwing is retried too, but alerts and gives up (see liveNotRun).
 async function runOnce({ repos = require("./repos").REPOS, deploy, log = logLine, ...deps } = {}) {
   const file = paths().REPOS_STATE;
   const prev = readState(file, log);
@@ -288,8 +313,10 @@ async function runOnce({ repos = require("./repos").REPOS, deploy, log = logLine
     else if (r && r.busy) {
       s.lastLiveAttempt = before;
       log(name, "live deploy", short, "waits: another deploy is running; retrying next run");
-    } else {
+    } else if (r && r.retry) liveRefused(name, repos[name], s, sha, before, r.text, { emit, log });
+    else {
       s.liveNotRun = null;
+      s.liveRefused = null;
       log(name, "live deploy", short, r && r.ok ? "done" : "failed");
     }
     writeJson(file, next);

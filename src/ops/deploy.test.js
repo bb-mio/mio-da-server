@@ -49,8 +49,72 @@ test("deploy: refuses uncommitted changes", async (t) => {
   fs.writeFileSync(path.join(fx.air, "wip.txt"), "x");
   const r = await deploy("r", opts);
   assert.equal(r.ok, false);
+  assert.equal(r.retry, true, "nothing changed: worth retrying once fixed");
   assert.match(r.text, /uncommitted/);
   assert.equal(head(fx), before);
+});
+
+// Every way deploy refuses before the merge, set up after GitHub got a new commit.
+const REFUSALS = {
+  "not on main": ({ fx }) => fx.sh(fx.air, "checkout", "-q", "-b", "side"),
+  "uncommitted changes": ({ fx }) => fs.writeFileSync(path.join(fx.air, "wip.txt"), "x"),
+  "fetch failed": ({ fx }) => fx.sh(fx.air, "remote", "set-url", "origin", path.join(fx.root, "gone.git")),
+  "diverged": ({ fx }) => fx.commit(fx.air, "b.txt", "x", "on the air"),
+  "unknown commit": ({ opts }) => { opts.targetSha = "0123456789abcdef0123456789abcdef01234567"; },
+  "older commit": ({ fx, opts }) => { // the Air already runs GitHub's latest; asked for its parent
+    fx.sh(fx.air, "pull", "-q", "--ff-only", "origin", "main");
+    opts.targetSha = fx.sh(fx.air, "rev-parse", "HEAD~1");
+  },
+};
+
+test("deploy: every refusal before the merge is retryable, and a live-branch one isn't reported", async (t) => {
+  for (const [why, arrange] of Object.entries(REFUSALS)) {
+    const ctx = setup(t);
+    ctx.pushFromOther("a.txt", "from github");
+    arrange(ctx);
+    const before = head(ctx.fx);
+    const r = await deploy("r", { ...ctx.opts, via: "live branch" });
+    assert.equal(r.ok, false, why);
+    assert.equal(r.retry, true, `${why}: ${r.text}`);
+    assert.equal(ctx.emitted.length, 0, `${why}: the backup job retries and alerts itself`);
+    assert.equal(head(ctx.fx), before, why);
+    assert.equal(ctx.lc.calls.length, 0, why);
+  }
+});
+
+test("deploy: an older commit than what's running is refused: deploy only moves forward", async (t) => {
+  const { fx, emitted, opts, pushFromOther } = setup(t);
+  const old = head(fx);
+  const sha = pushFromOther("a.txt", "x");
+  await deploy("r", opts);
+  assert.equal(head(fx), sha);
+  const r = await deploy("r", { ...opts, targetSha: old.slice(0, 7) });
+  assert.equal(r.ok, false);
+  assert.equal(r.text, `r: not deployed, \`${old.slice(0, 7)}\` is older than what's running (\`${sha.slice(0, 7)}\`). Deploy only moves forward; to roll back, \`git revert\` on GitHub, then deploy`);
+  assert.equal(emitted.at(-1).text, r.text, "a person asked for it: reported");
+  assert.equal(head(fx), sha);
+});
+
+test("deploy: a fetch that collides with the backup job's (cannot lock ref) is tried once more", async (t) => {
+  const { fx, opts, pushFromOther } = setup(t);
+  const sha = pushFromOther("a.txt", "x");
+  const refLock = path.join(fx.air, ".git", "refs", "remotes", "origin", "main.lock");
+  fs.writeFileSync(refLock, "");
+  let waits = 0;
+  opts.sleep = async () => { waits += 1; fs.rmSync(refLock, { force: true }); };
+  const r = await deploy("r", opts);
+  assert.equal(r.ok, true, r.text);
+  assert.equal(head(fx), sha);
+  assert.ok(waits >= 1);
+});
+
+test("deploy: a fetch that keeps colliding is refused with git's error line", async (t) => {
+  const { fx, opts, pushFromOther } = setup(t);
+  pushFromOther("a.txt", "x");
+  fs.writeFileSync(path.join(fx.air, ".git", "refs", "remotes", "origin", "main.lock"), "");
+  const r = await deploy("r", opts);
+  assert.equal(r.retry, true);
+  assert.match(r.text, /^r: not deployed, fetch from GitHub failed: error: cannot lock ref 'refs\/remotes\/origin\/main'/);
 });
 
 test("deploy: failing tests roll back and nothing restarts", async (t) => {

@@ -9,6 +9,8 @@ process.env.OPS_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "ops-run-"));
 test.after(() => fs.rmSync(process.env.OPS_HOME, { recursive: true, force: true }));
 const { makeFixture } = require("./gitFixture");
 const { runOnce } = require("./gitSync");
+const { deploy: realDeploy } = require("./deploy");
+const { fakeLc } = require("./fakeLc");
 const { paths, readJson, writeJson } = require("./paths");
 
 const state = () => readJson(paths().REPOS_STATE, {});
@@ -172,10 +174,59 @@ test("runOnce: the not-run count resets when a deploy runs or live moves", async
   assert.equal(emitted.length, 0, "no commit missed twice");
 });
 
+test("runOnce: a live deploy refused before anything changed is retried every run, alerting once on the 2nd refusal", async (t) => {
+  const { fx, repos, deploys, emitted, logs, opts } = setup(t);
+  const sha = goLive(t, fx.r, repos.r);
+  let refusing = true;
+  opts.deploy = async (name, o) => {
+    deploys.push(o.targetSha);
+    return refusing ? { ok: false, retry: true, text: "r: not deployed, the Air has uncommitted changes in r" } : { ok: true };
+  };
+  await runOnce(opts);
+  assert.deepEqual(state().r.liveRefused, { sha, count: 1 });
+  assert.equal(state().r.lastLiveAttempt, null, "retried next run");
+  assert.equal(emitted.length, 0, "one refusal doesn't page");
+  await runOnce(opts);
+  assert.deepEqual(emitted, [{ agent: "da", level: "fail", text: `⚠️ r: live deploy of \`${short(sha)}\` is waiting: the Air has uncommitted changes in r. It will deploy on its own once that's fixed.` }]);
+  for (let i = 0; i < 4; i++) await runOnce(opts);
+  assert.equal(deploys.length, 6, "no cap on refusals: tried every run");
+  assert.equal(emitted.length, 1, "alerted once");
+  assert.equal(state().r.lastLiveAttempt, null);
+  assert.deepEqual(logs.filter((l) => l.includes("refused")), [
+    `r live deploy ${short(sha)} refused, retrying next run: the Air has uncommitted changes in r`,
+    `r live deploy ${short(sha)} refused, retrying next run: the Air has uncommitted changes in r`,
+  ], "logged twice, then quiet");
+
+  refusing = false;
+  await runOnce(opts);
+  assert.equal(state().r.lastLiveAttempt, sha);
+  assert.equal(state().r.liveRefused, null, "reset once it ran");
+  await runOnce(opts);
+  assert.equal(deploys.length, 7, "done once it ran");
+});
+
+test("runOnce + deploy: a live deploy refused for uncommitted changes goes out once they're gone", async (t) => {
+  const { fx, repos, emitted, opts } = setup(t);
+  const f = fx.r;
+  const sha = goLive(t, f, repos.r);
+  Object.assign(repos.r, { test: null, restart: [] });
+  opts.deploy = (name, o) => realDeploy(name, { repos, agents: {}, emit: opts.emit, lc: fakeLc(), sleep: async () => {}, ...o });
+  fs.writeFileSync(path.join(f.air, "scratch.txt"), "editing");
+  await runOnce(opts);
+  assert.notEqual(f.sh(f.air, "rev-parse", "HEAD"), sha);
+  assert.equal(state().r.lastLiveAttempt, null);
+  fs.unlinkSync(path.join(f.air, "scratch.txt"));
+  await runOnce(opts);
+  assert.equal(f.sh(f.air, "rev-parse", "HEAD"), sha, "deployed on its own");
+  assert.equal(state().r.lastLiveAttempt, sha);
+  assert.equal(emitted.length, 1, "only the deploy's own report, not the refusal");
+  assert.match(emitted[0].text, /^✅ Deployed `[0-9a-f]{7}` to r \(live branch, by Fixture\)/);
+});
+
 test("runOnce: a repo whose sync crashes is a problem, alerted on run 2, and recovers like any other", async (t) => {
   const { fx, repos, emitted, logs, opts } = setup(t, ["bad"]);
   const f = fx.bad;
-  writeJson(paths().REPOS_STATE, { bad: { lastLiveAttempt: "feedface", liveNotRun: { sha: "feedface", count: 1 }, lastDirtyNoticeAt: 1 } });
+  writeJson(paths().REPOS_STATE, { bad: { lastLiveAttempt: "feedface", liveNotRun: { sha: "feedface", count: 1 }, liveRefused: { sha: "feedface", count: 2 }, lastDirtyNoticeAt: 1 } });
   fs.writeFileSync(path.join(f.air, "wip.txt"), "uncommitted");
   f.commit(f.air, "a.txt", "1", "pushed before the crashes");
   await runOnce(opts);
@@ -184,6 +235,7 @@ test("runOnce: a repo whose sync crashes is a problem, alerted on run 2, and rec
   assert.ok(before.dirtySince);
   assert.equal(before.lastLiveAttempt, "feedface");
   assert.deepEqual(before.liveNotRun, { sha: "feedface", count: 1 });
+  assert.deepEqual(before.liveRefused, { sha: "feedface", count: 2 });
   assert.equal(before.lastDirtyNoticeAt, 1);
 
   let crashing = true;
@@ -194,7 +246,7 @@ test("runOnce: a repo whose sync crashes is a problem, alerted on run 2, and rec
   assert.equal(s1.problemKind, "crash");
   assert.equal(s1.problem, "sync crashed: boom");
   assert.equal(s1.problemRuns, 1);
-  const kept = ({ lastPushAt, lastLiveAttempt, liveNotRun, dirtySince, lastDirtyNoticeAt }) => ({ lastPushAt, lastLiveAttempt, liveNotRun, dirtySince, lastDirtyNoticeAt });
+  const kept = ({ lastPushAt, lastLiveAttempt, liveNotRun, liveRefused, dirtySince, lastDirtyNoticeAt }) => ({ lastPushAt, lastLiveAttempt, liveNotRun, liveRefused, dirtySince, lastDirtyNoticeAt });
   assert.deepEqual(kept(s1), kept(before), "what the last run knew is kept");
   assert.equal(emitted.length, 0, "one crash doesn't page");
   assert.ok(logs.some((l) => l.startsWith("bad problem: sync crashed: boom\nError: boom\n    at ")), "the stack is logged once");

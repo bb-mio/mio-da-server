@@ -59,6 +59,10 @@ async function deploy(name, opts = {}) {
     try { emit({ agent: repo.agent, level, text }); } catch (e) { console.error(`${name}: report not written: ${why(e)}`); }
     return { ok: level !== "fail", text };
   };
+  // Refused before anything changed: worth retrying once the cause is fixed. The
+  // backup job retries a live-branch deploy every run and alerts on its own, so
+  // that one isn't reported here (it would repeat every 2 minutes).
+  const refuse = (text) => (via === "live branch" ? { ok: false, retry: true, text } : { ...say("fail", text), retry: true });
 
   const lock = acquire(`deploy ${name}`);
   if (!lock.ok) {
@@ -72,10 +76,15 @@ async function deploy(name, opts = {}) {
   let checked = null; // the commit, once it passed them
   try {
     const p = repo.path;
-    if (g.branch(p) !== "main") return say("fail", `${name}: not deployed, the Air isn't on main`);
-    if (g.dirtyFiles(p).length) return say("fail", `${name}: not deployed, the Air has uncommitted changes in ${name}`);
-    const f = g.git(p, ["fetch", "--quiet", "--prune", "--no-auto-maintenance", "origin"], { timeoutMs: 60000 });
-    if (f.code !== 0) return say("fail", `${name}: not deployed, fetch from GitHub failed: ${gitError(f.err)}`);
+    if (g.branch(p) !== "main") return refuse(`${name}: not deployed, the Air isn't on main`);
+    if (g.dirtyFiles(p).length) return refuse(`${name}: not deployed, the Air has uncommitted changes in ${name}`);
+    const fetch = () => g.git(p, ["fetch", "--quiet", "--prune", "--no-auto-maintenance", "origin"], { timeoutMs: 60000 });
+    let f = fetch();
+    if (f.code !== 0 && /cannot lock ref/i.test(f.err)) { // the backup job fetching at the same moment
+      await sleep(2000);
+      f = fetch();
+    }
+    if (f.code !== 0) return refuse(`${name}: not deployed, fetch from GitHub failed: ${gitError(f.err)}`);
 
     // Every ref is read once, here. From now on only these SHAs are used, so a
     // fetch or push landing mid-deploy can't change what's checked, merged or pushed.
@@ -83,13 +92,19 @@ async function deploy(name, opts = {}) {
     const liveTip = repo.live ? g.rev(p, "origin/live") : null;
     const target = targetSha ? g.rev(p, targetSha) : originMain;
     const prev = g.rev(p, "HEAD");
-    if (!target) return say("fail", `${name}: not deployed, ${targetSha ? `unknown commit ${targetSha}` : "GitHub has no main"}`);
+    if (!target) return refuse(`${name}: not deployed, ${targetSha ? `unknown commit ${targetSha}` : "GitHub has no main"}`);
     const within = (tip) => Boolean(tip) && g.isAncestor(p, target, tip);
-    if (!within(originMain) && !within(liveTip)) return say("fail", `${name}: not deployed, \`${short(target)}\` isn't on GitHub`);
+    if (!within(originMain) && !within(liveTip)) return refuse(`${name}: not deployed, \`${short(target)}\` isn't on GitHub`);
     if (target === prev) return say("info", `${name}: already running \`${short(prev)}\`, nothing to deploy`);
-    if (g.isAncestor(p, target, prev)) return say("info", `${name}: already running \`${short(prev)}\`, which includes \`${short(target)}\`; nothing to deploy`);
+    if (g.isAncestor(p, target, prev)) {
+      if (targetSha) {
+        return refuse(`${name}: not deployed, \`${short(target)}\` is older than what's running (\`${short(prev)}\`). Deploy only moves forward; to roll back, \`git revert\` on GitHub, then deploy`);
+      }
+      // GitHub's main is behind the Air: the backup job pushes the Air's commits within minutes.
+      return say("info", `${name}: already running \`${short(prev)}\`, which includes \`${short(target)}\`; nothing to deploy`);
+    }
     if (!g.isAncestor(p, prev, target)) {
-      return say("fail", `${name}: not deployed, the Air has commits GitHub doesn't. On the Air: \`cd ~/${name} && git pull --rebase\`, then deploy again`);
+      return refuse(`${name}: not deployed, the Air has commits GitHub doesn't. On the Air: \`cd ~/${name} && git pull --rebase\`, then deploy again`);
     }
 
     const changed = g.changedFiles(p, prev, target);
@@ -114,7 +129,7 @@ async function deploy(name, opts = {}) {
     };
 
     const m = g.git(p, ["merge", "--ff-only", "--quiet", target]);
-    if (m.code !== 0) return say("fail", `${name}: not deployed, fast-forward failed: ${gitError(m.err)}`);
+    if (m.code !== 0) return refuse(`${name}: not deployed, fast-forward failed: ${gitError(m.err)}`);
     undo = (e) => notDeployed(`the deploy crashed (${why(e)})`);
     if (lockChanged) {
       const i = npmInstall(p);
