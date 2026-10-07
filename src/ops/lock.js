@@ -15,6 +15,19 @@ function alive(pid) {
 const bootedAt = () => Date.now() - os.uptime() * 1000;
 const stale = (held) => !held || !alive(held.pid) || Date.parse(held.at) < bootedAt() - 60000;
 
+// Move away the lock whose contents were judged stale. Only one rename of the
+// file can win; if what was moved isn't what was judged (another taker got
+// there first and took the lock), put it back. True if the stale lock is gone.
+function takeOver(file, seen) {
+  const aside = `${file}.stale.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+  try { fs.renameSync(file, aside); } catch (e) { if (e.code === "ENOENT") return true; throw e; }
+  let moved = null;
+  try { moved = fs.readFileSync(aside, "utf8"); } catch {}
+  if (moved !== seen) { try { fs.linkSync(aside, file); } catch {} }
+  try { fs.unlinkSync(aside); } catch {}
+  return moved === seen;
+}
+
 function acquire(what, { file = paths().DEPLOY_LOCK } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const body = JSON.stringify({ pid: process.pid, what, at: new Date().toISOString() });
@@ -22,17 +35,19 @@ function acquire(what, { file = paths().DEPLOY_LOCK } = {}) {
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, body, { mode: 0o600 });
   try {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       try {
         fs.linkSync(tmp, file);
         const release = () => { try { if (fs.readFileSync(file, "utf8") === body) fs.unlinkSync(file); } catch {} };
         return { ok: true, release };
       } catch (e) {
         if (e.code !== "EEXIST") throw e;
+        let seen = null;
+        try { seen = fs.readFileSync(file, "utf8"); } catch { continue; } // released meanwhile
         let held = null;
-        try { held = JSON.parse(fs.readFileSync(file, "utf8")); } catch {}
+        try { held = JSON.parse(seen); } catch {}
         if (!stale(held)) return { ok: false, heldBy: held };
-        try { fs.unlinkSync(file); } catch {}
+        takeOver(file, seen);
       }
     }
     return { ok: false, heldBy: null };
@@ -41,4 +56,4 @@ function acquire(what, { file = paths().DEPLOY_LOCK } = {}) {
   }
 }
 
-module.exports = { acquire };
+module.exports = { acquire, takeOver };

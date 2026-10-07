@@ -3,7 +3,8 @@ const assert = require("node:assert");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { acquire } = require("./lock");
+const { spawn } = require("child_process");
+const { acquire, takeOver } = require("./lock");
 
 const tmpLock = (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ops-lock-"));
@@ -51,4 +52,43 @@ test("lock: release leaves a lock someone else holds alone", (t) => {
   fs.writeFileSync(file, JSON.stringify({ pid: process.pid, what: "someone else" }));
   a.release();
   assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).what, "someone else");
+});
+
+test("lock: a taker that judged an old lock stale doesn't remove the lock another taker just took", (t) => {
+  const file = tmpLock(t);
+  const stale = JSON.stringify({ pid: 999999, what: "crashed deploy" });
+  fs.writeFileSync(file, stale);
+  // Taker B read `stale` and judged it dead; before B acts, taker A takes over.
+  const a = acquire("deploy a", { file });
+  assert.equal(a.ok, true);
+  const mine = fs.readFileSync(file, "utf8");
+  assert.equal(takeOver(file, stale), false, "B finds a different lock and puts it back");
+  assert.equal(fs.readFileSync(file, "utf8"), mine, "A's lock is untouched");
+  assert.equal(acquire("deploy b", { file }).ok, false);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ["deploy.lock"], "nothing left aside");
+  fs.writeFileSync(file, stale);
+  assert.equal(takeOver(file, stale), true, "the stale lock itself is moved away");
+  assert.equal(fs.existsSync(file), false);
+});
+
+test("lock: two processes taking over the same stale lock at once: exactly one wins", async (t) => {
+  const file = tmpLock(t);
+  const script = `const { acquire } = require(${JSON.stringify(path.join(__dirname, "lock.js"))});
+    const until = Number(process.argv[2]);
+    while (Date.now() < until) {} // start together
+    const r = acquire("taker", { file: ${JSON.stringify(file)} });
+    console.log(r.ok ? "ok" : "busy");
+    setTimeout(() => {}, 400); // hold it (alive) while the other one tries`;
+  for (let round = 0; round < 5; round++) {
+    fs.writeFileSync(file, JSON.stringify({ pid: 999999, what: "crashed deploy" }));
+    const until = String(Date.now() + 300);
+    const outs = await Promise.all([0, 1].map(() => new Promise((resolve) => {
+      const c = spawn(process.execPath, ["-e", script, until], { stdio: ["ignore", "pipe", "inherit"] });
+      let out = "";
+      c.stdout.on("data", (d) => { out += d; });
+      c.on("close", () => resolve(out.trim()));
+    })));
+    assert.deepEqual(outs.sort(), ["busy", "ok"], `round ${round}`);
+    fs.rmSync(file, { force: true });
+  }
 });
