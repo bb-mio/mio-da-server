@@ -129,6 +129,20 @@ macOS user, which is out of scope.
 
 ## 3. #mio-agent-logs and Mio Agent Ops
 
+> **REVISED 2026-10-07 (Brandon). This section's "Mio Agent Ops" app is cancelled.**
+>
+> **Each app owns its own monitor:** the DA bot posts and edits the DA's status message, with the Air's host lines folded in. The TME Support Assistant posts and edits its own. The Success Assistant joins later.
+>
+> **How it works:**
+> - A token-less engine (`com.mioda.ops`, `src/ops/engine.js`) computes every app's status each minute and writes `~/.mioda-ops/status/<agent>.json`. The file holds the rendered blocks, the allowed user IDs and the watcher.
+> - Each app's small publisher posts and edits its own message, posts its own events as thread replies, and handles its own buttons.
+> - **Buttons are Restart and Deploy latest only**; Stop/Start is dropped.
+> - **The apps watch each other:** when one is down, the other posts the alert in its thread.
+> - If the engine stalls, each app's message says so.
+> - The DA's publisher is loaded by one line in `src/index.js`, committed on its own while the uncommitted Success work stays as it is.
+>
+> The original text below is kept for history.
+
 **Mio Agent Ops:** a new Slack app (manifest in the repo, created by Brandon),
 Socket Mode, scopes limited to posting and editing messages plus the app-level
 connection token. No history scopes, no user token. It runs as its own launchd

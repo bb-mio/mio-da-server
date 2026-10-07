@@ -3925,3 +3925,6 @@ Read the current `src/ops/git.js`, `src/ops/sh.js` and `src/ops/gitSync.js` firs
 - **Permissions:** Brandon switched to manual mode after auto mode blocked a subagent's Air pull. Air pulls are fine when he approves them.
 - **Security follow-up:** `data/srch_repo/.git/config` on the Air embeds `GITHUB_TOKEN` in its remote URL (same as the DA `.env`). Clean it up when that token is rotated.
 - **Next:** Batch E (heartbeats plus the first real deploy, of sales-advisor via `live`), then F, Task 26 (Brandon), G, H, Task 31 (Brandon), I (restore without tokens: blank `.env` files plus a checklist), 33-35.
+- **Batch E** `950e3be`, `6fb0b5b`, plus sales-advisor `e4e1329`, `6cc8b42`: heartbeat files. These were the first two real deploys via `live`, each back up in 6 s.
+- **Batch F** `cd69ee3`..`a42f0c9`, plus sales-advisor `0f220b2` (the third live deploy): status snapshots, rendering and collectors, with the reconnect grace based on `since`, `critical` DA services, and hourly rounding.
+- **MONITOR REDESIGN (Brandon, 2026-10-07):** no separate Slack app. Each app posts its own status, the apps watch each other, and Stop/Start is dropped. The DA gets a surgical `index.js` loader line. This replaces Tasks 26-28; see the design doc's Part 3 revision. Brandon invites `@membership.io_da` and `@TME Support Assistant` to `#mio-agent-logs`.
