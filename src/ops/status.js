@@ -32,8 +32,10 @@ function dur(ms) {
   return `${Math.floor(h / 24)}d ${h % 24}h`;
 }
 const hhmm = (t) => new Date(t).toLocaleTimeString("en-US", { timeZone: "America/Toronto", hour: "numeric", minute: "2-digit" });
-// A time of day, plus how long ago once that alone is ambiguous (over a day).
-const when = (t, now) => `${hhmm(t)}${now - t > 864e5 ? ` (${dur(now - t)} ago)` : ""}`;
+// A time of day, plus how long ago when it isn't today (in Toronto), where the
+// time alone reads as later today.
+const day = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/Toronto" });
+const when = (t, now) => `${hhmm(t)}${day(t) !== day(now) ? ` (${dur(now - t)} ago)` : ""}`;
 const secs = (ms) => `${Math.max(0, Math.round(ms / 1000))}s`;
 
 function serviceLine(name, info, { disabled, now, startedAt } = {}) {
@@ -44,8 +46,10 @@ function serviceLine(name, info, { disabled, now, startedAt } = {}) {
 }
 
 // lastRunAt is the job's log file's mtime: the last run that wrote something.
+// launchd keeps no last-run time, and quiet runs (deploy-watch every 5 minutes)
+// write nothing, so the line says "logged", not "ran".
 function scheduledLine(name, info, { lastRunAt, now }) {
-  const ran = lastRunAt ? `last ran ${when(lastRunAt, now)}` : "hasn't run yet";
+  const ran = lastRunAt ? `last logged ${when(lastRunAt, now)}` : "nothing logged yet";
   if (!info || !info.loaded) return { level: "degraded", line: `🟡 ${name} not loaded` };
   const code = String(info.lastExit || "").trim();
   if (code && !/^0\b/.test(code) && !/never/.test(code)) return { level: "degraded", line: `🟡 ${name} last run failed (exit ${code}), ${ran}` };
@@ -248,7 +252,7 @@ function buttonsFor(s) {
 }
 
 function renderAgent(s) {
-  const head = `${DOT[s.level]} *${s.title}*${s.level === "stopped" && s.stoppedBy ? ` · stopped by ${esc(s.stoppedBy.by)} ${hhmm(s.stoppedBy.at)}` : ""}`;
+  const head = `${DOT[s.level]} *${s.title}*${s.level === "stopped" && s.stoppedBy ? ` · stopped by ${esc(s.stoppedBy.by)} ${when(s.stoppedBy.at, s.checkedAt)}` : ""}`;
   const blocks = [{ type: "section", text: { type: "mrkdwn", text: [head, ...s.lines].join("\n").slice(0, 3000) } }];
   const actions = buttonsFor(s);
   if (actions.length) blocks.push({ type: "actions", block_id: `ops_${s.key}`, elements: actions });

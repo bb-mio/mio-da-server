@@ -42,6 +42,14 @@ test("status: scheduledLine flags a failed last run, accepts never-exited", () =
   assert.equal(scheduledLine("j", { loaded: true, lastExit: "0" }, { lastRunAt: NOW - 60e3, now: NOW }).level, "up");
 });
 
+test("status: a scheduled job's time says 'ago' when it wasn't today in Toronto", () => {
+  // NOW is 11:00 AM in Toronto.
+  const ok = { loaded: true, lastExit: "0" };
+  assert.equal(scheduledLine("j", ok, { lastRunAt: NOW - 60 * 60e3, now: NOW }).line, "▫️ j last logged 10:00 AM");
+  assert.equal(scheduledLine("j", ok, { lastRunAt: NOW - 18 * 3600e3, now: NOW }).line, "▫️ j last logged 5:00 PM (18h 0m ago)");
+  assert.equal(scheduledLine("j", ok, { lastRunAt: null, now: NOW }).line, "▫️ j nothing logged yet");
+});
+
 test("status: repoLine", () => {
   assert.match(repoLine("r", tmeRepo()).line, /backed up/);
   assert.match(repoLine("r", tmeRepo({ behind: 2 })).line, /2 commit\(s\) on GitHub not deployed/);
