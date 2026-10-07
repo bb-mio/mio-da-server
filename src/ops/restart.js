@@ -1,0 +1,24 @@
+"use strict";
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Restart one launchd job and wait until a NEW pid has stayed up for stableMs.
+// A stopped (disabled) job is left alone. Async with an injectable sleep, so
+// waiting never blocks the caller's event loop.
+async function restartAndWait(label, { lc, waitMs = 60000, sleep = delay, stableMs = 5000 } = {}) {
+  if (lc.isDisabled(label)) return { label, ok: true, skipped: "stopped" };
+  const before = lc.print(label).pid || null;
+  const t0 = Date.now();
+  lc.kickstart(label);
+  while (Date.now() - t0 < waitMs) {
+    await sleep(1000);
+    const a = lc.print(label);
+    if (a.state === "running" && a.pid && a.pid !== before) {
+      await sleep(stableMs);
+      const b = lc.print(label);
+      if (b.state === "running" && b.pid === a.pid) return { label, ok: true, secs: Math.max(1, Math.round((Date.now() - t0) / 1000)) };
+    }
+  }
+  return { label, ok: false };
+}
+
+module.exports = { restartAndWait, delay };
