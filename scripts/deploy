@@ -1,0 +1,5 @@
+#!/bin/bash
+# Deploy an Air repo: ~/bin/deploy <repo>[@sha] ...   (src/ops/deploy.js)
+# From anywhere: ssh mio-air-ts '~/bin/deploy sales-advisor'
+export PATH="$HOME/.local/node/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+exec node "$HOME/mio-da-server/src/ops/deploy.js" "$@"
