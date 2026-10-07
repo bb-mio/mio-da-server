@@ -1699,6 +1699,7 @@ async function main() {
 
 
       await boltApp.start();
+      try { require("./ops/publisher").start({ app: boltApp, log }); } catch (e) { log("ops publisher failed to start: " + e.message); }
       log("Run DA button listener active (Socket Mode)");
     } catch (e) {
       log("Socket Mode button listener failed to start: " + e.message);
