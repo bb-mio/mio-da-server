@@ -16,7 +16,9 @@ Goals:
 
 1. Code lives on GitHub (private repos under **bb-mio**); the Air keeps hosting
    and running it.
-2. Secrets and state that must not go to GitHub get their own offsite copy.
+2. Non-secret state that must not go to GitHub (the DA database, data,
+   uncommitted code) gets its own offsite copy. Tokens and logins are never
+   copied anywhere: on a new host they are added by hand (revised 2026-10-07).
 3. Code can be pushed and deployed without logging into the Air. Rashid deploys
    the TME Support Assistant without an account on the Air, which replaces the
    pending Tailscale SSH maintainer plan.
@@ -29,7 +31,7 @@ Goals:
 |---|---|
 | Repo layout | Four separate private repos, created in place. One repo was rejected: GitHub permissions are per repo, so Rashid would see everything, and services would need path changes. |
 | Rashid's access | Collaborator on `bb-mio/sales-advisor` only. |
-| Secrets and DB | The Mac pulls a nightly copy over SSH. Nothing secret goes to GitHub. |
+| Secrets and DB | The Mac pulls a nightly copy of the DB and other non-secret state over SSH. **Revised 2026-10-07:** tokens and logins are not backed up at all; on a new host they are added by hand from a names-only checklist. Nothing secret goes to GitHub. |
 | Tailscale concern | Source was general advice. Drop the Rashid SSH plan and lock SSH down to key-only for Brandon. Leave the unsubscribe Funnel alone (its links are in sent emails). |
 | Sync | Automatic push from the Air, manual deploy. |
 | Rashid deploys | Yes, through a `live` branch or a Slack button. No login on the Air. |
@@ -199,11 +201,21 @@ stays where it is. The exact list is inventoried during the build.
 over `ssh mio-air`, falling back to `mio-air-ts`, copy into
 `~/Backups/mio-air/YYYY-MM-DD/` (mode 700, keep 14 days):
 
-- the three `.env` files, `egress-proxy/certs/`, `~/.mioda-home`, and the
-  git-ignored secret files nova-tools needs (exact list inventoried in the build)
 - a `state.db` snapshot made with SQLite `.backup` (consistent under WAL), the
-  rest of `data/` except `server.log`, and `mio-unsubscribe/queue/`
+  rest of `data/` except `server.log`, `watch/` (cached customer screencasts),
+  `srch_repo/` (a re-cloneable searchie clone) and `zapier-session.json` (a
+  login), plus `mio-unsubscribe/queue/`
 - a `git bundle --all` of each repo (history independent of GitHub)
+- every repo's uncommitted and untracked files (`uncommitted/`, with a manifest)
+- the `com.mioda.*` launchd plists and `.ssh/config` (aliases only)
+- `env-keys/`: the variable NAMES each `.env` needs (never values), plus the
+  list of login files a new host must recreate
+
+**No tokens, credentials or logins** (Brandon, 2026-10-07): no `.env`, egress
+certs, Nova cookies, Claude logins or `loki.env`. Everything is staged in a
+temp folder on the Air and scanned with gitleaks before it is packed. A
+finding aborts the run, and the Mac checks that none of those names appear.
+`~/Backups` is excluded from Time Machine.
 
 The Mac has FileVault on (707 GB free on 2026-10-06), so no extra encryption.
 On success the job writes a timestamp to the Air for the Air status message. If
@@ -211,12 +223,15 @@ the Air is unreachable, a macOS notification. The Air holds no credential for
 the backup location, so a compromised Air cannot delete it.
 
 **Restore kit (`RESTORE.md` + `restore.sh` in mio-da-server):** install Node to
-`~/.local/node`, clone the four repos, copy secrets and state from the newest
-backup folder, install each repo's `ops/launchd/` jobs, start the services.
+`~/.local/node`, clone the four repos, copy the state and uncommitted files from
+the newest backup folder, create blank `.env` files from `env-keys/` and print
+the checklist of tokens and logins to add by hand, install the launchd jobs,
+and start the services only once every `.env` is filled in.
 
 **Restore test:** once, into a scratch folder on the Mac, with every service
-**off** (two live copies would double-post). Passes when every repo clones,
-every expected secret is present, the DB snapshot opens, and `npm test` passes.
+**off** (two live copies would double-post). Passes when every repo clones, the
+blank `.env` files list every expected key, the DB snapshot opens, and
+`npm test` passes.
 
 ## 5. Security
 

@@ -3909,3 +3909,19 @@ Read the current `src/ops/git.js`, `src/ops/sh.js` and `src/ops/gitSync.js` firs
 3. **Exact SHAs (same lesson as C1 in Batch A):** resolve the target SHA once, then use that SHA for everything (the ancestry checks, `merge --ff-only <sha>`, `push origin <sha>:refs/heads/live`). Never re-read a branch name later in the run.
 4. **Dirty check:** `dirtyFiles` now uses `--no-optional-locks`. Keep using it.
 5. **Waits:** `restartAndWait` is async with injectable sleep. Nothing here may block the Ops bot's event loop. The Ops bot (later) runs deploys as a detached process, so blocking calls inside deploy.js are fine.
+
+### Progress, 2026-10-07
+- **Batch A** final round `114b4e2`: allowlist holds scan first; separate `leak`/`scan-error` kinds; `.git/.gitleaksignore` guard. Approved.
+- **Batch B** `1ac7a34`: `runOnce`, crash kind, live-deploy retry rules. `com.mioda.git-backup` is INSTALLED on the Air (every 120 s) and auto-pushed nova-tools `14141b2` as proof. Git identity set locally in the three new repos on the Air.
+- **Batch C** `33405f2`..`e437b0a`:
+  - lock (stale-pid and pre-boot takeover), launchctl, restart-and-wait, `deploy.js`, and `~/bin/deploy` on the Air
+  - `live` on sales-advisor = d13731b
+  - after review: a failed restart rolls back; deploy moves forward only; refusals before the merge are retried (`liveRefused`); `liveNotRun` alerts once
+  - No real deploy has run yet.
+- **Batch D** `28ae9fa`..`e0e51d2`: the nightly Mac copy `com.brandon.air-backup` is INSTALLED on the Mac (12:30 daily).
+  - **Brandon's rule (2026-10-07): no tokens or logins in any backup.** Tokens are added by hand on a new host from `env-keys/`.
+  - The archive is staged and gitleaks-scanned on the Air. It holds `state.db`, `data` (minus `watch`, `srch_repo` and `zapier-session.json`), the queue, bundles, `uncommitted/` (today the DA's 8 live Success files), plists and `.ssh/config`.
+  - `~/Backups` is excluded from Time Machine. The token-bearing archive from the morning of 2026-10-07 was replaced.
+- **Permissions:** Brandon switched to manual mode after auto mode blocked a subagent's Air pull. Air pulls are fine when he approves them.
+- **Security follow-up:** `data/srch_repo/.git/config` on the Air embeds `GITHUB_TOKEN` in its remote URL (same as the DA `.env`). Clean it up when that token is rotated.
+- **Next:** Batch E (heartbeats plus the first real deploy, of sales-advisor via `live`), then F, Task 26 (Brandon), G, H, Task 31 (Brandon), I (restore without tokens: blank `.env` files plus a checklist), 33-35.
