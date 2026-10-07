@@ -160,7 +160,10 @@ function syncMain(repo, s, scan) {
 function syncRepo(name, repo, prev = {}, deps = {}) {
   const { now = Date.now, emit = events.emit, scan = gitleaksScan } = deps;
   const t = now();
-  const s = { checkedAt: t, problem: null, problemKind: null, lastPushAt: prev.lastPushAt ?? null, lastLiveAttempt: prev.lastLiveAttempt ?? null };
+  const s = {
+    checkedAt: t, problem: null, problemKind: null, lastPushAt: prev.lastPushAt ?? null,
+    lastLiveAttempt: prev.lastLiveAttempt ?? null, liveNotRun: prev.liveNotRun ?? null,
+  };
   const problem = syncMain(repo, s, scan);
   if (problem) [s.problemKind, s.problem] = problem;
 
@@ -192,18 +195,38 @@ function applyProblem(name, repo, prev, s, emit) {
 function crashState(name, repo, prev, err, { now = Date.now, emit = events.emit } = {}) {
   const s = {
     checkedAt: now(), problem: `sync crashed: ${why(err)}`, problemKind: "crash",
-    lastPushAt: prev.lastPushAt ?? null, lastLiveAttempt: prev.lastLiveAttempt ?? null,
+    lastPushAt: prev.lastPushAt ?? null, lastLiveAttempt: prev.lastLiveAttempt ?? null, liveNotRun: prev.liveNotRun ?? null,
     dirtySince: prev.dirtySince ?? null, lastDirtyNoticeAt: prev.lastDirtyNoticeAt ?? null,
   };
   return applyProblem(name, repo, prev, s, emit);
+}
+
+// deploy.js wouldn't load, or deploy() threw: the live deploy of sha didn't run.
+// Counted per live commit in s.liveNotRun. The second try in a row alerts once;
+// after the third, the commit is recorded as attempted and waits until `live` moves.
+function liveNotRun(name, repo, s, sha, before, err, { emit, log }) {
+  const short = sha.slice(0, 7);
+  const tries = (s.liveNotRun && s.liveNotRun.sha === sha ? s.liveNotRun.count : 0) + 1;
+  s.liveNotRun = { sha, count: tries };
+  if (tries === 1 && err && err.stack) log(name, "live deploy", short, "error:", err.stack);
+  if (tries === 2) {
+    emit({ agent: repo.agent, level: "fail", text: `⚠️ ${name}: live deploy of \`${short}\` couldn't run: ${why(err)}. One more try next run, then it waits until \`live\` moves.` });
+  }
+  if (tries < 3) {
+    s.lastLiveAttempt = before;
+    log(name, "live deploy", short, "didn't run, retrying next run:", why(err));
+  } else {
+    log(name, "live deploy", short, `didn't run ${tries} times, not retried until live moves:`, why(err));
+  }
 }
 
 const logLine = (...words) => console.log(new Date().toISOString(), ...words);
 
 // One run of the backup job: sync every repo (a repo that throws never stops
 // the others), save the state, then run the live deploys it asked for.
-// deploy.js loads only when a deploy is due; if it can't load, throws, or
-// finds another deploy running, the attempt is taken back and retried next run.
+// deploy.js loads only when a deploy is due. Another deploy holding the lock
+// (busy) is retried every run, however long it takes; deploy.js failing to
+// load or throwing is retried too, but alerts and gives up (see liveNotRun).
 async function runOnce({ repos = require("./repos").REPOS, deploy, log = logLine, ...deps } = {}) {
   const file = paths().REPOS_STATE;
   const prev = readJson(file, {});
@@ -229,15 +252,22 @@ async function runOnce({ repos = require("./repos").REPOS, deploy, log = logLine
     writeJson(file, next); // saved first: a deploy that takes this process down isn't retried forever
     const by = g.git(repos[name].path, ["log", "-1", "--format=%an", sha]).out || "unknown";
     log(name, "live deploy", short);
-    let ran = false;
+    let r;
+    let err = null;
     try {
-      const r = await (deploy || require("./deploy").deploy)(name, { targetSha: sha, via: "live branch", by });
-      if (r && r.busy) log(name, "live deploy", short, "waits: another deploy is running; retrying next run");
-      else { ran = true; log(name, "live deploy", short, r && r.ok ? "done" : "failed"); }
+      r = await (deploy || require("./deploy").deploy)(name, { targetSha: sha, via: "live branch", by });
     } catch (e) {
-      log(name, "live deploy", short, "didn't run, retrying next run:", why(e));
+      err = e;
     }
-    if (!ran) { s.lastLiveAttempt = before; writeJson(file, next); }
+    if (err) liveNotRun(name, repos[name], s, sha, before, err, { emit: deps.emit || events.emit, log });
+    else if (r && r.busy) {
+      s.lastLiveAttempt = before;
+      log(name, "live deploy", short, "waits: another deploy is running; retrying next run");
+    } else {
+      s.liveNotRun = null;
+      log(name, "live deploy", short, r && r.ok ? "done" : "failed");
+    }
+    writeJson(file, next);
   }
   return next;
 }

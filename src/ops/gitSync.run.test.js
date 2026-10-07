@@ -91,6 +91,86 @@ test("runOnce: a deploy that throws is retried on the next run and doesn't stop 
   assert.equal(state().r.lastLiveAttempt, sha);
 });
 
+// The other repo pushes a new commit to main and live. Returns it.
+function moveLive(f, file) {
+  const other = f.cloneOther();
+  const sha = f.commit(other, file, "2", `live moves (${file})`);
+  f.sh(other, "push", "-q", "origin", "main", "main:live");
+  return sha;
+}
+
+test("runOnce: a live deploy that keeps not running alerts on the 2nd try, once, and stops after the 3rd until live moves", async (t) => {
+  const { fx, repos, deploys, emitted, logs, opts } = setup(t);
+  const sha = goLive(t, fx.r, repos.r);
+  opts.deploy = async (name, o) => { deploys.push(o.targetSha); throw new Error("Cannot find module './deploy'"); };
+  await runOnce(opts);
+  assert.deepEqual(state().r.liveNotRun, { sha, count: 1 });
+  assert.equal(state().r.lastLiveAttempt, null, "retried next run");
+  assert.equal(emitted.length, 0, "one miss doesn't page");
+  assert.ok(logs.some((l) => l.startsWith(`r live deploy ${short(sha)} error: Error: Cannot find module`)), "the stack is logged on the first miss");
+
+  await runOnce(opts);
+  assert.deepEqual(emitted, [{ agent: "da", level: "fail", text: `⚠️ r: live deploy of \`${short(sha)}\` couldn't run: Cannot find module './deploy'. One more try next run, then it waits until \`live\` moves.` }]);
+  assert.equal(state().r.lastLiveAttempt, null, "still retried after the alert");
+
+  await runOnce(opts);
+  assert.equal(state().r.lastLiveAttempt, sha, "the third miss records it as attempted");
+  assert.ok(logs.includes(`r live deploy ${short(sha)} didn't run 3 times, not retried until live moves: Cannot find module './deploy'`), logs.join("\n"));
+  await runOnce(opts);
+  assert.equal(deploys.length, 3, "not retried while live stays put");
+  assert.equal(emitted.length, 1, "alerted once");
+
+  const sha2 = moveLive(fx.r, "y.txt");
+  await runOnce(opts);
+  assert.deepEqual(deploys, [sha, sha, sha, sha2], "a new live commit is tried");
+  assert.deepEqual(state().r.liveNotRun, { sha: sha2, count: 1 }, "with a fresh count");
+  assert.equal(emitted.length, 1);
+});
+
+test("runOnce: a busy deploy lock is retried every run and never counts toward the alert", async (t) => {
+  const { fx, repos, deploys, emitted, opts } = setup(t);
+  const sha = goLive(t, fx.r, repos.r);
+  const answers = ["throw", "busy", "busy", "busy", "busy", "throw"];
+  opts.deploy = async (name, o) => {
+    deploys.push(o.targetSha);
+    if (answers.shift() === "throw") throw new Error("boom");
+    return { ok: false, busy: true, text: "r: not deployed, another deploy is running" };
+  };
+  for (let i = 0; i < 5; i++) await runOnce(opts);
+  assert.equal(deploys.length, 5, "tried every run");
+  assert.deepEqual(state().r.liveNotRun, { sha, count: 1 }, "busy runs neither count nor reset");
+  assert.equal(state().r.lastLiveAttempt, null);
+  assert.equal(emitted.length, 0);
+  await runOnce(opts);
+  assert.equal(emitted.length, 1, "the second real miss alerts");
+  assert.match(emitted[0].text, /live deploy of `[0-9a-f]{7}` couldn't run: boom/);
+});
+
+test("runOnce: the not-run count resets when a deploy runs or live moves", async (t) => {
+  const { fx, repos, deploys, emitted, opts } = setup(t);
+  const sha = goLive(t, fx.r, repos.r);
+  const answers = ["throw", "ran", "throw", "throw"];
+  opts.deploy = async (name, o) => {
+    deploys.push(o.targetSha);
+    if (answers.shift() === "throw") throw new Error("boom");
+    return { ok: false, text: "r: not deployed, tests failed" };
+  };
+  await runOnce(opts);
+  assert.deepEqual(state().r.liveNotRun, { sha, count: 1 });
+  await runOnce(opts);
+  assert.equal(state().r.liveNotRun, null, "a deploy that ran (even one that failed) clears it");
+  assert.equal(state().r.lastLiveAttempt, sha);
+
+  const sha2 = moveLive(fx.r, "y.txt");
+  await runOnce(opts);
+  assert.deepEqual(state().r.liveNotRun, { sha: sha2, count: 1 });
+  const sha3 = moveLive(fx.r, "z.txt");
+  await runOnce(opts);
+  assert.deepEqual(state().r.liveNotRun, { sha: sha3, count: 1 }, "live moved before the retry: a fresh count");
+  assert.deepEqual(deploys, [sha, sha, sha2, sha3]);
+  assert.equal(emitted.length, 0, "no commit missed twice");
+});
+
 // Until Batch C adds src/ops/deploy.js, the backup job runs on the Air without it.
 const HAS_DEPLOY = fs.existsSync(path.join(__dirname, "deploy.js"));
 test("runOnce: without deploy.js, a live deploy is logged as not run and retried", { skip: HAS_DEPLOY && "deploy.js exists; the thrown-deploy test covers this now" }, async (t) => {
@@ -106,7 +186,7 @@ test("runOnce: without deploy.js, a live deploy is logged as not run and retried
 test("runOnce: a repo whose sync crashes is a problem, alerted on run 2, and recovers like any other", async (t) => {
   const { fx, repos, emitted, logs, opts } = setup(t, ["bad"]);
   const f = fx.bad;
-  writeJson(paths().REPOS_STATE, { bad: { lastLiveAttempt: "feedface", lastDirtyNoticeAt: 1 } });
+  writeJson(paths().REPOS_STATE, { bad: { lastLiveAttempt: "feedface", liveNotRun: { sha: "feedface", count: 1 }, lastDirtyNoticeAt: 1 } });
   fs.writeFileSync(path.join(f.air, "wip.txt"), "uncommitted");
   f.commit(f.air, "a.txt", "1", "pushed before the crashes");
   await runOnce(opts);
@@ -114,6 +194,7 @@ test("runOnce: a repo whose sync crashes is a problem, alerted on run 2, and rec
   assert.ok(before.lastPushAt);
   assert.ok(before.dirtySince);
   assert.equal(before.lastLiveAttempt, "feedface");
+  assert.deepEqual(before.liveNotRun, { sha: "feedface", count: 1 });
   assert.equal(before.lastDirtyNoticeAt, 1);
 
   let crashing = true;
@@ -124,7 +205,7 @@ test("runOnce: a repo whose sync crashes is a problem, alerted on run 2, and rec
   assert.equal(s1.problemKind, "crash");
   assert.equal(s1.problem, "sync crashed: boom");
   assert.equal(s1.problemRuns, 1);
-  const kept = ({ lastPushAt, lastLiveAttempt, dirtySince, lastDirtyNoticeAt }) => ({ lastPushAt, lastLiveAttempt, dirtySince, lastDirtyNoticeAt });
+  const kept = ({ lastPushAt, lastLiveAttempt, liveNotRun, dirtySince, lastDirtyNoticeAt }) => ({ lastPushAt, lastLiveAttempt, liveNotRun, dirtySince, lastDirtyNoticeAt });
   assert.deepEqual(kept(s1), kept(before), "what the last run knew is kept");
   assert.equal(emitted.length, 0, "one crash doesn't page");
   assert.ok(logs.some((l) => l.startsWith("bad problem: sync crashed: boom\nError: boom\n    at ")), "the stack is logged once");
