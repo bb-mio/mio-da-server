@@ -28,8 +28,16 @@ function createHeartbeat(file, { intervalMs = 30000, now = Date.now } = {}) {
   };
   return {
     doc,
+    // `at` is the last write to the part. `since` is when connected went false
+    // and stays put through the repeated false writes of a reconnect loop, so
+    // the monitor can tell a long outage from a quick recycle; true drops it.
     set(part, fields) {
-      doc.parts[part] = { ...(doc.parts[part] || {}), ...fields, at: new Date(now()).toISOString() };
+      const at = new Date(now()).toISOString();
+      const prev = doc.parts[part] || {};
+      const next = { ...prev, ...fields, at };
+      if (fields.connected === false) next.since = prev.connected === false && prev.since ? prev.since : at;
+      else if (fields.connected !== undefined) delete next.since;
+      doc.parts[part] = next;
       write();
     },
     start() {

@@ -32,6 +32,7 @@ test("repos: config hangs together", () => {
     for (const r of a.repos || []) assert.ok(REPOS[r], `${key} lists unknown repo ${r}`);
     for (const l of [...((a.control && a.control.restart) || []), ...((a.control && a.control.stop) || [])]) assert.match(l, /^com\.mioda\./);
   }
+  for (const l of AGENTS.da.critical) assert.ok(AGENTS.da.services.includes(l), `critical ${l} isn't a DA service`);
   assert.equal(AGENTS.tme.detail, "full");
   assert.equal(AGENTS.da.detail, "minimal");
 });

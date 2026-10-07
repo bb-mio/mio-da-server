@@ -24,11 +24,13 @@ function parseDisabled(text) {
   return set;
 }
 
+// Reads answer in milliseconds; a hung launchctl must not freeze the Ops bot's loop.
+const READ_TIMEOUT_MS = 5000;
 function print(label) {
-  const r = run(LC, ["print", `${domain()}/${label}`]);
+  const r = run(LC, ["print", `${domain()}/${label}`], { timeoutMs: READ_TIMEOUT_MS });
   return r.code === 0 ? parsePrint(r.out) : { loaded: false };
 }
-const disabledSet = () => parseDisabled(run(LC, ["print-disabled", domain()]).out);
+const disabledSet = () => parseDisabled(run(LC, ["print-disabled", domain()], { timeoutMs: READ_TIMEOUT_MS }).out);
 const isDisabled = (label) => disabledSet().has(label);
 const kickstart = (label) => run(LC, ["kickstart", "-k", `${domain()}/${label}`]).code === 0;
 

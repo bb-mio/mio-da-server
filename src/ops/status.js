@@ -3,11 +3,12 @@
 // heartbeats and the backup job's repo state, then render Block Kit.
 const crypto = require("crypto");
 const { ageMs } = require("./heartbeat");
-const { AGENTS } = require("./repos");
+const { AGENTS, ORDER } = require("./repos");
 
 const HB_STALE_MS = 2 * 60 * 1000;
 // A routine Slack recycle shows connected: false for about a second; only a
-// drop that lasts longer than this is "down". Judged from the part's `at`.
+// drop that lasts longer than this is "down". Judged from the part's `since`
+// (when connected went false), or from `at` for a writer that has no `since`.
 const RECONNECT_GRACE_MS = Number(process.env.RECONNECT_GRACE_MS) || 90 * 1000;
 // A heartbeat has no Slack part until the first connect: fine this soon after start.
 const STARTUP_GRACE_MS = 90 * 1000;
@@ -22,13 +23,24 @@ const nameOf = (label) => label.replace(/^com\.mioda\./, "");
 // problem text, reasons), or a subject like "<!channel>" would ping everyone.
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+// Slack's length limits, counted in characters (code points, so an emoji is
+// never split), ending with "…" when cut. A cut never leaves half of an
+// escape like &amp; (in escaped text a bare & only starts one).
+function cut(s, max) {
+  const chars = Array.from(String(s));
+  if (chars.length <= max) return String(s);
+  return `${chars.slice(0, max - 1).join("").replace(/&[a-z]{0,3}$/, "")}…`;
+}
+const len = (s) => Array.from(s).length;
 
+// Minutes under an hour, then whole hours: an idle status message changes at
+// most hourly, so it isn't edited every minute just because time passed.
 function dur(ms) {
   if (!Number.isFinite(ms) || ms < 0) return "?";
   const m = Math.floor(ms / 60000);
   if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);
-  if (h < 48) return `${h}h ${m % 60}m`;
+  if (h < 48) return `${h}h`;
   return `${Math.floor(h / 24)}d ${h % 24}h`;
 }
 const hhmm = (t) => new Date(t).toLocaleTimeString("en-US", { timeZone: "America/Toronto", hour: "numeric", minute: "2-digit" });
@@ -56,9 +68,9 @@ function scheduledLine(name, info, { lastRunAt, now }) {
   return { level: "up", line: `▫️ ${name} ${ran}` };
 }
 
-// deploy.js refuses a repo that isn't on main or has uncommitted changes, so
-// a Deploy button for it could only fail.
-const deployable = (r) => !r.dirty && (!r.branch || r.branch === "main");
+// deploy.js refuses a repo that isn't on main (a detached HEAD has no branch)
+// or has uncommitted changes, so a Deploy button for it could only fail.
+const deployable = (r) => !r.dirty && r.branch === "main";
 
 function repoLine(name, r) {
   if (!r) return { level: "degraded", line: `🟡 ${name}: not checked yet` };
@@ -67,15 +79,19 @@ function repoLine(name, r) {
   if (r.ahead) bits.push(`${r.ahead} commit(s) waiting to push`);
   if (r.behind) bits.push(`${r.behind} commit(s) on GitHub not deployed${deployable(r) ? "" : " (deploy waits for a clean main)"}`);
   if (r.dirty) bits.push(`${r.dirty} uncommitted file(s)`);
-  if (r.branch && r.branch !== "main") bits.push(`on branch ${esc(r.branch)}`);
+  if (r.branch === null) bits.push("detached HEAD");
+  else if (r.branch && r.branch !== "main") bits.push(`on branch ${esc(r.branch)}`);
   return { level: "up", line: `${bits.length ? "📦" : "✅"} ${name} \`${short(r.head)}\` ${bits.length ? bits.join(", ") : "backed up"}` };
 }
 
 // A live-branch deploy the backup job keeps retrying (gitSync's liveRefused /
-// liveNotRun), while `live` still isn't what's running. The second miss is when
-// the backup job alerts in the thread, so one miss is still just a retry.
+// liveNotRun). Its last run asked for this deploy (deployRequested is live), so
+// live is still pending: the counters linger after a manual deploy past live.
+// The second miss is when the backup job alerts in the thread, so one miss is
+// still just a retry. After its third failed try it stops asking until live
+// moves; the repo line still shows the commits that aren't deployed.
 function liveLine(name, r) {
-  if (!r || !r.live || r.live === r.head) return null;
+  if (!r || !r.live || r.live === r.head || r.deployRequested !== r.live) return null;
   const stuck = (x) => isObj(x) && x.sha === r.live && x.count >= 2;
   if (stuck(r.liveRefused)) return { level: "degraded", line: `🟡 ${name}: live deploy of \`${short(r.live)}\` is waiting (see the thread)` };
   if (stuck(r.liveNotRun)) return { level: "degraded", line: `🟡 ${name}: live deploy of \`${short(r.live)}\` couldn't run (see the thread)` };
@@ -111,9 +127,11 @@ function heartbeatLine(hb, part, label, now) {
   if (p.connected === false) {
     // reason is only meaningful while disconnected: a reconnect leaves the last one in place.
     const why = p.reason ? `: ${esc(p.reason)}` : "";
-    const down = ageMs(p.at, now);
+    // `at` refreshes on every reconnect attempt; `since` holds the first drop.
+    const down = ageMs(p.since ?? p.at, now);
     if (down <= RECONNECT_GRACE_MS) return { level: "degraded", fresh: true, line: `🟡 ${label} reconnecting to Slack (${secs(down)})${why}` };
-    return { level: "down", fresh: true, line: `🔴 ${label} Slack connection down${why}` };
+    const since = Date.parse(p.since);
+    return { level: "down", fresh: true, line: `🔴 ${label} Slack connection down${Number.isFinite(since) ? ` since ${when(since, now)}` : ""}${why}` };
   }
   if (p.connected === true) return { level: "up", fresh: true, line: `🟢 ${label} Slack connected` };
   return { level: "up", fresh: true, line: `▫️ ${label} Slack connection not tracked` };
@@ -152,7 +170,11 @@ function snapshotAgent(key, input, now = Date.now()) {
     else if (!Number.isFinite(last)) add({ level: "degraded", line: "🟡 backup job hasn't checked any repo yet" });
     else if (now - last > BACKUP_STALE_MS) add({ level: "degraded", line: `🟡 backup job last ran ${dur(now - last)} ago` });
   } else if (key === "da") {
-    for (const label of a.services) add(serviceLine(nameOf(label), svc(label).info, { disabled: svc(label).disabled, now, startedAt: svc(label).startedAt }));
+    for (const label of a.services) {
+      const l = serviceLine(nameOf(label), svc(label).info, { disabled: svc(label).disabled, now, startedAt: svc(label).startedAt });
+      // Only the critical services make the DA down; the rest are yellow.
+      add(l.level === "down" && !(a.critical || []).includes(label) ? { level: "degraded", line: l.line.replace(/^🔴/, "🟡") } : l);
+    }
     if (a.heartbeat && isRunning("com.mioda.server")) add(heartbeatLine(input.hb, "da", "DA", now));
     const tu = input.toolUptime || {};
     if (tu.claude_oauth && tu.claude_oauth.status === "down") add({ level: "degraded", line: "🟡 Claude auth failing (DA is on the backup)" });
@@ -211,9 +233,9 @@ function snapshotAgent(key, input, now = Date.now()) {
 
 const DOT = { up: "🟢", degraded: "🟡", down: "🔴", stopped: "⏸️" };
 const confirm = (title, text, ok) => ({
-  title: { type: "plain_text", text: title.slice(0, 100) },
-  text: { type: "mrkdwn", text: text.slice(0, 300) },
-  confirm: { type: "plain_text", text: ok.slice(0, 30) },
+  title: { type: "plain_text", text: cut(title, 100) },
+  text: { type: "mrkdwn", text: cut(text, 300) },
+  confirm: { type: "plain_text", text: cut(ok, 30) },
   deny: { type: "plain_text", text: "Cancel" },
 });
 
@@ -235,7 +257,7 @@ function buttonsFor(s) {
     const list = shown.map((c) => `• ${s.key === "da" ? `${c.repo} ` : ""}\`${c.sha}\` ${esc(c.subject)}`).join("\n");
     const more = total > shown.length ? `\n…and ${total - shown.length} more` : "";
     // The tail ("…and N more") is kept when the list has to be cut to fit.
-    const text = `${list.slice(0, 300 - more.length)}${more}`;
+    const text = `${cut(list, 300 - len(more))}${more}`;
     out.push({
       type: "button", action_id: "ops_deploy", style: "primary", text: { type: "plain_text", text: `Deploy latest (${total})` },
       value: value({ targets: s.targets }),
@@ -253,7 +275,7 @@ function buttonsFor(s) {
 
 function renderAgent(s) {
   const head = `${DOT[s.level]} *${s.title}*${s.level === "stopped" && s.stoppedBy ? ` · stopped by ${esc(s.stoppedBy.by)} ${when(s.stoppedBy.at, s.checkedAt)}` : ""}`;
-  const blocks = [{ type: "section", text: { type: "mrkdwn", text: [head, ...s.lines].join("\n").slice(0, 3000) } }];
+  const blocks = [{ type: "section", text: { type: "mrkdwn", text: cut([head, ...s.lines].join("\n"), 3000) } }];
   const actions = buttonsFor(s);
   if (actions.length) blocks.push({ type: "actions", block_id: `ops_${s.key}`, elements: actions });
   blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: `checked ${hhmm(s.checkedAt)}` }] });
@@ -271,29 +293,41 @@ const lcReal = require("./launchctl");
 const { readHeartbeat } = require("./heartbeat");
 const { paths, readJson } = require("./paths");
 
-// LC_ALL=C: ps formats lstart by locale, and Date.parse only reads English.
-function procStart(pid) {
-  const t = Date.parse(run("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { env: { ...process.env, LC_ALL: "C" } }).out);
-  return Number.isFinite(t) ? t : null;
+// Collector commands answer in milliseconds; a hung one must not freeze the
+// Ops bot's loop (launchctl.js reads have the same limit).
+const READ_TIMEOUT_MS = 5000;
+
+// Start times of several pids in one ps call. LC_ALL=C: ps formats lstart by
+// locale, and Date.parse only reads English. A pid that's gone is left out.
+function procStarts(pids) {
+  const out = new Map();
+  if (!pids.length) return out;
+  const r = run("/bin/ps", ["-o", "pid=,lstart=", "-p", [...new Set(pids)].join(",")], { env: { ...process.env, LC_ALL: "C" }, timeoutMs: READ_TIMEOUT_MS });
+  for (const line of r.out.split("\n")) {
+    const m = line.match(/^\s*(\d+)\s+(.+?)\s*$/);
+    const t = m ? Date.parse(m[2]) : NaN;
+    if (Number.isFinite(t)) out.set(Number(m[1]), t);
+  }
+  return out;
 }
 function mtime(p) { try { return p ? fs.statSync(p).mtimeMs : null; } catch { return null; } }
 function hostInfo() {
-  const boot = run("/usr/sbin/sysctl", ["-n", "kern.boottime"]).out.match(/sec = (\d+)/);
-  const row = (run("/bin/df", ["-k", "/System/Volumes/Data"]).out.split("\n")[1] || "").trim().split(/\s+/);
+  const boot = run("/usr/sbin/sysctl", ["-n", "kern.boottime"], { timeoutMs: READ_TIMEOUT_MS }).out.match(/sec = (\d+)/);
+  const row = (run("/bin/df", ["-k", "/System/Volumes/Data"], { timeoutMs: READ_TIMEOUT_MS }).out.split("\n")[1] || "").trim().split(/\s+/);
   return { bootAt: boot ? Number(boot[1]) * 1000 : null, freeBytes: Number(row[3] || 0) * 1024 };
 }
 
 // Everything snapshotAgent needs for one agent, read from the live Air.
-function gather(key, { stopped, lc = lcReal } = {}) {
+// disabled: launchd's disabled set, when the caller already read it (gatherAll).
+function gather(key, { stopped, lc = lcReal, disabled } = {}) {
   const a = AGENTS[key];
   const home = process.env.HOME || os.homedir();
-  const disabled = lc.disabledSet();
+  const off = disabled || lc.disabledSet();
   const labels = new Set([...(a.services || []), ...((a.control && a.control.restart) || []), ...((a.control && a.control.stop) || [])]);
   const services = {};
-  for (const l of labels) {
-    const info = lc.print(l);
-    services[l] = { info, disabled: disabled.has(l), startedAt: info.pid ? procStart(info.pid) : null };
-  }
+  for (const l of labels) services[l] = { info: lc.print(l), disabled: off.has(l), startedAt: null };
+  const starts = procStarts(Object.values(services).map((x) => x.info.pid).filter(Boolean));
+  for (const x of Object.values(services)) x.startedAt = (x.info.pid && starts.get(x.info.pid)) || null;
   const scheduled = {};
   for (const l of a.scheduled || []) {
     const info = lc.print(l);
@@ -312,12 +346,22 @@ function gather(key, { stopped, lc = lcReal } = {}) {
   };
 }
 
-module.exports = { dur, hhmm, serviceLine, scheduledLine, repoLine, snapshotAgent, renderAgent, renderHash, buttonsFor, gather };
+// One refresh: every agent in ORDER, with launchd's disabled list read once.
+// stopped: { <agent>: { by, at } } from the Ops bot's state.
+function gatherAll({ lc = lcReal, stopped = {} } = {}) {
+  const disabled = lc.disabledSet();
+  const out = {};
+  for (const key of ORDER) out[key] = gather(key, { lc, disabled, stopped: stopped[key] });
+  return out;
+}
+
+module.exports = { dur, hhmm, cut, serviceLine, scheduledLine, repoLine, snapshotAgent, renderAgent, renderHash, buttonsFor, gather, gatherAll };
 
 // node src/ops/status.js   -> prints every status message as text (no Slack)
 if (require.main === module) {
-  for (const key of require("./repos").ORDER) {
-    const s = snapshotAgent(key, gather(key));
+  const all = gatherAll();
+  for (const key of ORDER) {
+    const s = snapshotAgent(key, all[key]);
     console.log(`\n${renderAgent(s).blocks[0].text.text}\n  buttons: ${buttonsFor(s).map((b) => b.action_id).join(", ") || "none"}`);
   }
 }

@@ -45,6 +45,9 @@ const AGENTS = {
     title: "Mio DA",
     repos: ["mio-da-server", "nova-tools", "mio-unsubscribe"],
     services: ["com.mioda.server", "com.mioda.dashboard", "com.mioda.egress", "com.mioda.ollama", "com.mioda.unsub-receiver", "com.mioda.unsub-worker"],
+    // Only these make "Mio DA" down (and ping): the agent itself, its egress
+    // proxy, and customers' unsubscribe links. The other services down is yellow.
+    critical: ["com.mioda.server", "com.mioda.egress", "com.mioda.unsub-receiver"],
     scheduled: ["com.mioda.authwatch", "com.mioda.deploy-watch", "com.mioda.integration-watch", "com.mioda.usage-report", "com.mioda.weekly-collect", "com.mioda.weekly-draft"],
     // heartbeat: { file: DA_HB, part: "da" },  <- add back with Task 21 (later, with the Success Assistant)
     control: { restart: ["com.mioda.server"], stop: ["com.mioda.server"] },

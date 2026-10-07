@@ -57,6 +57,31 @@ test("heartbeat: watchBolt follows the Socket Mode client's events", () => {
   assert.equal(connected(), false);
 });
 
+test("heartbeat: since marks the start of a disconnect and survives repeated disconnected writes", () => {
+  const f = tmpFile("heartbeat.json");
+  let t = 1000;
+  const hb = createHeartbeat(f, { now: () => t });
+  const part = () => readHeartbeat(f).parts.da;
+  hb.set("da", { connected: true });
+  assert.equal(part().since, undefined);
+  t = 2000;
+  hb.set("da", { connected: false, reason: "close" });
+  assert.equal(part().since, new Date(2000).toISOString());
+  t = 60000;
+  hb.set("da", { connected: false, reason: "reconnecting" });
+  assert.equal(part().since, new Date(2000).toISOString(), "a reconnect loop keeps the first since");
+  assert.equal(part().at, new Date(60000).toISOString(), "at follows every write");
+  t = 61000;
+  hb.set("da", { extra: 1 });
+  assert.equal(part().since, new Date(2000).toISOString(), "a write without connected leaves since alone");
+  t = 70000;
+  hb.set("da", { connected: true });
+  assert.equal(part().since, undefined, "connected drops since");
+  t = 80000;
+  hb.set("da", { connected: false });
+  assert.equal(part().since, new Date(80000).toISOString(), "the next drop starts a new since");
+});
+
 test("heartbeat: a failed write is logged once per error code and leaves no temp file", (t) => {
   const logged = [];
   t.mock.method(console, "error", (...a) => logged.push(a.join(" ")));
