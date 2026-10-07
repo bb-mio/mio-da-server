@@ -15,6 +15,9 @@ function setup(t, opts) {
   return { fx, emitted, scans, seen, deps, repo: { path: fx.air, agent: "da", live: false } };
 }
 const tip = (fx) => fx.sh(fx.github, "rev-parse", "main");
+const LEAK = { ok: false, kind: "leak", summary: "gitleaks found a possible secret, so nothing was pushed" };
+// GitHub personal access token shape, built at runtime so this file has no token in it.
+const fakeToken = () => "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
 const fails = (emitted) => emitted.filter((e) => e.level === "fail");
 
 test("syncRepo: in sync does nothing", (t) => {
@@ -59,11 +62,11 @@ test("syncRepo: a commit made during the scan waits for the next run's scan", (t
 
 test("syncRepo: a secret blocks the push and alerts on the second run, once", (t) => {
   const { fx, deps, repo, emitted } = setup(t);
-  deps.scan = () => ({ ok: false, summary: "gitleaks found a possible secret, so nothing was pushed" });
+  deps.scan = () => LEAK;
   fx.commit(fx.air, "a.txt", "1", "oops");
   const s1 = syncRepo("r", repo, {}, deps);
   assert.match(s1.problem, /gitleaks/);
-  assert.equal(s1.problemKind, "scan");
+  assert.equal(s1.problemKind, "leak");
   assert.equal(emitted.length, 0, "a one-off blip doesn't page");
   const s2 = syncRepo("r", repo, s1, deps);
   assert.equal(emitted.length, 1);
@@ -73,18 +76,68 @@ test("syncRepo: a secret blocks the push and alerts on the second run, once", (t
   assert.notEqual(tip(fx), fx.sh(fx.air, "rev-parse", "main"));
 });
 
-test("syncRepo: a push changing the gitleaks allowlist is held for a human, unscanned", (t) => {
+test("syncRepo: a leak, then gitleaks failing to run, are two problems with two alerts", (t) => {
+  const { fx, deps, repo, emitted } = setup(t);
+  fx.commit(fx.air, "a.txt", "1", "oops");
+  deps.scan = () => LEAK;
+  let s = syncRepo("r", repo, {}, deps);
+  s = syncRepo("r", repo, s, deps);
+  deps.scan = () => ({ ok: false, kind: "scan-error", summary: "gitleaks couldn't run (exit 1), so nothing was pushed" });
+  s = syncRepo("r", repo, s, deps);
+  assert.equal(s.problemKind, "scan-error");
+  assert.equal(s.problemRuns, 1);
+  syncRepo("r", repo, s, deps);
+  assert.deepEqual(fails(emitted).map((e) => e.text), [`⚠️ r: ${LEAK.summary}`, "⚠️ r: gitleaks couldn't run (exit 1), so nothing was pushed"]);
+});
+
+test("syncRepo: a push changing the gitleaks allowlist is scanned, then held for a human", (t) => {
   for (const file of [".gitleaks.toml", ".gitleaksignore"]) {
     const { fx, deps, repo, scans } = setup(t);
     const base = tip(fx);
     fx.commit(fx.air, file, "[extend]\nuseDefault = true\n", "loosen the scan");
-    fx.commit(fx.air, "a.txt", "1", "more work");
+    const head = fx.commit(fx.air, "a.txt", "1", "more work");
     const s = syncRepo("r", repo, {}, deps);
     assert.equal(s.problemKind, "allowlist-change", file);
-    assert.match(s.problem, /changes the gitleaks allowlist; push it by hand after reviewing it/);
-    assert.equal(scans.length, 0);
+    assert.equal(s.problem, "this push changes the gitleaks allowlist; the scan with GitHub's rules is clean, push it by hand after reviewing the allowlist change");
+    assert.deepEqual(scans, [`${base}..${head}`]);
     assert.equal(tip(fx), base);
   }
+});
+
+test("syncRepo: a held allowlist change that also carries a token is reported as the leak", (t) => {
+  const { fx, deps, repo } = setup(t);
+  // A stand-in scanner that only flags token-shaped text in the outgoing commits.
+  deps.scan = (p, range) => (fx.sh(p, "log", "-p", range).includes("ghp_") ? LEAK : { ok: true });
+  const base = tip(fx);
+  fx.commit(fx.air, ".gitleaks.toml", "[extend]\nuseDefault = true\n[[allowlists]]\npaths = ['''cfg\\.js''']\n", "allow cfg.js");
+  fx.commit(fx.air, "cfg.js", `const token = "${fakeToken()}";\n`, "token");
+  const s = syncRepo("r", repo, {}, deps);
+  assert.equal(s.problemKind, "leak");
+  assert.equal(s.problem, LEAK.summary);
+  assert.equal(tip(fx), base);
+});
+
+test("syncRepo: if git can't tell whether the allowlist changed, nothing is pushed and it says so", (t) => {
+  const { fx, deps, repo } = setup(t);
+  const base = tip(fx);
+  const head = fx.commit(fx.air, "a.txt", "1", "work");
+  deps.scan = () => {
+    fs.rmSync(path.join(fx.air, ".git", "objects", head.slice(0, 2), head.slice(2))); // git can no longer read head
+    return { ok: true };
+  };
+  const s = syncRepo("r", repo, {}, deps);
+  assert.equal(s.problemKind, "git");
+  assert.match(s.problem, /^couldn't tell whether this push changes the gitleaks allowlist: fatal: /);
+  assert.equal(tip(fx), base);
+});
+
+test("syncRepo: a first push whose head has a .gitleaks.toml is held after a clean scan", (t) => {
+  const { fx, deps, repo, scans } = setup(t, { pushed: false });
+  const head = fx.commit(fx.air, ".gitleaks.toml", "[extend]\nuseDefault = true\n", "allowlist");
+  const s = syncRepo("r", repo, {}, deps);
+  assert.deepEqual(scans, [head]);
+  assert.equal(s.problemKind, "allowlist-change");
+  assert.throws(() => fx.sh(fx.github, "rev-parse", "--verify", "main"), "GitHub still has no main");
 });
 
 test("syncRepo: a push rejected because GitHub moved during the scan is a push problem, never forced", (t) => {

@@ -55,16 +55,22 @@ const DEFAULT_RULES = "[extend]\nuseDefault = true\n";
 // the git dir as its source because it reads <source>/.gitleaksignore whatever
 // --gitleaks-ignore-path says. It exits 0 when its own `git log` fails, so a
 // clean run is exit 0 with nothing on stderr; a finding is exit 99.
+// Returns { ok: true } or { ok: false, kind: "leak" | "scan-error", summary }.
 function gitleaksScan(repoPath, range, originMain) {
   const bin = process.env.GITLEAKS || path.join(process.env.HOME || os.homedir(), ".local", "bin", "gitleaks");
-  const couldnt = (why) => ({ ok: false, summary: `gitleaks couldn't run (${why}), so nothing was pushed` });
+  const scanError = (summary) => ({ ok: false, kind: "scan-error", summary });
+  const couldnt = (why) => scanError(`gitleaks couldn't run (${why}), so nothing was pushed`);
   const gitDir = g.git(repoPath, ["rev-parse", "--absolute-git-dir"]);
   if (gitDir.code !== 0) return couldnt(gitError(gitDir.err) || `git exit ${gitDir.code}`);
+  if (fs.existsSync(path.join(gitDir.out, ".gitleaksignore"))) {
+    return scanError("a .gitleaksignore inside .git would hide findings; remove it (nothing was pushed)");
+  }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ops-gitleaks-"));
   try {
     const reviewed = originMain ? g.git(repoPath, ["show", `${originMain}:.gitleaks.toml`]) : null;
+    const hasReviewed = Boolean(reviewed && reviewed.code === 0);
     const config = path.join(tmp, "gitleaks.toml");
-    fs.writeFileSync(config, reviewed && reviewed.code === 0 ? `${reviewed.out}\n` : DEFAULT_RULES, { mode: 0o600 });
+    fs.writeFileSync(config, hasReviewed ? `${reviewed.out}\n` : DEFAULT_RULES, { mode: 0o600 });
     const noIgnores = path.join(tmp, "ignore");
     fs.mkdirSync(noIgnores, { mode: 0o700 });
     const args = ["git", "--no-banner", "--redact", "--exit-code", "99", "--log-level", "error",
@@ -73,7 +79,10 @@ function gitleaksScan(repoPath, range, originMain) {
     args.push(gitDir.out);
     const r = run(bin, args, { cwd: tmp, timeoutMs: 180000 });
     if (r.code === 99) {
-      return { ok: false, summary: `gitleaks found a possible secret, so nothing was pushed. On the Air: \`cd ~/${path.basename(repoPath)} && gitleaks git --redact -v${range ? ` --log-opts=${range}` : ""} .\`` };
+      // Same rules for the person looking into it.
+      const gitleaks = hasReviewed ? `git show ${originMain}:.gitleaks.toml > $TMPDIR/gl.toml; gitleaks git -c $TMPDIR/gl.toml` : "gitleaks git";
+      const cmd = `cd ~/${path.basename(repoPath)} && ${gitleaks} --ignore-gitleaks-allow --redact -v${range ? ` --log-opts=${range}` : ""} .`;
+      return { ok: false, kind: "leak", summary: `gitleaks found a possible secret, so nothing was pushed. On the Air: \`${cmd}\`` };
     }
     if (r.code === 0 && !r.err) return { ok: true };
     return couldnt(gitleaksError(r.err || r.out) || `exit ${r.code}`);
@@ -82,22 +91,27 @@ function gitleaksScan(repoPath, range, originMain) {
   }
 }
 
-// Fail closed: if git can't tell, treat the allowlist as changed.
-function touchesAllowlist(p, from, to) {
-  const r = from
+// The allowlist files this push changes (on a first push, any that head has).
+function allowlistDiff(p, from, to) {
+  return from
     ? g.git(p, ["diff", "--name-only", from, to, "--", ...ALLOWLIST_FILES])
     : g.git(p, ["ls-tree", "--name-only", to, "--", ...ALLOWLIST_FILES]);
-  return r.code !== 0 || r.out !== "";
 }
 
 // Scan exactly origin/main..head as looked up, then push that same head, so a
-// commit made during the scan waits for the next run. Returns [kind, text] or null.
+// commit made during the scan waits for the next run. Every push is scanned
+// with GitHub's rules first, so a held allowlist change can't hide a leak.
+// Returns [kind, text] or null.
 function pushMain(p, s, outgoing, scan) {
-  if (touchesAllowlist(p, s.originMain, s.head)) {
-    return ["allowlist-change", "this push changes the gitleaks allowlist; push it by hand after reviewing it"];
-  }
   const scanned = scan(p, outgoing, s.originMain);
-  if (!scanned.ok) return ["scan", scanned.summary];
+  if (!scanned.ok) return [scanned.kind || "scan-error", scanned.summary];
+  const allowlist = allowlistDiff(p, s.originMain, s.head);
+  if (allowlist.code !== 0) { // fail closed
+    return ["git", `couldn't tell whether this push changes the gitleaks allowlist: ${gitError(allowlist.err) || `git exit ${allowlist.code}`}`];
+  }
+  if (allowlist.out) {
+    return ["allowlist-change", "this push changes the gitleaks allowlist; the scan with GitHub's rules is clean, push it by hand after reviewing the allowlist change"];
+  }
   const r = g.git(p, ["push", "--quiet", "origin", `${s.head}:refs/heads/main`], { timeoutMs: 120000 });
   if (r.code !== 0) return ["push", `push to GitHub failed: ${gitError(r.err)}`];
   Object.assign(s, { lastPushAt: s.checkedAt, originMain: s.head, ahead: 0, action: "in-sync" });

@@ -4,7 +4,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { makeFixture } = require("./gitFixture");
-const { gitleaksScan } = require("./gitSync");
+const { gitleaksScan, syncRepo } = require("./gitSync");
 
 // A real gitleaks, when this machine has one (the Air does; elsewhere set GITLEAKS).
 // Read before any test points GITLEAKS at a fake.
@@ -85,24 +85,37 @@ test("gitleaksScan: default rules when GitHub has no main or no .gitleaks.toml",
   assert.equal(f.read("config"), DEFAULT_RULES);
 });
 
-test("gitleaksScan: exit 99 means a possible secret", (t) => {
+test("gitleaksScan: exit 99 is a leak; the suggested command uses GitHub's rules", (t) => {
   const { fx, base, range } = reviewedRepo(t);
   fakeGitleaks(t, "exit 99");
-  const r = gitleaksScan(fx.air, range, base);
-  assert.equal(r.ok, false);
-  assert.match(r.summary, /^gitleaks found a possible secret, so nothing was pushed/);
+  assert.deepEqual(gitleaksScan(fx.air, range, base), {
+    ok: false,
+    kind: "leak",
+    summary: "gitleaks found a possible secret, so nothing was pushed. On the Air: "
+      + `\`cd ~/air && git show ${base}:.gitleaks.toml > $TMPDIR/gl.toml; gitleaks git -c $TMPDIR/gl.toml --ignore-gitleaks-allow --redact -v --log-opts=${range} .\``,
+  });
+});
+
+test("gitleaksScan: the suggested command has no -c when GitHub has no .gitleaks.toml", (t) => {
+  const fx = makeFixture();
+  t.after(fx.cleanup);
+  const base = fx.sh(fx.air, "rev-parse", "HEAD");
+  const range = `${base}..${fx.commit(fx.air, "a.txt", "1", "work")}`;
+  fakeGitleaks(t, "exit 99");
+  assert.equal(gitleaksScan(fx.air, range, base).summary,
+    `gitleaks found a possible secret, so nothing was pushed. On the Air: \`cd ~/air && gitleaks git --ignore-gitleaks-allow --redact -v --log-opts=${range} .\``);
 });
 
 test("gitleaksScan: exit 0 with an error logged means gitleaks couldn't run", (t) => {
   const { fx, base, range } = reviewedRepo(t);
   fakeGitleaks(t, "printf '\\033[90m4:01PM\\033[0m \\033[31mERR\\033[0m \\033[1m[git] fatal: bad revision\\033[0m\\n' >&2; exit 0");
-  assert.deepEqual(gitleaksScan(fx.air, range, base), { ok: false, summary: "gitleaks couldn't run ([git] fatal: bad revision), so nothing was pushed" });
+  assert.deepEqual(gitleaksScan(fx.air, range, base), { ok: false, kind: "scan-error", summary: "gitleaks couldn't run ([git] fatal: bad revision), so nothing was pushed" });
 });
 
 test("gitleaksScan: exit 1 means gitleaks couldn't run, not a secret", (t) => {
   const { fx, base, range } = reviewedRepo(t);
   fakeGitleaks(t, "exit 1");
-  assert.deepEqual(gitleaksScan(fx.air, range, base), { ok: false, summary: "gitleaks couldn't run (exit 1), so nothing was pushed" });
+  assert.deepEqual(gitleaksScan(fx.air, range, base), { ok: false, kind: "scan-error", summary: "gitleaks couldn't run (exit 1), so nothing was pushed" });
 });
 
 test("gitleaksScan: a missing binary means gitleaks couldn't run", (t) => {
@@ -110,7 +123,16 @@ test("gitleaksScan: a missing binary means gitleaks couldn't run", (t) => {
   useGitleaks(t, path.join(fx.root, "no-such-gitleaks"));
   const r = gitleaksScan(fx.air, range, base);
   assert.equal(r.ok, false);
+  assert.equal(r.kind, "scan-error");
   assert.match(r.summary, /^gitleaks couldn't run \(.*ENOENT.*\), so nothing was pushed$/);
+});
+
+test("gitleaksScan: a .gitleaksignore inside .git stops the scan before gitleaks runs", (t) => {
+  const { fx, base, range } = reviewedRepo(t);
+  const f = fakeGitleaks(t, "exit 0");
+  fs.writeFileSync(path.join(fx.air, ".git", ".gitleaksignore"), "anything\n");
+  assert.deepEqual(gitleaksScan(fx.air, range, base), { ok: false, kind: "scan-error", summary: "a .gitleaksignore inside .git would hide findings; remove it (nothing was pushed)" });
+  assert.throws(() => f.read("args"), /ENOENT/, "gitleaks never ran");
 });
 
 test("gitleaksScan (real gitleaks): a committed token is caught despite working-tree allowlists and gitleaks:allow", { skip: !REAL && "no gitleaks here (the Air has ~/.local/bin/gitleaks; elsewhere set GITLEAKS)" }, (t) => {
@@ -129,8 +151,26 @@ test("gitleaksScan (real gitleaks): a committed token is caught despite working-
   fs.writeFileSync(path.join(fx.air, ".gitleaksignore"), `${head}:cfg.js:github-pat:1\n`);
   const r = gitleaksScan(fx.air, `${base}..${head}`, base);
   assert.equal(r.ok, false);
+  assert.equal(r.kind, "leak");
   assert.match(r.summary, /possible secret/);
   assert.ok(!r.summary.includes(fakeToken()));
 
-  assert.match(gitleaksScan(fx.air, `deadbeef..${head}`, base).summary, /^gitleaks couldn't run \(\[git\] fatal: /);
+  const bad = gitleaksScan(fx.air, `deadbeef..${head}`, base);
+  assert.equal(bad.kind, "scan-error");
+  assert.match(bad.summary, /^gitleaks couldn't run \(\[git\] fatal: /);
+});
+
+test("syncRepo (real gitleaks): a push that loosens the allowlist and adds a token is reported as the leak", { skip: !REAL && "no gitleaks here (the Air has ~/.local/bin/gitleaks; elsewhere set GITLEAKS)" }, (t) => {
+  useGitleaks(t, REAL);
+  const fx = makeFixture();
+  t.after(fx.cleanup);
+  fx.commit(fx.air, ".gitleaks.toml", DEFAULT_RULES, "reviewed rules");
+  fx.sh(fx.air, "push", "-q", "origin", "main");
+  const base = fx.sh(fx.air, "rev-parse", "HEAD");
+  fx.commit(fx.air, ".gitleaks.toml", `${DEFAULT_RULES}[[allowlists]]\npaths = ['''cfg\\.js''']\n`, "allow cfg.js");
+  fx.commit(fx.air, "cfg.js", `const token = "${fakeToken()}";\n`, "token");
+  const s = syncRepo("r", { path: fx.air, agent: "da" }, {}, { emit: () => {}, now: Date.now });
+  assert.equal(s.problemKind, "leak");
+  assert.match(s.problem, /possible secret/);
+  assert.equal(fx.sh(fx.github, "rev-parse", "main"), base);
 });
