@@ -297,7 +297,7 @@ async function runOnce({ repos = require("./repos").REPOS, deploy, log = logLine
   return next;
 }
 
-module.exports = { classify, liveAction, dirtyNotice, gitleaksScan, syncRepo, applyProblem, runOnce };
+module.exports = { classify, liveAction, dirtyNotice, gitleaksScan, syncRepo, applyProblem, runOnce, gitError, why };
 
 // launchd com.mioda.git-backup runs this every 2 minutes. Its own lock keeps a
 // manual run from overlapping a launchd run (separate from the deploy lock).

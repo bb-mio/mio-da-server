@@ -172,18 +172,6 @@ test("runOnce: the not-run count resets when a deploy runs or live moves", async
   assert.equal(emitted.length, 0, "no commit missed twice");
 });
 
-// Until Batch C adds src/ops/deploy.js, the backup job runs on the Air without it.
-const HAS_DEPLOY = fs.existsSync(path.join(__dirname, "deploy.js"));
-test("runOnce: without deploy.js, a live deploy is logged as not run and retried", { skip: HAS_DEPLOY && "deploy.js exists; the thrown-deploy test covers this now" }, async (t) => {
-  const { fx, repos, logs, opts } = setup(t);
-  const sha = goLive(t, fx.r, repos.r);
-  delete opts.deploy;
-  const s = await runOnce(opts);
-  assert.equal(s.r.problem, null, "the backup itself is fine");
-  assert.equal(state().r.lastLiveAttempt, null);
-  assert.ok(logs.includes(`r live deploy ${short(sha)} didn't run, retrying next run: Cannot find module './deploy'`), logs.join("\n"));
-});
-
 test("runOnce: a repo whose sync crashes is a problem, alerted on run 2, and recovers like any other", async (t) => {
   const { fx, repos, emitted, logs, opts } = setup(t, ["bad"]);
   const f = fx.bad;
