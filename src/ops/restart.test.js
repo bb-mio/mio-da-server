@@ -38,3 +38,14 @@ test("restartAndWait: a job launchd hasn't loaded is reported at once, without w
   assert.deepEqual(r, { label: "svc", ok: false, notLoaded: true });
   assert.ok(Date.now() - t0 < 1000, "didn't wait out waitMs");
 });
+
+test("restartAndWait: a launchctl timeout is unknown, not 'not loaded'", async () => {
+  const lc = fakeLc({ unknown: ["svc"] });
+  const r = await restartAndWait("svc", { lc, sleep: noSleep, waitMs: 2000 });
+  assert.deepEqual(r, { label: "svc", ok: false, notLoaded: false, unknown: true });
+  // Kickstart worked, but every look after it timed out.
+  let first = true;
+  const lc2 = { ...fakeLc(), print: () => (first ? ((first = false), { loaded: true, state: "running", pid: 5 }) : { loaded: null }) };
+  const r2 = await restartAndWait("svc", { lc: lc2, sleep: noSleep, waitMs: 20 });
+  assert.deepEqual(r2, { label: "svc", ok: false, unknown: true });
+});

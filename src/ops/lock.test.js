@@ -92,3 +92,20 @@ test("lock: two processes taking over the same stale lock at once: exactly one w
     fs.rmSync(file, { force: true });
   }
 });
+
+test("lock: liveHolder names a live holder, and null for a free, unreadable, dead or pre-boot lock", (t) => {
+  const { liveHolder } = require("./lock");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ops-lock-live-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "deploy.lock");
+  assert.equal(liveHolder(file), null);
+  fs.writeFileSync(file, "{nope");
+  assert.equal(liveHolder(file), null);
+  const now = new Date().toISOString();
+  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, what: "deploy x", at: now }));
+  assert.deepEqual(liveHolder(file), { pid: process.pid, what: "deploy x", at: now });
+  fs.writeFileSync(file, JSON.stringify({ pid: 0, what: "deploy x", at: now }));
+  assert.equal(liveHolder(file), null);
+  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, what: "deploy x", at: new Date(Date.now() - (os.uptime() + 3600) * 1000).toISOString() }));
+  assert.equal(liveHolder(file), null);
+});

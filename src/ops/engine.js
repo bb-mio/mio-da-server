@@ -6,10 +6,10 @@
 // Slack token. It also raises the down and back-up alerts, which the down
 // app's watcher posts in the down app's thread.
 // Design: docs/plans/2026-10-06-air-github-backup-design.md (Part 3, revised 2026-10-07)
-const fs = require("fs");
 const path = require("path");
 const events = require("./events");
 const lcReal = require("./launchctl");
+const { liveHolder } = require("./lock");
 const { AGENTS, ORDER, mentionsFor } = require("./repos");
 const { gather, snapshotAgent, renderAgent, renderHash, dur } = require("./status");
 const { paths, readJson, writeJson } = require("./paths");
@@ -21,30 +21,41 @@ const log = (m) => console.log(new Date().toISOString(), "[ops-engine]", m);
 const freshState = () => ({ levels: {}, downRuns: {}, downSince: {} });
 
 // Down must be seen on two checks in a row (a deploy restart takes a few
-// seconds), and is never announced while a deploy holds the lock. The alert
-// goes in the down agent's thread, posted by its watcher.
+// seconds), and is never announced while a live deploy holds the lock. The
+// outage is timed from the first failed check. Every notice goes in the
+// agent's own thread, posted by its watcher: a down or stopped app can't post.
 function noteTransition(state, key, snap, { deployRunning = false, emit = events.emit, now = Date.now() } = {}) {
   const a = AGENTS[key] || {};
   const say = (level, text) => {
     try { emit({ agent: key, publisher: a.watcher || key, level, text }); } catch (e) { log(`${key}: alert not written: ${e.message}`); }
   };
+  const prev = state.levels[key];
   if (snap.level === "down") {
     state.downRuns[key] = (state.downRuns[key] || 0) + 1;
-    if (state.downRuns[key] >= 2 && state.levels[key] !== "down" && !deployRunning) {
+    if (!Number.isFinite(state.downSince[key])) state.downSince[key] = now;
+    if (state.downRuns[key] >= 2 && prev !== "down" && !deployRunning) {
       state.levels[key] = "down";
-      state.downSince[key] = now;
       say("fail", `🔴 ${snap.title} is down: ${snap.reason || "see its status message"}`);
     }
     return;
   }
   state.downRuns[key] = 0;
-  if (state.levels[key] === "down" && snap.level !== "stopped") {
+  // Stopped = disabled in launchd: there's no Stop button, so someone did it over SSH.
+  if (snap.level === "stopped") {
+    if (prev !== undefined && prev !== "stopped") say("info", `⏸️ ${snap.title} was stopped (not via Slack); its status message is frozen until it starts again`);
+  } else if (prev === "stopped") {
+    say("info", `▶️ ${snap.title} is running again`);
+  } else if (prev === "down") {
     const was = state.downSince[key];
     say("info", `🟢 ${snap.title} is back up${Number.isFinite(was) ? ` (down ${dur(now - was)})` : ""}`);
   }
   delete state.downSince[key];
   state.levels[key] = snap.level;
 }
+
+// A deploy holds the lock only while its process lives (lock.js's judgement:
+// a dead pid, or a lock taken before the Air booted, is stale and doesn't count).
+const deployLocked = () => Boolean(liveHolder(paths().DEPLOY_LOCK));
 
 // One status file: everything an app's publisher needs, so the apps carry no
 // permission or ping config of their own.
@@ -61,7 +72,7 @@ function statusDoc(key, snap, r, now) {
 // One pass over every agent. launchd's disabled list is read once; each agent
 // is gathered, judged and written on its own, so one bad agent never blanks
 // the others. Returns the agents whose status file was written.
-function tick(state, { now = Date.now(), lc = lcReal, emit = events.emit, gatherFn = gather, deployRunning = () => fs.existsSync(paths().DEPLOY_LOCK) } = {}) {
+function tick(state, { now = Date.now(), lc = lcReal, emit = events.emit, gatherFn = gather, deployRunning = deployLocked } = {}) {
   let disabled;
   try { disabled = lc.disabledSet(); } catch (e) { log(`launchd disabled list: ${e.message}`); disabled = new Set(); }
   const written = [];
@@ -84,7 +95,7 @@ function loadState() {
   return s;
 }
 
-module.exports = { noteTransition, statusDoc, tick, loadState, CHANNEL };
+module.exports = { noteTransition, statusDoc, tick, loadState, deployLocked, CHANNEL };
 
 // launchd: node src/ops/engine.js
 if (require.main === module) {

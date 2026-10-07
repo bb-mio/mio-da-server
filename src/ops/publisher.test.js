@@ -254,7 +254,7 @@ test("publisher: Deploy latest runs ~/bin/deploy detached for the agent's own re
   await pub.handleAction({ actionId: "ops_deploy", value: JSON.stringify({ agent: "da", targets: { "nova-tools": "bbbbbbb" } }), user: { id: "U07EHN238HZ", name: "brandon" }, channel: CH });
   spawned[1].child.emit("error", new Error("spawn /x/bin/deploy ENOENT"));
   await pub.tick();
-  assert.match(posts(calls).at(-1).args.text, /⚠️ Deploy requested by brandon didn't start: spawn \/x\/bin\/deploy ENOENT$/);
+  assert.equal(posts(calls).at(-1).args.text, "<@U07EHN238HZ> ⚠️ Deploy requested by brandon didn't run (spawn /x/bin/deploy ENOENT); see ~/.mioda-ops/deploy.log on the Air");
 });
 
 test("publisher: names from Slack are escaped in replies", async (t) => {
@@ -283,4 +283,80 @@ test("publisher: start() wires the DA's Bolt app: one action listener that acks,
   assert.equal(acked, true);
   assert.equal(calls.at(-1).method, "chat.postEphemeral");
   assert.ok(logs.some((l) => /^\[ops\] /.test(l)));
+});
+
+// ---- Fix round: busy presses, deploy exits, a start that can't fail ----
+
+const press = (pub, actionId, extra = {}) => pub.handleAction({ actionId, value: JSON.stringify({ agent: "da", ...extra }), user: { id: "U07EHN238HZ", name: "brandon" }, channel: CH });
+
+test("publisher: a second Restart within 60 s is answered 'already in progress', not run", async (t) => {
+  const { pub, calls, spawned, clock, opsHome } = setup(t);
+  await pub.tick();
+  await press(pub, "ops_restart");
+  assert.equal(spawned.length, 1);
+  clock.t += 20e3;
+  await press(pub, "ops_restart");
+  assert.equal(spawned.length, 1, "not kickstarted twice");
+  assert.deepEqual(calls.at(-1), { method: "chat.postEphemeral", args: { channel: CH, user: "U07EHN238HZ", text: "Already in progress: a restart requested by brandon 20 s ago." } });
+  // A marker over a minute old is a restart that never came back: pressing again works.
+  clock.t += 45e3;
+  await press(pub, "ops_restart");
+  assert.equal(spawned.length, 2);
+  assert.ok(fs.existsSync(path.join(opsHome, "restart-da.json")));
+});
+
+test("publisher: Deploy latest while a live deploy holds the lock is answered, a stale lock is ignored", async (t) => {
+  const { pub, calls, spawned, opsHome } = setup(t);
+  await pub.tick();
+  const lock = path.join(opsHome, "deploy.lock");
+  const targets = { "nova-tools": "bbbbbbb" };
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, what: "deploy nova-tools", at: new Date().toISOString() }));
+  await press(pub, "ops_deploy", { targets });
+  assert.equal(spawned.length, 0);
+  assert.equal(calls.at(-1).method, "chat.postEphemeral");
+  assert.equal(calls.at(-1).args.text, "Already in progress: a deploy is running (deploy nova-tools). Press again once it's done.");
+  const { spawnSync } = require("child_process");
+  const dead = Number(spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" }).stdout);
+  fs.writeFileSync(lock, JSON.stringify({ pid: dead, what: "deploy nova-tools", at: new Date().toISOString() }));
+  await press(pub, "ops_deploy", { targets });
+  assert.equal(spawned.length, 1, "a dead holder's lock doesn't block");
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, what: "deploy nova-tools", at: new Date(Date.now() - (os.uptime() + 3600) * 1000).toISOString() }));
+  await press(pub, "ops_deploy", { targets });
+  assert.equal(spawned.length, 2, "a lock from before the Air booted doesn't block");
+});
+
+test("publisher: a deploy child that dies before deploy.js runs (126/127 or a signal) is reported; deploy.js's own exits aren't", async (t) => {
+  const { pub, calls, spawned } = setup(t);
+  await pub.tick();
+  const targets = { "nova-tools": "bbbbbbb" };
+  for (const [code, signal, text] of [[127, null, "exit 127"], [126, null, "exit 126"], [null, "SIGKILL", "killed by SIGKILL"]]) {
+    await press(pub, "ops_deploy", { targets });
+    spawned.at(-1).child.emit("exit", code, signal);
+    await pub.tick();
+    const last = posts(calls).at(-1).args;
+    assert.equal(last.text, `<@U07EHN238HZ> ⚠️ Deploy requested by brandon didn't run (${text}); see ~/.mioda-ops/deploy.log on the Air`);
+    assert.equal(last.reply_broadcast, true);
+  }
+  const before = posts(calls).length;
+  for (const code of [0, 1, 2]) {
+    await press(pub, "ops_deploy", { targets });
+    spawned.at(-1).child.emit("exit", code, null);
+  }
+  await pub.tick();
+  assert.deepEqual(posts(calls).slice(before).map((c) => c.args.text), Array(3).fill("🚀 Deploy requested by brandon"), "deploy.js reports those itself");
+});
+
+test("publisher: start() always starts the timer, even when the restart notice can't be written", async (t) => {
+  const { make, opsHome, calls } = setup(t);
+  fs.writeFileSync(path.join(opsHome, "restart-da.json"), JSON.stringify({ by: "brandon", at: new Date(NOW).toISOString() }));
+  fs.writeFileSync(path.join(opsHome, "events"), "not a directory"); // the spool can't be written
+  const logs = [];
+  const pub = createPublisher({ agent: "da", label: "com.mioda.server", slack: async (m, a) => { calls.push({ method: m, args: a }); return { ok: true, ts: "9.0" }; }, opsHome, now: () => NOW, log: (m) => logs.push(m) });
+  let run;
+  assert.doesNotThrow(() => { run = pub.start({ intervalMs: 3600e3 }); });
+  t.after(() => run.stop());
+  await run.first;
+  assert.ok(logs.some((l) => /^restart marker: /.test(l)), logs.join("\n"));
+  assert.equal(calls.filter((c) => c.method === "chat.postMessage").length, 1, "the status message still went out");
+  assert.equal(typeof make, "function");
 });

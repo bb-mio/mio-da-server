@@ -369,3 +369,24 @@ test("deploy: deploys.json that can't be written is logged; the report stands an
 test("deploy: an unknown repo throws", async () => {
   await assert.rejects(() => deploy("nope", {}), /unknown repo/);
 });
+
+test("deploy: commit subjects and authors are escaped for Slack in the report (a <!channel> subject pings nobody)", async (t) => {
+  const { emitted, opts, pushFromOther } = setup(t);
+  pushFromOther("a.txt", "ping <!channel> & <@U1>");
+  const r = await deploy("r", opts);
+  assert.equal(r.ok, true, r.text);
+  assert.ok(r.text.includes("ping <!channel> & <@U1>"), "the returned text stays plain for the terminal");
+  assert.ok(emitted[0].text.includes("ping &lt;!channel&gt; &amp; &lt;@U1&gt;"), emitted[0].text);
+  assert.ok(!/<[!@]/.test(emitted[0].text), emitted[0].text);
+});
+
+test("deploy: a job whose launchctl timed out is reported as unknown, and nothing is rolled back", async (t) => {
+  const { fx, emitted, opts, pushFromOther } = setup(t);
+  const { fakeLc } = require("./fakeLc");
+  const sha = pushFromOther("a.txt", "x");
+  const r = await deploy("r", { ...opts, lc: fakeLc({ unknown: ["svc.main"] }) });
+  assert.equal(head(fx), sha, "not rolled back");
+  assert.equal(r.rolledBack, undefined);
+  assert.ok(emitted[0].text.includes("• svc.main status unknown (launchctl timed out), so it wasn't confirmed back up"), emitted[0].text);
+  assert.ok(!/isn't loaded/.test(emitted[0].text));
+});

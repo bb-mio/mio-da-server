@@ -33,7 +33,11 @@ const REPOS = {
 const ids = (v, d) => String(v || d).split(",").map((s) => s.trim()).filter(Boolean);
 // The status engine (com.mioda.ops) reads these from its own environment and
 // writes them into each status file, so the apps carry no permission config.
-// Rashid (U252RG108) joins later: add OPS_TME_IDS to launchd/com.mioda.ops.plist.
+// Rashid (U252RG108) joins later: add OPS_TME_IDS to launchd/com.mioda.ops.plist's
+// EnvironmentVariables, copy it to ~/Library/LaunchAgents, then
+// `launchctl bootout gui/502/com.mioda.ops` and
+// `launchctl bootstrap gui/502 ~/Library/LaunchAgents/com.mioda.ops.plist`
+// (kickstart does NOT re-read the plist).
 const ADMINS = ids(process.env.OPS_ADMIN_IDS, "U07EHN238HZ"); // Brandon
 const TME_USERS = ids(process.env.OPS_TME_IDS, "");
 const DA_HB = path.join(HOME, "mio-da-server", "data", "heartbeat.json");

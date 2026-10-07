@@ -4,7 +4,10 @@
 <!-- Status engine for #mio-agent-logs (src/ops/engine.js): writes ~/.mioda-ops/status/<agent>.json
      every minute. No Slack token: each app posts its own status message from that file.
      Button permissions: OPS_ADMIN_IDS (default Brandon) and OPS_TME_IDS (TME-only users, e.g. Rashid
-     U252RG108) go in EnvironmentVariables below; then launchctl kickstart -k gui/502/com.mioda.ops. -->
+     U252RG108) go in EnvironmentVariables below. kickstart does NOT re-read this file, so after editing:
+       cp ~/mio-da-server/launchd/com.mioda.ops.plist ~/Library/LaunchAgents/
+       launchctl bootout gui/502/com.mioda.ops
+       launchctl bootstrap gui/502 ~/Library/LaunchAgents/com.mioda.ops.plist -->
 <dict>
     <key>Label</key>
     <string>com.mioda.ops</string>

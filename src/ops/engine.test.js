@@ -27,7 +27,7 @@ test("engine: down needs two checks in a row; the alert is the watcher's, in the
   noteTransition(state, "tme", snap("down"), { emit, now: NOW + 120e3 });
   assert.equal(emitted.length, 1, "announced once");
   noteTransition(state, "tme", snap("up"), { emit, now: NOW + 60e3 + 3 * 60e3 });
-  assert.deepEqual(emitted[1], { agent: "tme", publisher: "da", level: "info", text: "🟢 TME Support Assistant is back up (down 3m)" });
+  assert.deepEqual(emitted[1], { agent: "tme", publisher: "da", level: "info", text: "🟢 TME Support Assistant is back up (down 4m)" }, "timed from the first failed check");
   noteTransition(state, "tme", snap("up"), { emit, now: NOW + 600e3 });
   assert.equal(emitted.length, 2);
   assert.deepEqual(state.downSince, {});
@@ -57,13 +57,15 @@ test("engine: no down alert while a deploy holds the lock; it comes after if sti
   assert.equal(emitted.length, 1);
 });
 
-test("engine: down then stopped over SSH says nothing more; degraded counts as back up", () => {
+test("engine: down then stopped over SSH says stopped, not back up; degraded counts as back up", () => {
   const emitted = [];
   const emit = (e) => emitted.push(e);
   const a = fresh();
   for (let i = 0; i < 2; i++) noteTransition(a, "tme", snap("down"), { emit, now: NOW + i * 60e3 });
   noteTransition(a, "tme", snap("stopped"), { emit, now: NOW + 180e3 });
-  assert.equal(emitted.length, 1);
+  assert.equal(emitted.length, 2);
+  assert.match(emitted[1].text, /^⏸️ TME Support Assistant was stopped/);
+  emitted.pop();
   const b = fresh();
   for (let i = 0; i < 2; i++) noteTransition(b, "tme", snap("down"), { emit, now: NOW + i * 60e3 });
   noteTransition(b, "tme", snap("degraded"), { emit, now: NOW + 180e3 });
@@ -153,4 +155,48 @@ test("engine: loadState keeps saved state and ignores junk", () => {
   assert.deepEqual(loadState(), { levels: { tme: "down" }, downRuns: {}, downSince: { tme: 5 } });
   fs.writeFileSync(paths().ENGINE_STATE, "{nope");
   assert.deepEqual(loadState(), fresh());
+});
+
+test("engine: an app stopped over SSH, and started again, is announced by its watcher in its thread", () => {
+  const state = fresh();
+  const emitted = [];
+  const emit = (e) => emitted.push(e);
+  noteTransition(state, "tme", snap("stopped"), { emit, now: NOW });
+  assert.equal(emitted.length, 0, "already stopped when the engine first looked: no transition seen");
+  noteTransition(state, "tme", snap("up"), { emit, now: NOW + 60e3 });
+  assert.deepEqual(emitted, [{ agent: "tme", publisher: "da", level: "info", text: "▶️ TME Support Assistant is running again" }]);
+  noteTransition(state, "tme", snap("stopped"), { emit, now: NOW + 120e3 });
+  assert.deepEqual(emitted[1], { agent: "tme", publisher: "da", level: "info", text: "⏸️ TME Support Assistant was stopped (not via Slack); its status message is frozen until it starts again" });
+  noteTransition(state, "tme", snap("stopped"), { emit, now: NOW + 180e3 });
+  assert.equal(emitted.length, 2, "said once");
+  const da = fresh();
+  noteTransition(da, "da", snap("up", { title: "Mio DA" }), { emit, now: NOW });
+  noteTransition(da, "da", snap("stopped", { title: "Mio DA" }), { emit, now: NOW + 60e3 });
+  assert.deepEqual([emitted[2].agent, emitted[2].publisher], ["da", "tme"]);
+});
+
+test("engine: only a live deploy lock holds back a down alert (a dead pid or a pre-boot lock is stale)", (t) => {
+  const { deployLocked } = require("./engine");
+  t.after(() => fs.rmSync(paths().DEPLOY_LOCK, { force: true }));
+  const { spawnSync } = require("child_process");
+  const deadPid = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" }).stdout;
+  const cases = [
+    [{ pid: process.pid, what: "deploy sales-advisor", at: new Date().toISOString() }, true],
+    [{ pid: Number(deadPid), what: "deploy sales-advisor", at: new Date().toISOString() }, false],
+    [{ pid: process.pid, what: "deploy sales-advisor", at: new Date(Date.now() - (os.uptime() + 3600) * 1000).toISOString() }, false],
+  ];
+  for (const [lock, live] of cases) {
+    writeJson(paths().DEPLOY_LOCK, lock);
+    assert.equal(deployLocked(), live, JSON.stringify(lock));
+    // Through tick, with the real lock check: two down checks alert unless the lock is live.
+    const state = fresh();
+    const emitted = [];
+    const down = (key) => { const i = upInput(key); if (key === "tme") i.services["com.mioda.sales-advisor"] = { info: { loaded: false }, disabled: false }; return i; };
+    const opts = { lc: { disabledSet: () => new Set() }, gatherFn: down, emit: (e) => emitted.push(e) };
+    tick(state, { ...opts, now: NOW });
+    tick(state, { ...opts, now: NOW + 60e3 });
+    assert.equal(emitted.length, live ? 0 : 1, JSON.stringify(lock));
+  }
+  fs.rmSync(paths().DEPLOY_LOCK, { force: true });
+  assert.equal(deployLocked(), false, "no lock file");
 });

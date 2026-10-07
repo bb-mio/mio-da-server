@@ -20,6 +20,7 @@ const GONE = new Set(["message_not_found", "cant_update_message"]); // someone d
 // Slack refuses these for the event itself, however often it's retried: set it aside.
 const REFUSED = new Set(["msg_too_long", "no_text", "invalid_blocks", "invalid_blocks_format", "invalid_attachments", "too_many_attachments", "invalid_arguments"]);
 const SHA = /^[0-9a-f]{7,40}$/;
+const RESTART_BUSY_MS = 60 * 1000; // a Restart press this soon after the last is the same restart
 
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const hhmm = (t) => new Date(t).toLocaleTimeString("en-US", { timeZone: "America/Toronto", hour: "numeric", minute: "2-digit" });
@@ -32,6 +33,19 @@ function writeJson(file, value) {
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 });
   fs.renameSync(tmp, file);
+}
+
+// The deploy lock (mio-da-server src/ops/lock.js) counts only while its process
+// lives and it was taken since the Air last booted; otherwise it's stale.
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; }
+}
+function liveLock(file) {
+  const held = readJson(file);
+  if (!held || !pidAlive(held.pid)) return null;
+  const bootedAt = Date.now() - os.uptime() * 1000;
+  return Date.parse(held.at) < bootedAt - 60000 ? null : held;
 }
 
 // The status text plus a line saying the engine stopped refreshing it.
@@ -53,6 +67,8 @@ function withStallLine(blocks, checkedAt) {
 function createPublisher({
   agent, label, slack,
   opsHome = process.env.OPS_HOME || path.join(os.homedir(), ".mioda-ops"),
+  // When the Success Assistant gets its own publisher, add "success" here in
+  // BOTH copies (mio-da-server src/ops/publisher.js, sales-advisor lib/ops-publisher.js).
   known = ["da", "tme"], adopt = false,
   home = os.homedir(),
   spawn = childProcess.spawn,
@@ -67,7 +83,9 @@ function createPublisher({
     restart: path.join(opsHome, `restart-${agent}.json`),
     events: path.join(opsHome, "events"),
     deployLog: path.join(opsHome, "deploy.log"),
+    deployLock: path.join(opsHome, "deploy.lock"),
   };
+  const shown = (f) => (f.startsWith(`${home}/`) ? `~${f.slice(home.length)}` : f);
   const startedAt = now();
 
   // Each problem is logged once until a refresh works again (a bot that isn't
@@ -215,6 +233,20 @@ function createPublisher({
       catch (e) { warn("ephemeral", e); }
       return true;
     }
+    // A second press while the first is still under way is answered, not run.
+    const busy = async (text) => {
+      log(`button ${kind} by ${name}: ${text}`);
+      try { await slack("chat.postEphemeral", { channel: channel || st.channel, user: id, text }); } catch (e) { warn("ephemeral", e); }
+      return true;
+    };
+    if (kind === "restart") {
+      const m = readJson(file.restart);
+      const at = m ? Date.parse(m.at) : NaN;
+      if (now() - at < RESTART_BUSY_MS) return busy(`Already in progress: a restart requested by ${esc(m.by || "someone")} ${Math.max(0, Math.round((now() - at) / 1000))} s ago.`);
+    } else {
+      const held = liveLock(file.deployLock);
+      if (held) return busy(`Already in progress: a deploy is running (${esc(held.what || "deploy")}). Press again once it's done.`);
+    }
     log(`button ${kind} pressed by ${name} (${id})`);
     await serial(async () => {
       if (kind === "restart") {
@@ -240,12 +272,20 @@ function createPublisher({
       else {
         emit({ agent, level: "info", text: `🚀 Deploy requested by ${who}` });
         // deploy.js reports its result to the spool; it restarts this app,
-        // so the restarted publisher usually posts it.
+        // so the restarted publisher usually posts it. What it can't report:
+        // ~/bin/deploy failing to start, or dying before deploy.js runs
+        // (126/127: not executable / not found; or a signal). Runs from a
+        // child process event, after this press returned: never throws.
+        const failed = (why) => {
+          try { emit({ agent, level: "fail", text: `⚠️ Deploy requested by ${who} didn't run (${esc(why)}); see ${shown(file.deployLog)} on the Air` }); } catch (e) { log(`deploy didn't run (${why}); not reported: ${e.message}`); }
+          tick();
+        };
         spawnDetached(path.join(home, "bin", "deploy"), [...args, "--by", name, "--via", "button"], {
           logFile: file.deployLog,
-          onError: (e) => {
-            try { emit({ agent, level: "fail", text: `⚠️ Deploy requested by ${who} didn't start: ${esc(e.message)}` }); } catch (e2) { log(`deploy didn't start (${e.message}); not reported: ${e2.message}`); }
-            tick();
+          onError: (e) => failed(e.message),
+          onExit: (code, signal) => {
+            if (signal) failed(`killed by ${signal}`);
+            else if (code === 126 || code === 127) failed(`exit ${code}`);
           },
         });
       }
@@ -257,14 +297,17 @@ function createPublisher({
   // First run: a restart this app asked for is reported back up, then the
   // message is posted or edited and the spool drained, then every minute.
   function start({ intervalMs = TICK_MS } = {}) {
-    const m = readJson(file.restart);
-    if (m) {
-      const at = Date.parse(m.at);
-      const secs = Number.isFinite(at) ? Math.max(1, Math.round((startedAt - at) / 1000)) : NaN;
-      const by = esc(m.by || "someone");
-      emit({ agent, level: "info", text: secs <= 600 ? `🟢 back up in ${secs} s (restarted by ${by})` : `🟢 back up (restart requested by ${by})` });
-      try { fs.unlinkSync(file.restart); } catch {}
-    }
+    // Never in the way of the timer: a spool that can't be written costs the notice only.
+    try {
+      const m = readJson(file.restart);
+      if (m) {
+        const at = Date.parse(m.at);
+        const secs = Number.isFinite(at) ? Math.max(1, Math.round((startedAt - at) / 1000)) : NaN;
+        const by = esc(m.by || "someone");
+        emit({ agent, level: "info", text: secs <= 600 ? `🟢 back up in ${secs} s (restarted by ${by})` : `🟢 back up (restart requested by ${by})` });
+        try { fs.unlinkSync(file.restart); } catch {}
+      }
+    } catch (e) { log(`restart marker: ${e.message}`); }
     const first = tick({ force: true });
     const timer = setInterval(timerTick, intervalMs);
     if (timer.unref) timer.unref();

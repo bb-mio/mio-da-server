@@ -15,6 +15,11 @@ const { gitError, why } = require("./gitSync");
 const { redactSecrets } = require("../secrets");
 
 const short = (s) => String(s || "").slice(0, 7);
+// Slack mrkdwn: the report carries text we didn't write (commit subjects and
+// authors, git's error lines, log tails, a Slack name), and a "<!channel>" in
+// any of it would ping everyone. Same escaping as status.js. The returned
+// text (printed by ~/bin/deploy, kept by the backup job) stays plain.
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const tail = (s, n) => String(s || "").trim().split("\n").slice(-n).join("\n");
 
 function readTail(file, bytes = 64 * 1024) {
@@ -56,7 +61,7 @@ async function deploy(name, opts = {}) {
   const code = (s) => (full && String(s).trim() ? "\n```" + redactSecrets(s) + "```" : "");
   // Report to the agent's thread. A report that can't be written never stops a deploy.
   const say = (level, text) => {
-    try { emit({ agent: repo.agent, level, text }); } catch (e) { console.error(`${name}: report not written: ${why(e)}`); }
+    try { emit({ agent: repo.agent, level, text: esc(text) }); } catch (e) { console.error(`${name}: report not written: ${why(e)}`); }
     return { ok: level !== "fail", text };
   };
   // Refused before anything changed: worth retrying once the cause is fixed. The
@@ -156,12 +161,13 @@ async function deploy(name, opts = {}) {
       return out;
     };
     const results = await restartAll(restarts.filter((x) => !x.last));
-    const down = results.filter((r) => !r.ok && !r.notLoaded);
+    // Not loaded, or launchctl timed out: not the new code's doing, so reported, not rolled back.
+    const down = results.filter((r) => !r.ok && !r.notLoaded && !r.unknown);
     let refused = null; // why a rollback couldn't happen
     let again = null; // the same jobs restarted on the old code, after a rollback
     if (down.length) {
       refused = rollback();
-      if (!refused) again = await restartAll(results.filter((r) => !r.skipped && !r.notLoaded));
+      if (!refused) again = await restartAll(results.filter((r) => !r.skipped && !r.notLoaded && !r.unknown));
     }
     const rolledBack = Boolean(again);
 
@@ -178,7 +184,8 @@ async function deploy(name, opts = {}) {
     const who = `(${via}, ${via === "live branch" ? "author" : "by"} ${by})`;
     const line = (r, after = "") => `• ${after}${r.label} ${r.skipped ? "not restarted: it's stopped"
       : r.notLoaded ? "isn't loaded, so it wasn't restarted"
-        : r.ok ? `back up in ${r.secs} s` : after ? "still down" : "did NOT come back up"}`;
+        : r.unknown ? "status unknown (launchctl timed out), so it wasn't confirmed back up"
+          : r.ok ? `back up in ${r.secs} s` : after ? "still down" : "did NOT come back up"}`;
     const lines = [
       !down.length ? `${ok ? "✅" : "⚠️"} Deployed \`${short(target)}\` to ${name} ${who}`
         : `⚠️ ${name}: ${labels(down)} did not come back on \`${short(target)}\`; ` + (rolledBack

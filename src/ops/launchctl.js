@@ -1,11 +1,9 @@
 "use strict";
 // launchd jobs in brandon's GUI domain (gui/502). No sudo needed for any of these.
-const path = require("path");
 const { run } = require("./sh");
 
 const LC = "/bin/launchctl";
 const domain = () => `gui/${process.getuid()}`;
-const plistPath = (label) => path.join(process.env.HOME, "Library", "LaunchAgents", `${label}.plist`);
 
 function parsePrint(text) {
   const get = (re) => { const m = text.match(re); return m ? m[1].trim() : null; };
@@ -37,16 +35,4 @@ const disabledSet = () => parseDisabled(run(LC, ["print-disabled", domain()], { 
 const isDisabled = (label) => disabledSet().has(label);
 const kickstart = (label) => run(LC, ["kickstart", "-k", `${domain()}/${label}`]).code === 0;
 
-// Stop and stay stopped across reboots: disable, then unload.
-function stop(label) {
-  run(LC, ["disable", `${domain()}/${label}`]);
-  run(LC, ["bootout", `${domain()}/${label}`]);
-  return !print(label).loaded;
-}
-function start(label) {
-  run(LC, ["enable", `${domain()}/${label}`]);
-  run(LC, ["bootstrap", domain(), plistPath(label)]);
-  return print(label).loaded;
-}
-
-module.exports = { parsePrint, parseDisabled, print, disabledSet, isDisabled, kickstart, stop, start };
+module.exports = { parsePrint, parseDisabled, print, disabledSet, isDisabled, kickstart };

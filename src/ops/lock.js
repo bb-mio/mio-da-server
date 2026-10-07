@@ -56,4 +56,12 @@ function acquire(what, { file = paths().DEPLOY_LOCK } = {}) {
   }
 }
 
-module.exports = { acquire, takeOver };
+// Who holds the lock right now, or null when it's free, unreadable or stale
+// (the same judgement acquire makes before taking a lock over).
+function liveHolder(file = paths().DEPLOY_LOCK) {
+  let held = null;
+  try { held = JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; }
+  return stale(held) ? null : held;
+}
+
+module.exports = { acquire, takeOver, liveHolder };
