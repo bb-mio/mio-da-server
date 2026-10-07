@@ -220,7 +220,7 @@ test("runOnce + deploy: a live deploy refused for uncommitted changes goes out o
   assert.equal(f.sh(f.air, "rev-parse", "HEAD"), sha, "deployed on its own");
   assert.equal(state().r.lastLiveAttempt, sha);
   assert.equal(emitted.length, 1, "only the deploy's own report, not the refusal");
-  assert.match(emitted[0].text, /^✅ Deployed `[0-9a-f]{7}` to r \(live branch, by Fixture\)/);
+  assert.match(emitted[0].text, /^✅ Deployed `[0-9a-f]{7}` to r \(live branch, author Fixture\)/);
 });
 
 test("runOnce: a repo whose sync crashes is a problem, alerted on run 2, and recovers like any other", async (t) => {

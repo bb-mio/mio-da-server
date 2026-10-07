@@ -24,11 +24,14 @@ function parseDisabled(text) {
   return set;
 }
 
-// Reads answer in milliseconds; a hung launchctl must not freeze the Ops bot's loop.
+// Reads answer in milliseconds; a hung launchctl must not freeze the status engine's loop.
+// A read that timed out (no exit code: killed) says nothing about the job, so
+// it's { loaded: null }, which the status shows as unknown, never as down.
 const READ_TIMEOUT_MS = 5000;
-function print(label) {
-  const r = run(LC, ["print", `${domain()}/${label}`], { timeoutMs: READ_TIMEOUT_MS });
-  return r.code === 0 ? parsePrint(r.out) : { loaded: false };
+function print(label, { runner = run } = {}) {
+  const r = runner(LC, ["print", `${domain()}/${label}`], { timeoutMs: READ_TIMEOUT_MS });
+  if (r.code === 0) return parsePrint(r.out);
+  return r.code === -1 ? { loaded: null } : { loaded: false };
 }
 const disabledSet = () => parseDisabled(run(LC, ["print-disabled", domain()], { timeoutMs: READ_TIMEOUT_MS }).out);
 const isDisabled = (label) => disabledSet().has(label);

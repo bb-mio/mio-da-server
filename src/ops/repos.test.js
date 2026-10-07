@@ -26,13 +26,20 @@ test("repos: failures ping Brandon", () => {
 });
 
 test("repos: config hangs together", () => {
-  assert.deepEqual(ORDER, ["air", "da", "tme"]);
+  assert.deepEqual(ORDER, ["da", "tme"]);
   for (const key of ORDER) {
     const a = AGENTS[key];
     for (const r of a.repos || []) assert.ok(REPOS[r], `${key} lists unknown repo ${r}`);
-    for (const l of [...((a.control && a.control.restart) || []), ...((a.control && a.control.stop) || [])]) assert.match(l, /^com\.mioda\./);
+    for (const l of (a.control && a.control.restart) || []) assert.match(l, /^com\.mioda\./);
+    assert.deepEqual(a.buttons, ["restart", "deploy"], key);
   }
   for (const l of AGENTS.da.critical) assert.ok(AGENTS.da.services.includes(l), `critical ${l} isn't a DA service`);
   assert.equal(AGENTS.tme.detail, "full");
   assert.equal(AGENTS.da.detail, "minimal");
+});
+
+test("repos: the DA and TME watch each other (each posts the other's down alerts)", () => {
+  assert.equal(AGENTS.da.watcher, "tme");
+  assert.equal(AGENTS.tme.watcher, "da");
+  for (const key of ORDER) assert.ok(ORDER.includes(AGENTS[key].watcher) && AGENTS[key].watcher !== key, key);
 });

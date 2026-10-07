@@ -42,6 +42,16 @@ test("deploy: fast-forwards to GitHub main, restarts, reports the commits", asyn
   assert.equal(lockHeld(), false);
 });
 
+test("deploy: a live-branch report names the commit's author; a manual or button deploy says who ran it", async (t) => {
+  for (const [via, who] of [["live branch", "author tester"], ["manual", "by tester"], ["button", "by tester"]]) {
+    const { emitted, opts, pushFromOther } = setup(t);
+    const sha = pushFromOther("a.txt", "x");
+    const r = await deploy("r", { ...opts, via });
+    assert.equal(r.ok, true, r.text);
+    assert.equal(emitted[0].text.split("\n")[0], `✅ Deployed \`${sha.slice(0, 7)}\` to r (${via}, ${who})`);
+  }
+});
+
 test("deploy: refuses uncommitted changes", async (t) => {
   const { fx, opts, pushFromOther } = setup(t);
   pushFromOther("a.txt", "x");

@@ -59,3 +59,17 @@ test("events: CLI refuses a level other than info or fail", (t) => {
   assert.equal(r.code, 2);
   assert.equal(pending({ dir: path.join(home, "events") }).length, 0);
 });
+
+test("events: publisher defaults to the agent; pending can list one publisher's events", (t) => {
+  const { publisherOf } = require("./events");
+  const dir = tmp(t);
+  emit({ agent: "tme", text: "tme deploy" }, { dir, now: () => 1000 });
+  emit({ agent: "tme", publisher: "da", level: "fail", text: "tme is down" }, { dir, now: () => 2000 });
+  emit({ agent: "da", text: "da note" }, { dir, now: () => 3000 });
+  assert.deepEqual(pending({ dir, publisher: "da" }).map((x) => x.event.text), ["tme is down", "da note"]);
+  assert.deepEqual(pending({ dir, publisher: "tme" }).map((x) => x.event.text), ["tme deploy"]);
+  assert.equal(pending({ dir }).length, 3);
+  assert.equal(publisherOf({ agent: "tme" }), "tme");
+  assert.equal(publisherOf({ agent: "tme", publisher: "da" }), "da");
+  assert.equal(pending({ dir, publisher: "da" })[0].event.agent, "tme", "the thread is still the down app's");
+});

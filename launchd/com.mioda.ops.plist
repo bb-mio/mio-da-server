@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- Status engine for #mio-agent-logs (src/ops/engine.js): writes ~/.mioda-ops/status/<agent>.json
+     every minute. No Slack token: each app posts its own status message from that file.
+     Button permissions: OPS_ADMIN_IDS (default Brandon) and OPS_TME_IDS (TME-only users, e.g. Rashid
+     U252RG108) go in EnvironmentVariables below; then launchctl kickstart -k gui/502/com.mioda.ops. -->
+<dict>
+    <key>Label</key>
+    <string>com.mioda.ops</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/brandon/.local/node/bin/node</string>
+        <string>src/ops/engine.js</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/brandon/mio-da-server</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/Users/brandon/.local/node/bin:/Users/brandon/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+    <key>StandardOutPath</key>
+    <string>/Users/brandon/.mioda-ops/ops.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/brandon/.mioda-ops/ops.log</string>
+</dict>
+</plist>

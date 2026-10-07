@@ -1,14 +1,17 @@
 "use strict";
 // Ops events: one JSON file per event in ~/.mioda-ops/events. Anything on the
-// Air (backup job, deploy script, advisor alerts, write-guard shims) writes
-// here; the Mio Agent Ops bot is the only reader and posts each event as a
-// reply in that agent's thread in #mio-agent-logs, then deletes the file.
+// Air (backup job, deploy script, status engine, advisor alerts, write-guard
+// shims) writes here. Each app's publisher posts the events it publishes as
+// replies in the event agent's thread in #mio-agent-logs, then deletes the file.
+// `publisher` is the app that posts it, `agent` the thread it goes in. They
+// differ only for a down/up alert, which the down app's watcher posts.
 const fs = require("fs");
 const path = require("path");
 const { paths } = require("./paths");
 
 const LEVELS = ["info", "fail"];
 let seq = 0; // keeps same-millisecond events from one process in order
+const publisherOf = (e) => e.publisher || e.agent;
 
 function emit(event, { dir = paths().EVENTS_DIR, now = Date.now } = {}) {
   const e = { at: new Date(now()).toISOString(), level: "info", ...event };
@@ -23,22 +26,25 @@ function emit(event, { dir = paths().EVENTS_DIR, now = Date.now } = {}) {
 }
 
 // Oldest first. A file that won't parse is renamed *.bad so it isn't retried forever.
-function pending({ dir = paths().EVENTS_DIR } = {}) {
+// publisher: only the events that app posts.
+function pending({ dir = paths().EVENTS_DIR, publisher = null } = {}) {
   let names;
   try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".json") && !n.startsWith(".")).sort(); }
   catch { return []; }
   const out = [];
   for (const name of names) {
     const file = path.join(dir, name);
-    try { out.push({ file, event: JSON.parse(fs.readFileSync(file, "utf8")) }); }
-    catch { try { fs.renameSync(file, `${file}.bad`); } catch {} }
+    let event;
+    try { event = JSON.parse(fs.readFileSync(file, "utf8")); }
+    catch { try { fs.renameSync(file, `${file}.bad`); } catch {} continue; }
+    if (!publisher || publisherOf(event) === publisher) out.push({ file, event });
   }
   return out;
 }
 
 function done(file) { try { fs.unlinkSync(file); } catch {} }
 
-module.exports = { emit, pending, done };
+module.exports = { emit, pending, done, publisherOf };
 
 // node src/ops/events.js emit <agent> <info|fail> <text...>
 if (require.main === module) {

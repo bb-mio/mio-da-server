@@ -9,7 +9,7 @@ const NOW = Date.parse("2026-10-07T15:00:00Z");
 const iso = (t) => new Date(t).toISOString();
 const running = (pid = 10) => ({ loaded: true, state: "running", pid, lastExit: "0" });
 const fresh = (parts) => ({ pid: 1, ts: new Date(NOW - 10e3).toISOString(), parts });
-const base = { services: {}, scheduled: {}, hb: null, repos: {}, flagSet: false, stopped: undefined, toolUptime: {}, host: null, offsite: null, deploy: null };
+const base = { services: {}, scheduled: {}, hb: null, repos: {}, flagSet: false, toolUptime: {}, host: null, offsite: null, deploy: null };
 const tmeRepo = (extra = {}) => ({ head: "aaaaaaa1", headSubject: "old", originMain: "aaaaaaa1", branch: "main", ahead: 0, behind: 0, dirty: 0, problem: null, pending: [], ...extra });
 const tmeInput = (extra = {}) => ({
   ...base,
@@ -19,13 +19,18 @@ const tmeInput = (extra = {}) => ({
   ...extra,
 });
 const actionIds = (r) => (r.blocks.find((b) => b.type === "actions") || { elements: [] }).elements.map((a) => a.action_id);
-const goodAir = (extra = {}) => ({
-  ...base,
-  host: { bootAt: NOW - 86400e3, freeBytes: 50e9 },
-  offsite: { at: iso(NOW - 3600e3) },
-  repos: { "mio-da-server": { checkedAt: NOW - 60e3 }, "sales-advisor": { checkedAt: NOW - 61e3 } },
-  ...extra,
-});
+// A healthy DA, Air host lines included (they're part of the DA's message).
+const goodDa = (extra = {}) => {
+  const { AGENTS } = require("./repos");
+  const services = {};
+  for (const l of AGENTS.da.services) services[l] = { info: running(), disabled: false, startedAt: NOW - 3600e3 };
+  const scheduled = {};
+  for (const l of AGENTS.da.scheduled) scheduled[l] = { info: { loaded: true, lastExit: "0" }, lastRunAt: NOW - 3600e3 };
+  const repos = {};
+  for (const r of AGENTS.da.repos) repos[r] = tmeRepo({ checkedAt: NOW - 60e3 });
+  return { ...base, services, scheduled, repos, host: { bootAt: NOW - 86400e3, freeBytes: 50e9 }, offsite: { at: iso(NOW - 3600e3) }, ...extra };
+};
+const airPart = (s) => s.lines.slice(s.lines.indexOf("🖥️ *Air*") + 1);
 
 test("status: serviceLine", () => {
   assert.equal(serviceLine("x", running(), { disabled: true, now: NOW }).level, "stopped");
@@ -61,11 +66,11 @@ test("status: repoLine", () => {
 
 test("status: TME up, Deploy button only when GitHub is ahead", () => {
   const idle = renderAgent(snapshotAgent("tme", tmeInput(), NOW));
-  assert.deepEqual(actionIds(idle), ["ops_restart", "ops_stop"]);
+  assert.deepEqual(actionIds(idle), ["ops_restart"]);
   const s = snapshotAgent("tme", tmeInput({ repos: { "sales-advisor": tmeRepo({ behind: 1, originMain: "bbbbbbb2", pending: [{ sha: "bbbbbbb", subject: "fix pitch", author: "Rashid" }] }) } }), NOW);
   assert.equal(s.level, "up");
   const r = renderAgent(s);
-  assert.deepEqual(actionIds(r), ["ops_restart", "ops_deploy", "ops_stop"]);
+  assert.deepEqual(actionIds(r), ["ops_restart", "ops_deploy"]);
   const dep = r.blocks.find((b) => b.type === "actions").elements[1];
   assert.deepEqual(JSON.parse(dep.value), { agent: "tme", targets: { "sales-advisor": "bbbbbbb2" } });
   assert.match(dep.confirm.text.text, /fix pitch/);
@@ -77,12 +82,21 @@ test("status: a stale heartbeat is down, with a reason", () => {
   assert.match(s.reason, /heartbeat/);
 });
 
-test("status: a stopped TME shows Start, not Stop, and isn't down", () => {
-  const s = snapshotAgent("tme", tmeInput({ services: { "com.mioda.sales-advisor": { info: { loaded: false }, disabled: true } }, stopped: { by: "rashid", at: NOW - 60e3 } }), NOW);
+test("status: a TME stopped over SSH shows stopped, with no buttons, and isn't down", () => {
+  const s = snapshotAgent("tme", tmeInput({ services: { "com.mioda.sales-advisor": { info: { loaded: false }, disabled: true } } }), NOW);
   assert.equal(s.level, "stopped");
   const r = renderAgent(s);
-  assert.deepEqual(actionIds(r), ["ops_restart", "ops_start"]);
-  assert.match(r.blocks[0].text.text, /stopped by rashid/);
+  assert.deepEqual(actionIds(r), [], "a stopped app can't answer its buttons");
+  assert.ok(!r.blocks.some((b) => b.type === "actions"));
+  assert.match(r.blocks[0].text.text, /^⏸️ \*TME Support Assistant\*\n⏸️ sales-advisor stopped/);
+});
+
+test("status: no Stop or Start button anywhere", () => {
+  const { AGENTS } = require("./repos");
+  for (const [key, a] of Object.entries(AGENTS)) {
+    assert.ok(!a.buttons.includes("stop"), key);
+    assert.ok(!(a.control && a.control.stop), key);
+  }
 });
 
 test("status: Success is stopped by its flag, down when the DA server isn't running", () => {
@@ -100,21 +114,24 @@ test("status: the Deploy confirm text stays inside Slack's 300 characters", () =
   assert.ok(dep.confirm.text.text.length <= 300);
 });
 
-test("status: Air degrades on low disk and an old Mac copy", () => {
-  const s = snapshotAgent("air", goodAir({ host: { bootAt: NOW - 86400e3, freeBytes: 5e9 }, offsite: { at: new Date(NOW - 72 * 3600e3).toISOString() } }), NOW);
+test("status: the Air's lines sit under a sub-header in the DA's message", () => {
+  const s = snapshotAgent("da", goodDa(), NOW);
+  assert.equal(s.level, "up", s.lines.join("\n"));
+  assert.deepEqual(airPart(s), ["▫️ up 24h", "💾 50 GB free", "🗄️ last copy to the Mac 10:00 AM (1h ago)"]);
+  const text = renderAgent(s).blocks[0].text.text;
+  assert.match(text, /^🟢 \*Mio DA\*\n/);
+  assert.match(text, /\n🖥️ \*Air\*\n▫️ up 24h\n/);
+});
+
+test("status: the Air's low disk and an old Mac copy make the DA yellow, never down", () => {
+  const s = snapshotAgent("da", goodDa({ host: { bootAt: NOW - 86400e3, freeBytes: 5e9 }, offsite: { at: new Date(NOW - 72 * 3600e3).toISOString() } }), NOW);
   assert.equal(s.level, "degraded");
-  assert.equal(s.lines.length, 3);
+  assert.equal(s.reason, null);
+  assert.deepEqual(airPart(s).slice(1), ["🟡 5 GB free", "🟡 last copy to the Mac 11:00 AM (3d 0h ago)"]);
 });
 
 test("status: the DA isn't marked down for a heartbeat it doesn't write yet", () => {
-  const { AGENTS } = require("./repos");
-  const services = {};
-  for (const l of AGENTS.da.services) services[l] = { info: running(), disabled: false, startedAt: NOW - 3600e3 };
-  const scheduled = {};
-  for (const l of AGENTS.da.scheduled) scheduled[l] = { info: { loaded: true, lastExit: "0" }, lastRunAt: NOW - 3600e3 };
-  const repos = {};
-  for (const r of AGENTS.da.repos) repos[r] = tmeRepo();
-  const s = snapshotAgent("da", { ...base, services, scheduled, repos }, NOW);
+  const s = snapshotAgent("da", goodDa(), NOW);
   assert.equal(s.level, "up", s.lines.join("\n"));
 });
 
@@ -125,19 +142,22 @@ test("status: renderHash ignores the checked line", () => {
 
 // ---- Amendments from earlier reviews ----
 
-test("status: Air flags a backup job that stopped running, or never wrote its state", () => {
-  const ok = snapshotAgent("air", goodAir(), NOW);
+test("status: the DA's Air lines flag a backup job that stopped running, or never wrote its state", () => {
+  const ok = snapshotAgent("da", goodDa(), NOW);
   assert.equal(ok.level, "up", ok.lines.join("\n"));
   assert.ok(!ok.lines.some((l) => /backup job/.test(l)), "no backup line while it's running");
 
-  const stale = snapshotAgent("air", goodAir({ repos: { "mio-da-server": { checkedAt: NOW - 25 * 60e3 }, "sales-advisor": { checkedAt: NOW - 11 * 60e3 } } }), NOW);
+  const repos = goodDa().repos;
+  for (const r of Object.keys(repos)) repos[r] = { ...repos[r], checkedAt: NOW - 25 * 60e3 };
+  repos["nova-tools"].checkedAt = NOW - 11 * 60e3;
+  const stale = snapshotAgent("da", goodDa({ repos }), NOW);
   assert.equal(stale.level, "degraded");
-  assert.ok(stale.lines.some((l) => /^🟡 backup job last ran 11m ago/.test(l)), stale.lines.join("\n"));
+  assert.ok(airPart(stale).some((l) => /^🟡 backup job last ran 11m ago/.test(l)), stale.lines.join("\n"));
 
-  for (const repos of [null, {}]) {
-    const none = snapshotAgent("air", goodAir({ repos }), NOW);
+  for (const r of [null, {}]) {
+    const none = snapshotAgent("da", goodDa({ repos: r }), NOW);
     assert.equal(none.level, "degraded");
-    assert.ok(none.lines.some((l) => /^🟡 backup job/.test(l)), none.lines.join("\n"));
+    assert.ok(airPart(none).some((l) => /^🟡 backup job/.test(l)), none.lines.join("\n"));
   }
 });
 
@@ -215,7 +235,7 @@ test("status: no Deploy button for a repo the deploy would refuse (uncommitted f
   const behind = { behind: 2, originMain: "bbbbbbb2", pending: [{ sha: "bbbbbbb", subject: "x", author: "y" }] };
   for (const extra of [{ dirty: 3 }, { branch: "wip" }, { branch: null }]) {
     const s = snapshotAgent("tme", tmeInput({ repos: { "sales-advisor": tmeRepo({ ...behind, ...extra }) } }), NOW);
-    assert.deepEqual(actionIds(renderAgent(s)), ["ops_restart", "ops_stop"], JSON.stringify(extra));
+    assert.deepEqual(actionIds(renderAgent(s)), ["ops_restart"], JSON.stringify(extra));
     assert.ok(s.lines.some((l) => /deploy waits/.test(l)), s.lines.join("\n"));
   }
 });
@@ -256,19 +276,19 @@ test("status: gather reads launchd, the ops files and the host", (t) => {
     print: (l) => (l === "com.mioda.weekly-draft" ? { loaded: false } : { loaded: true, state: "running", pid: process.pid, lastExit: "0", stdoutPath: log }),
   };
 
-  // No ops files yet: repos is null (the Air says so), nothing throws.
-  const empty = gather("air", { lc });
+  // No ops files yet: repos is null (the DA's Air lines say so), nothing throws.
+  const empty = gather("da", { lc });
   assert.equal(empty.repos, null);
   assert.equal(empty.offsite, null);
   assert.equal(empty.deploy, null);
   assert.ok(empty.host.bootAt > 0 && empty.host.bootAt < Date.now(), JSON.stringify(empty.host));
   assert.ok(empty.host.freeBytes > 0, JSON.stringify(empty.host));
-  assert.equal(snapshotAgent("air", empty).level, "degraded");
+  assert.ok(airPart(snapshotAgent("da", empty)).includes("🟡 backup job state missing or unreadable (repos-state.json)"));
 
   fs.writeFileSync(path.join(ops, "repos-state.json"), JSON.stringify({ "mio-da-server": tmeRepo({ checkedAt: Date.now() }) }));
   fs.writeFileSync(path.join(ops, "deploys.json"), JSON.stringify({ da: { sha: "abc", by: "brandon", via: "manual", at: iso(Date.now()) } }));
   fs.writeFileSync(path.join(ops, "offsite.json"), JSON.stringify({ at: iso(Date.now()), bytes: 1 }));
-  const da = gather("da", { lc, stopped: { by: "x", at: 1 } });
+  const da = gather("da", { lc });
   const server = da.services["com.mioda.server"];
   assert.equal(server.info.state, "running");
   assert.equal(da.services["com.mioda.dashboard"].disabled, true);
@@ -279,12 +299,13 @@ test("status: gather reads launchd, the ops files and the host", (t) => {
   assert.equal(da.repos["mio-da-server"].head, "aaaaaaa1");
   assert.equal(da.deploy.by, "brandon");
   assert.deepEqual(da.toolUptime, { nova: { status: "down" } });
-  assert.deepEqual(da.stopped, { by: "x", at: 1 });
-  assert.equal(da.host, null);
+  assert.equal(da.offsite.bytes, 1);
   const s = snapshotAgent("da", da);
   assert.ok(s.lines.includes("🟡 Nova session logged out"), s.lines.join("\n"));
-  assert.equal(gather("tme", { lc }).deploy, null);
-  assert.equal(gather("air", { lc }).offsite.bytes, 1);
+  const tme = gather("tme", { lc });
+  assert.equal(tme.deploy, null);
+  assert.equal(tme.host, null, "host lines are the DA's");
+  assert.equal(tme.offsite, null);
 });
 
 test("status: the CLI prints every agent without Slack", () => {
@@ -292,8 +313,9 @@ test("status: the CLI prints every agent without Slack", () => {
   const ops = fs.mkdtempSync(path.join(os.tmpdir(), "ops-status-cli-"));
   const r = run(process.execPath, [path.join(__dirname, "status.js")], { env: { ...process.env, OPS_HOME: ops }, timeoutMs: 60000 });
   assert.equal(r.code, 0, r.err);
-  for (const title of ["*Air*", "*Mio DA*", "*TME Support Assistant*"]) assert.ok(r.out.includes(title), r.out);
-  assert.equal((r.out.match(/^ {2}buttons: /gm) || []).length, 3, r.out);
+  for (const title of ["*Mio DA*", "🖥️ *Air*", "*TME Support Assistant*"]) assert.ok(r.out.includes(title), r.out);
+  assert.equal((r.out.match(/^ {2}buttons: /gm) || []).length, 2, r.out);
+  assert.ok(!/ops_stop|ops_start/.test(r.out), r.out);
 });
 
 // ---- Fix round ----
@@ -368,9 +390,9 @@ test("status: an idle status message doesn't change within the hour", () => {
     for (const r of AGENTS.da.repos) repos[r] = tmeRepo({ checkedAt: t - 60e3 });
     return { ...base, services, scheduled, repos, deploy: { sha: "x", by: "brandon", via: "manual", at: iso(NOW - 2 * 3600e3) } };
   };
-  const airAt = (t) => goodAir({ host: { bootAt: NOW - 33 * 864e5, freeBytes: 202e9 }, offsite: { at: iso(NOW - 3.2 * 3600e3) }, repos: { "mio-da-server": { checkedAt: t - 60e3 } } });
+  const daWithAir = (t) => ({ ...daAt(t), host: { bootAt: NOW - 33 * 864e5, freeBytes: 202e9 }, offsite: { at: iso(NOW - 3.2 * 3600e3) } });
   const later = NOW + 40 * 60e3;
-  for (const [key, at] of [["da", daAt], ["air", airAt]]) {
+  for (const [key, at] of [["da", daAt], ["da", daWithAir]]) {
     const a = renderAgent(snapshotAgent(key, at(NOW), NOW));
     const b = renderAgent(snapshotAgent(key, at(later), later));
     assert.equal(renderHash(a), renderHash(b), `${key}:\n${a.blocks[0].text.text}\n---\n${b.blocks[0].text.text}`);
@@ -386,12 +408,19 @@ test("status: Slack limits cut by characters, never through an emoji or an escap
   assert.ok(!lone.test(c));
   assert.equal(cut(`${"a".repeat(6)}&amp;bc`, 10), `${"a".repeat(6)}…`, "a cut inside &amp; drops the partial escape");
   assert.equal(cut(`${"a".repeat(3)}&amp;bcdef`, 10), `${"a".repeat(3)}&amp;b…`, "a whole escape stays");
+  assert.equal(cut(`${"a".repeat(5)}&amp;bcdef`, 10), `${"a".repeat(5)}…`, "a cut right after &amp (before its ;) drops it");
+  assert.equal(cut(`${"a".repeat(5)}&lt;bcdef`, 9), `${"a".repeat(5)}…`, "&lt cut before its ;");
 
-  // The section text: 3000 characters, with emoji lines across the boundary.
+  // The section text: 2900 characters (margin under Slack's 3000 if it counts
+  // UTF-16 units), with emoji lines across the boundary.
   const s = snapshotAgent("tme", tmeInput(), NOW);
   const big = renderAgent({ ...s, lines: Array.from({ length: 400 }, () => "🟢 ok & 🔴") });
   const text = big.blocks[0].text.text;
-  assert.ok(Array.from(text).length <= 3000, String(Array.from(text).length));
+  assert.ok(Array.from(text).length <= 2900, String(Array.from(text).length));
+  assert.ok(text.length <= 2950, `UTF-16 length ${text.length}`);
+  // Mostly plain text: the 2900 code point limit is the one that cuts.
+  const plain = renderAgent({ ...s, lines: Array.from({ length: 400 }, () => "a plain status line of some length") }).blocks[0].text.text;
+  assert.equal(Array.from(plain).length, 2900);
   assert.ok(text.endsWith("…"));
   assert.ok(!lone.test(text));
 
@@ -417,13 +446,46 @@ test("status: gatherAll reads launchd's disabled list once for every agent", (t)
     disabledSet: () => { reads += 1; return new Set(["com.mioda.sales-advisor"]); },
     print: () => ({ loaded: true, state: "running", pid: process.pid, lastExit: "0" }),
   };
-  const all = gatherAll({ lc, stopped: { tme: { by: "brandon", at: 1 } } });
+  const all = gatherAll({ lc });
   assert.equal(reads, 1);
-  assert.deepEqual(Object.keys(all), ["air", "da", "tme"]);
+  assert.deepEqual(Object.keys(all), ["da", "tme"]);
   assert.equal(all.tme.services["com.mioda.sales-advisor"].disabled, true);
-  assert.deepEqual(all.tme.stopped, { by: "brandon", at: 1 });
-  assert.equal(all.da.stopped, undefined);
   assert.equal(snapshotAgent("tme", all.tme).level, "stopped");
+  assert.ok(all.da.host && all.da.host.freeBytes > 0, "the DA carries the Air's host lines");
   // One batched ps call still finds each service's start time.
   assert.ok(Math.abs(all.da.services["com.mioda.egress"].startedAt - (Date.now() - process.uptime() * 1000)) < 3000);
+});
+
+// ---- Batch G2 (per-app monitors) ----
+
+test("status: a launchctl that timed out is 'status unknown', yellow, never down", () => {
+  const unknown = serviceLine("x", { loaded: null }, { now: NOW });
+  assert.deepEqual(unknown, { level: "degraded", line: "🟡 x status unknown (launchctl timed out)" });
+  assert.equal(scheduledLine("j", { loaded: null }, { lastRunAt: NOW - 60e3, now: NOW }).line, "🟡 j status unknown (launchctl timed out)");
+  const tme = snapshotAgent("tme", tmeInput({ services: { "com.mioda.sales-advisor": { info: { loaded: null }, disabled: false } } }), NOW);
+  assert.equal(tme.level, "degraded");
+  assert.equal(tme.reason, null);
+  const services = goodDa().services;
+  services["com.mioda.server"] = { info: { loaded: null }, disabled: false };
+  const da = snapshotAgent("da", goodDa({ services }), NOW);
+  assert.equal(da.level, "degraded", "even a critical service");
+  assert.ok(da.lines.includes("🟡 server status unknown (launchctl timed out)"), da.lines.join("\n"));
+});
+
+test("status: the DA's Restart confirm says what's cut off", () => {
+  const r = renderAgent(snapshotAgent("da", goodDa(), NOW));
+  const restart = r.blocks.find((b) => b.type === "actions").elements[0];
+  assert.equal(restart.action_id, "ops_restart");
+  assert.deepEqual(JSON.parse(restart.value), { agent: "da" });
+  assert.match(restart.confirm.text.text, /cut off/);
+});
+
+test("status: gatherAll leaves out an agent whose gather throws, when asked to", () => {
+  const { gatherAll } = require("./status");
+  const errors = [];
+  const lc = { disabledSet: () => new Set(), print: () => { throw new Error("boom"); } };
+  const all = gatherAll({ lc, onError: (key, e) => errors.push([key, e.message]) });
+  assert.deepEqual(Object.keys(all), []);
+  assert.deepEqual(errors, [["da", "boom"], ["tme", "boom"]]);
+  assert.throws(() => gatherAll({ lc }), /boom/);
 });

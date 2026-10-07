@@ -173,7 +173,9 @@ async function deploy(name, opts = {}) {
     }
 
     const ok = results.every((r) => r.ok);
-    const who = `(${via}, by ${by})`;
+    // For a live-branch deploy `by` is the commit's author (the backup job
+    // passes git's %an), not someone who ran the deploy.
+    const who = `(${via}, ${via === "live branch" ? "author" : "by"} ${by})`;
     const line = (r, after = "") => `• ${after}${r.label} ${r.skipped ? "not restarted: it's stopped"
       : r.notLoaded ? "isn't loaded, so it wasn't restarted"
         : r.ok ? `back up in ${r.secs} s` : after ? "still down" : "did NOT come back up"}`;

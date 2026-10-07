@@ -27,6 +27,15 @@ test("launchctl: parsePrint for a scheduled job that's waiting and never exited"
   assert.equal(p.lastExit, "(never exited)");
 });
 
+test("launchctl: print says loaded: null when launchctl timed out, false when the job isn't there", () => {
+  const { print } = require("./launchctl");
+  const timedOut = () => ({ code: -1, out: "", err: "spawnSync /bin/launchctl ETIMEDOUT\nkilled by SIGTERM" });
+  assert.deepEqual(print("com.mioda.x", { runner: timedOut }), { loaded: null });
+  const missing = () => ({ code: 113, out: "", err: "Could not find service" });
+  assert.deepEqual(print("com.mioda.x", { runner: missing }), { loaded: false });
+  assert.equal(print("com.mioda.server", { runner: () => ({ code: 0, out: PRINT, err: "" }) }).pid, 4242);
+});
+
 test("launchctl: parseDisabled understands both 'disabled' and old 'true'", () => {
   const set = parseDisabled(`disabled services = {\n\t"com.apple.x" => enabled\n\t"com.mioda.sales-advisor" => disabled\n\t"com.old" => true\n}`);
   assert.deepEqual([...set].sort(), ["com.mioda.sales-advisor", "com.old"]);

@@ -1,6 +1,7 @@
 "use strict";
 // Status messages for #mio-agent-logs: snapshot each agent from launchd,
-// heartbeats and the backup job's repo state, then render Block Kit.
+// heartbeats and the backup job's repo state, then render Block Kit. The
+// status engine (engine.js) runs this every minute; each app posts its own.
 const crypto = require("crypto");
 const { ageMs } = require("./heartbeat");
 const { AGENTS, ORDER } = require("./repos");
@@ -25,11 +26,25 @@ const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").
 const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 // Slack's length limits, counted in characters (code points, so an emoji is
 // never split), ending with "…" when cut. A cut never leaves half of an
-// escape like &amp; (in escaped text a bare & only starts one).
+// escape like &amp; (in escaped text a bare & only starts one, and a cut
+// right before its ";" leaves "&amp").
 function cut(s, max) {
   const chars = Array.from(String(s));
   if (chars.length <= max) return String(s);
-  return `${chars.slice(0, max - 1).join("").replace(/&[a-z]{0,3}$/, "")}…`;
+  return `${chars.slice(0, max - 1).join("").replace(/&[a-z]*$/, "")}…`;
+}
+// A section's text may be 3000 characters. Slack may count UTF-16 units, where
+// an emoji is two, so the status text stops at 2900 code points and, for text
+// that is mostly emoji, 2950 UTF-16 units. The margin also leaves room for a
+// publisher's "status engine stalled" line.
+const SECTION_MAX = 2900;
+const SECTION_UNITS = 2950;
+function fitSection(text) {
+  let max = SECTION_MAX;
+  let out = cut(text, max);
+  // Every code point is at least one unit, so dropping the excess converges.
+  while (out.length > SECTION_UNITS && max > 1) { max -= out.length - SECTION_UNITS; out = cut(text, max); }
+  return out;
 }
 const len = (s) => Array.from(s).length;
 
@@ -50,8 +65,13 @@ const day = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/
 const when = (t, now) => `${hhmm(t)}${day(t) !== day(now) ? ` (${dur(now - t)} ago)` : ""}`;
 const secs = (ms) => `${Math.max(0, Math.round(ms / 1000))}s`;
 
+// launchctl.print returns loaded: null when launchctl timed out: nothing is
+// known, so it's yellow, never down (and never a down alert).
+const unknownLine = (name) => ({ level: "degraded", line: `🟡 ${name} status unknown (launchctl timed out)` });
+
 function serviceLine(name, info, { disabled, now, startedAt } = {}) {
   if (disabled) return { level: "stopped", line: `⏸️ ${name} stopped` };
+  if (info && info.loaded === null) return unknownLine(name);
   if (!info || !info.loaded) return { level: "down", line: `🔴 ${name} not loaded` };
   if (info.state !== "running") return { level: "down", line: `🔴 ${name} not running (last exit ${info.lastExit || "?"})` };
   return { level: "up", line: `🟢 ${name} up${startedAt ? ` ${dur(now - startedAt)}` : ""}` };
@@ -62,6 +82,7 @@ function serviceLine(name, info, { disabled, now, startedAt } = {}) {
 // write nothing, so the line says "logged", not "ran".
 function scheduledLine(name, info, { lastRunAt, now }) {
   const ran = lastRunAt ? `last logged ${when(lastRunAt, now)}` : "nothing logged yet";
+  if (info && info.loaded === null) return unknownLine(name);
   if (!info || !info.loaded) return { level: "degraded", line: `🟡 ${name} not loaded` };
   const code = String(info.lastExit || "").trim();
   if (code && !/^0\b/.test(code) && !/never/.test(code)) return { level: "degraded", line: `🟡 ${name} last run failed (exit ${code}), ${ran}` };
@@ -137,6 +158,30 @@ function heartbeatLine(hb, part, label, now) {
   return { level: "up", fresh: true, line: `▫️ ${label} Slack connection not tracked` };
 }
 
+// The Air's own health, shown under a "🖥️ Air" sub-header in the DA's message.
+// Never down: a full disk or a stale backup job is yellow.
+function airLines(input, now) {
+  const out = [];
+  const add = (level, line) => out.push({ level, line });
+  const h = input.host || {};
+  add("up", `▫️ up ${h.bootAt ? dur(now - h.bootAt) : "?"}`);
+  const gb = (h.freeBytes || 0) / 1e9;
+  add(gb < 10 ? "degraded" : "up", `${gb < 10 ? "🟡" : "💾"} ${gb.toFixed(0)} GB free`);
+  const off = input.offsite && Date.parse(input.offsite.at);
+  if (!off) add("degraded", "🟡 no copy to the Mac yet");
+  else {
+    const old = now - off > 48 * 3600e3;
+    add(old ? "degraded" : "up", `${old ? "🟡" : "🗄️"} last copy to the Mac ${hhmm(off)} (${dur(now - off)} ago)`);
+  }
+  // Nothing else alerts if launchd stops running com.mioda.git-backup.
+  const repos = isObj(input.repos) ? input.repos : {};
+  const last = Math.max(...Object.values(repos).map((r) => (isObj(r) ? r.checkedAt : null)).filter(Number.isFinite));
+  if (!isObj(input.repos)) add("degraded", "🟡 backup job state missing or unreadable (repos-state.json)");
+  else if (!Number.isFinite(last)) add("degraded", "🟡 backup job hasn't checked any repo yet");
+  else if (now - last > BACKUP_STALE_MS) add("degraded", `🟡 backup job last ran ${dur(now - last)} ago`);
+  return out;
+}
+
 function snapshotAgent(key, input, now = Date.now()) {
   const a = AGENTS[key];
   const repos = isObj(input.repos) ? input.repos : {};
@@ -153,23 +198,7 @@ function snapshotAgent(key, input, now = Date.now()) {
   const isRunning = (label) => !svc(label).disabled && svc(label).info && svc(label).info.state === "running";
   let stopped = false;
 
-  if (key === "air") {
-    const h = input.host || {};
-    add({ level: "up", line: `🖥️ up ${h.bootAt ? dur(now - h.bootAt) : "?"}` });
-    const gb = (h.freeBytes || 0) / 1e9;
-    add({ level: gb < 10 ? "degraded" : "up", line: `${gb < 10 ? "🟡" : "💾"} ${gb.toFixed(0)} GB free` });
-    const off = input.offsite && Date.parse(input.offsite.at);
-    if (!off) add({ level: "degraded", line: "🟡 no copy to the Mac yet" });
-    else {
-      const old = now - off > 48 * 3600e3;
-      add({ level: old ? "degraded" : "up", line: `${old ? "🟡" : "🗄️"} last copy to the Mac ${hhmm(off)} (${dur(now - off)} ago)` });
-    }
-    // Nothing else alerts if launchd stops running com.mioda.git-backup.
-    const last = Math.max(...Object.values(repos).map((r) => (isObj(r) ? r.checkedAt : null)).filter(Number.isFinite));
-    if (!isObj(input.repos)) add({ level: "degraded", line: "🟡 backup job state missing or unreadable (repos-state.json)" });
-    else if (!Number.isFinite(last)) add({ level: "degraded", line: "🟡 backup job hasn't checked any repo yet" });
-    else if (now - last > BACKUP_STALE_MS) add({ level: "degraded", line: `🟡 backup job last ran ${dur(now - last)} ago` });
-  } else if (key === "da") {
+  if (key === "da") {
     for (const label of a.services) {
       const l = serviceLine(nameOf(label), svc(label).info, { disabled: svc(label).disabled, now, startedAt: svc(label).startedAt });
       // Only the critical services make the DA down; the rest are yellow.
@@ -186,6 +215,8 @@ function snapshotAgent(key, input, now = Date.now()) {
     for (const name of a.repos) { add(repoLine(name, repos[name])); add(liveLine(name, repos[name])); }
     const dl = deployLine(input.deploy, a.repos, repos, now);
     if (dl) lines.push(dl);
+    lines.push("🖥️ *Air*");
+    for (const l of airLines(input, now)) add(l);
     stopped = !!svc("com.mioda.server").disabled;
   } else if (key === "success") {
     if (input.flagSet) { stopped = true; lines.push("⏸️ Success app and poller are off (the DA keeps running)"); }
@@ -225,10 +256,7 @@ function snapshotAgent(key, input, now = Date.now()) {
       for (const c of r.pending || []) pending.push({ repo: name, ...c });
     }
   }
-  return {
-    key, title: a.title, level: stopped ? "stopped" : level, reason, lines, targets, pending, behind,
-    stoppedBy: input.stopped || null, buttons: a.buttons, checkedAt: now,
-  };
+  return { key, title: a.title, level: stopped ? "stopped" : level, reason, lines, targets, pending, behind, buttons: a.buttons, checkedAt: now };
 }
 
 const DOT = { up: "🟢", degraded: "🟡", down: "🔴", stopped: "⏸️" };
@@ -239,15 +267,21 @@ const confirm = (title, text, ok) => ({
   deny: { type: "plain_text", text: "Cancel" },
 });
 
+const RESTART_TEXT = {
+  da: "Mio DA goes offline for a few seconds. Anything it's doing right now is cut off.",
+  success: "This restarts the whole Mio DA server (the Success Assistant runs inside it). Anything the DA is doing right now is cut off.",
+};
+
+// Restart and Deploy latest. Each app handles its own buttons, so a stopped
+// app (stopped over SSH) gets none: nothing would answer them.
 function buttonsFor(s) {
   const out = [];
+  if (s.level === "stopped") return out;
   const value = (extra = {}) => JSON.stringify({ agent: s.key, ...extra });
   if (s.buttons.includes("restart")) {
     out.push({
       type: "button", action_id: "ops_restart", text: { type: "plain_text", text: "Restart" }, value: value(),
-      confirm: confirm(`Restart ${s.title}?`, s.key === "success"
-        ? "This restarts the whole Mio DA server (the Success Assistant runs inside it). Anything the DA is doing right now is cut off."
-        : `${s.title} goes offline for a few seconds.`, "Restart"),
+      confirm: confirm(`Restart ${s.title}?`, RESTART_TEXT[s.key] || `${s.title} goes offline for a few seconds.`, "Restart"),
     });
   }
   if (s.buttons.includes("deploy") && Object.keys(s.targets).length) {
@@ -264,18 +298,12 @@ function buttonsFor(s) {
       confirm: confirm(`Deploy to ${s.title}?`, text, "Deploy"),
     });
   }
-  if (s.buttons.includes("stop")) {
-    out.push(s.level === "stopped"
-      ? { type: "button", action_id: "ops_start", style: "primary", text: { type: "plain_text", text: "Start" }, value: value() }
-      : { type: "button", action_id: "ops_stop", style: "danger", text: { type: "plain_text", text: "Stop" }, value: value(),
-          confirm: confirm(`Stop ${s.title}?`, "It stays off, even after a reboot, until someone presses Start.", "Stop") });
-  }
   return out;
 }
 
 function renderAgent(s) {
-  const head = `${DOT[s.level]} *${s.title}*${s.level === "stopped" && s.stoppedBy ? ` · stopped by ${esc(s.stoppedBy.by)} ${when(s.stoppedBy.at, s.checkedAt)}` : ""}`;
-  const blocks = [{ type: "section", text: { type: "mrkdwn", text: cut([head, ...s.lines].join("\n"), 3000) } }];
+  const head = `${DOT[s.level]} *${s.title}*`;
+  const blocks = [{ type: "section", text: { type: "mrkdwn", text: fitSection([head, ...s.lines].join("\n")) } }];
   const actions = buttonsFor(s);
   if (actions.length) blocks.push({ type: "actions", block_id: `ops_${s.key}`, elements: actions });
   blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: `checked ${hhmm(s.checkedAt)}` }] });
@@ -294,7 +322,7 @@ const { readHeartbeat } = require("./heartbeat");
 const { paths, readJson } = require("./paths");
 
 // Collector commands answer in milliseconds; a hung one must not freeze the
-// Ops bot's loop (launchctl.js reads have the same limit).
+// status engine's loop (launchctl.js reads have the same limit).
 const READ_TIMEOUT_MS = 5000;
 
 // Start times of several pids in one ps call. LC_ALL=C: ps formats lstart by
@@ -319,11 +347,11 @@ function hostInfo() {
 
 // Everything snapshotAgent needs for one agent, read from the live Air.
 // disabled: launchd's disabled set, when the caller already read it (gatherAll).
-function gather(key, { stopped, lc = lcReal, disabled } = {}) {
+function gather(key, { lc = lcReal, disabled } = {}) {
   const a = AGENTS[key];
   const home = process.env.HOME || os.homedir();
   const off = disabled || lc.disabledSet();
-  const labels = new Set([...(a.services || []), ...((a.control && a.control.restart) || []), ...((a.control && a.control.stop) || [])]);
+  const labels = new Set([...(a.services || []), ...((a.control && a.control.restart) || [])]);
   const services = {};
   for (const l of labels) services[l] = { info: lc.print(l), disabled: off.has(l), startedAt: null };
   const starts = procStarts(Object.values(services).map((x) => x.info.pid).filter(Boolean));
@@ -338,24 +366,27 @@ function gather(key, { stopped, lc = lcReal, disabled } = {}) {
     hb: a.heartbeat ? readHeartbeat(a.heartbeat.file) : null,
     repos: readJson(paths().REPOS_STATE, null), // null = missing or unreadable (the Air reports it)
     flagSet: !!(a.control && a.control.flag && fs.existsSync(a.control.flag)),
-    stopped,
     toolUptime: key === "da" ? readJson(path.join(home, "mio-da-server", "data", "tool-uptime-state.json"), {}) : {},
-    host: key === "air" ? hostInfo() : null,
-    offsite: key === "air" ? readJson(paths().OFFSITE, null) : null,
+    // The Air's host lines go in the DA's message.
+    host: key === "da" ? hostInfo() : null,
+    offsite: key === "da" ? readJson(paths().OFFSITE, null) : null,
     deploy: (readJson(paths().DEPLOYS, null) || {})[key] || null,
   };
 }
 
 // One refresh: every agent in ORDER, with launchd's disabled list read once.
-// stopped: { <agent>: { by, at } } from the Ops bot's state.
-function gatherAll({ lc = lcReal, stopped = {} } = {}) {
+// A gather that throws is logged and left out (onError), so one bad agent never
+// blanks the others.
+function gatherAll({ lc = lcReal, onError = null } = {}) {
   const disabled = lc.disabledSet();
   const out = {};
-  for (const key of ORDER) out[key] = gather(key, { lc, disabled, stopped: stopped[key] });
+  for (const key of ORDER) {
+    try { out[key] = gather(key, { lc, disabled }); } catch (e) { if (!onError) throw e; onError(key, e); }
+  }
   return out;
 }
 
-module.exports = { dur, hhmm, cut, serviceLine, scheduledLine, repoLine, snapshotAgent, renderAgent, renderHash, buttonsFor, gather, gatherAll };
+module.exports = { dur, hhmm, cut, fitSection, SECTION_MAX, SECTION_UNITS, serviceLine, scheduledLine, repoLine, airLines, snapshotAgent, renderAgent, renderHash, buttonsFor, gather, gatherAll };
 
 // node src/ops/status.js   -> prints every status message as text (no Slack)
 if (require.main === module) {

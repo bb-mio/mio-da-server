@@ -1,5 +1,5 @@
 "use strict";
-// Runtime files for the ops tooling (backup job, deploy script, Ops bot).
+// Runtime files for the ops tooling (backup job, deploy script, status engine, publishers).
 // OPS_HOME is read on every call so tests can point it at a temp dir.
 const fs = require("fs");
 const os = require("os");
@@ -11,7 +11,11 @@ function paths() {
     OPS_HOME: home,
     EVENTS_DIR: path.join(home, "events"),
     REPOS_STATE: path.join(home, "repos-state.json"),
-    OPS_STATE: path.join(home, "ops-state.json"),
+    // The status engine (engine.js) writes status/<agent>.json every minute;
+    // each app's publisher keeps its message's ts in messages/<agent>.json.
+    STATUS_DIR: path.join(home, "status"),
+    MESSAGES_DIR: path.join(home, "messages"),
+    ENGINE_STATE: path.join(home, "engine-state.json"),
     DEPLOYS: path.join(home, "deploys.json"),
     OFFSITE: path.join(home, "offsite.json"),
     DEPLOY_LOCK: path.join(home, "deploy.lock"),
