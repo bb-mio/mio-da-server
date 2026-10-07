@@ -3,6 +3,7 @@ const assert = require("node:assert");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { spawnSync } = require("child_process");
 // Before anything reads paths(): this file must never touch the real ~/.mioda-ops.
 process.env.OPS_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "ops-run-"));
 test.after(() => fs.rmSync(process.env.OPS_HOME, { recursive: true, force: true }));
@@ -260,4 +261,36 @@ test("runOnce: a state file that won't parse is kept as .bad and the run starts 
   assert.equal(fs.readFileSync(`${file}.bad`, "utf8"), "{ half a file");
   assert.equal(state().r.action, "in-sync", "a good file replaces it");
   assert.ok(logs.includes("repos-state.json didn't parse; kept it as repos-state.json.bad and started fresh"), logs.join("\n"));
+});
+
+// The CLI as launchd runs it, but with HOME in a temp dir: the real repo
+// folders don't exist there, so nothing is fetched or pushed.
+function cli(t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ops-cli-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const opsHome = path.join(home, ".mioda-ops");
+  const env = { PATH: process.env.PATH, HOME: home, OPS_HOME: opsHome };
+  const run = () => spawnSync(process.execPath, [path.join(__dirname, "gitSync.js")], { env, encoding: "utf8", timeout: 60000 });
+  return { opsHome, run };
+}
+
+test("gitSync CLI: skips the run while another run holds git-backup.lock", (t) => {
+  const { opsHome, run } = cli(t);
+  fs.mkdirSync(opsHome, { recursive: true });
+  fs.writeFileSync(path.join(opsHome, "git-backup.lock"), JSON.stringify({ pid: process.pid, what: "git-backup run", at: new Date().toISOString() }));
+  const r = run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, new RegExp(`skipped: another git-backup run is still going \\(pid ${process.pid}, since `));
+  assert.equal(r.stdout.trim().split("\n").length, 1, "one log line");
+  assert.equal(fs.existsSync(path.join(opsHome, "repos-state.json")), false, "nothing ran");
+});
+
+test("gitSync CLI: a run takes git-backup.lock and lets it go", (t) => {
+  const { opsHome, run } = cli(t);
+  const r = run();
+  assert.equal(r.status, 0, r.stderr);
+  const s = JSON.parse(fs.readFileSync(path.join(opsHome, "repos-state.json"), "utf8"));
+  assert.deepEqual(Object.keys(s).sort(), ["mio-da-server", "mio-unsubscribe", "nova-tools", "sales-advisor"]);
+  assert.equal(s["nova-tools"].problemKind, "fetch", "no such folder under the temp HOME");
+  assert.deepEqual(fs.readdirSync(opsHome).sort(), ["repos-state.json"], "lock released, no temp files");
 });

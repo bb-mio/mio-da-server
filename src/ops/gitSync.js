@@ -299,7 +299,18 @@ async function runOnce({ repos = require("./repos").REPOS, deploy, log = logLine
 
 module.exports = { classify, liveAction, dirtyNotice, gitleaksScan, syncRepo, applyProblem, runOnce };
 
-// launchd com.mioda.git-backup runs this every 2 minutes.
+// launchd com.mioda.git-backup runs this every 2 minutes. Its own lock keeps a
+// manual run from overlapping a launchd run (separate from the deploy lock).
 if (require.main === module) {
-  runOnce().catch((e) => { console.error(new Date().toISOString(), "git-backup crashed:", e.stack || e.message); process.exit(1); });
+  const lock = require("./lock").acquire("git-backup run", { file: paths().BACKUP_LOCK });
+  if (!lock.ok) {
+    const h = lock.heldBy;
+    logLine(`skipped: another git-backup run is still going${h ? ` (pid ${h.pid}, since ${h.at})` : ""}`);
+  } else {
+    runOnce().then(lock.release, (e) => {
+      lock.release();
+      console.error(new Date().toISOString(), "git-backup crashed:", e.stack || e.message);
+      process.exit(1);
+    });
+  }
 }

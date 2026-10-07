@@ -15,6 +15,7 @@ function paths() {
     DEPLOYS: path.join(home, "deploys.json"),
     OFFSITE: path.join(home, "offsite.json"),
     DEPLOY_LOCK: path.join(home, "deploy.lock"),
+    BACKUP_LOCK: path.join(home, "git-backup.lock"),
   };
 }
 
