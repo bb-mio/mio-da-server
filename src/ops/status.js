@@ -259,4 +259,61 @@ function renderAgent(s) {
 // Hash without the "checked" line, so a clock tick alone doesn't force an edit.
 const renderHash = (r) => crypto.createHash("sha1").update(JSON.stringify(r.blocks.slice(0, -1))).digest("hex");
 
-module.exports = { dur, hhmm, serviceLine, scheduledLine, repoLine, snapshotAgent, renderAgent, renderHash };
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { run } = require("./sh");
+const lcReal = require("./launchctl");
+const { readHeartbeat } = require("./heartbeat");
+const { paths, readJson } = require("./paths");
+
+// LC_ALL=C: ps formats lstart by locale, and Date.parse only reads English.
+function procStart(pid) {
+  const t = Date.parse(run("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { env: { ...process.env, LC_ALL: "C" } }).out);
+  return Number.isFinite(t) ? t : null;
+}
+function mtime(p) { try { return p ? fs.statSync(p).mtimeMs : null; } catch { return null; } }
+function hostInfo() {
+  const boot = run("/usr/sbin/sysctl", ["-n", "kern.boottime"]).out.match(/sec = (\d+)/);
+  const row = (run("/bin/df", ["-k", "/System/Volumes/Data"]).out.split("\n")[1] || "").trim().split(/\s+/);
+  return { bootAt: boot ? Number(boot[1]) * 1000 : null, freeBytes: Number(row[3] || 0) * 1024 };
+}
+
+// Everything snapshotAgent needs for one agent, read from the live Air.
+function gather(key, { stopped, lc = lcReal } = {}) {
+  const a = AGENTS[key];
+  const home = process.env.HOME || os.homedir();
+  const disabled = lc.disabledSet();
+  const labels = new Set([...(a.services || []), ...((a.control && a.control.restart) || []), ...((a.control && a.control.stop) || [])]);
+  const services = {};
+  for (const l of labels) {
+    const info = lc.print(l);
+    services[l] = { info, disabled: disabled.has(l), startedAt: info.pid ? procStart(info.pid) : null };
+  }
+  const scheduled = {};
+  for (const l of a.scheduled || []) {
+    const info = lc.print(l);
+    scheduled[l] = { info, lastRunAt: mtime(info.stdoutPath) };
+  }
+  return {
+    services, scheduled,
+    hb: a.heartbeat ? readHeartbeat(a.heartbeat.file) : null,
+    repos: readJson(paths().REPOS_STATE, null), // null = missing or unreadable (the Air reports it)
+    flagSet: !!(a.control && a.control.flag && fs.existsSync(a.control.flag)),
+    stopped,
+    toolUptime: key === "da" ? readJson(path.join(home, "mio-da-server", "data", "tool-uptime-state.json"), {}) : {},
+    host: key === "air" ? hostInfo() : null,
+    offsite: key === "air" ? readJson(paths().OFFSITE, null) : null,
+    deploy: (readJson(paths().DEPLOYS, null) || {})[key] || null,
+  };
+}
+
+module.exports = { dur, hhmm, serviceLine, scheduledLine, repoLine, snapshotAgent, renderAgent, renderHash, buttonsFor, gather };
+
+// node src/ops/status.js   -> prints every status message as text (no Slack)
+if (require.main === module) {
+  for (const key of require("./repos").ORDER) {
+    const s = snapshotAgent(key, gather(key));
+    console.log(`\n${renderAgent(s).blocks[0].text.text}\n  buttons: ${buttonsFor(s).map((b) => b.action_id).join(", ") || "none"}`);
+  }
+}

@@ -224,3 +224,64 @@ test("status: text from commits and logs is escaped for Slack mrkdwn", () => {
   assert.match(text, /ping &lt;!channel&gt; &amp; &lt;@U1&gt;/);
   assert.ok(!text.includes("<!channel>"));
 });
+
+// ---- Collectors (Task 25) ----
+
+test("status: gather reads launchd, the ops files and the host", (t) => {
+  const { gather } = require("./status");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ops-status-gather-"));
+  const home = path.join(dir, "home");
+  fs.mkdirSync(path.join(home, "mio-da-server", "data"), { recursive: true });
+  fs.writeFileSync(path.join(home, "mio-da-server", "data", "tool-uptime-state.json"), JSON.stringify({ nova: { status: "down" } }));
+  const ops = path.join(dir, "ops");
+  fs.mkdirSync(ops);
+  const log = path.join(dir, "job.log");
+  fs.writeFileSync(log, "ran\n");
+  const old = { OPS_HOME: process.env.OPS_HOME, HOME: process.env.HOME };
+  t.after(() => { for (const [k, v] of Object.entries(old)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  process.env.OPS_HOME = ops;
+  process.env.HOME = home;
+  const lc = {
+    disabledSet: () => new Set(["com.mioda.dashboard"]),
+    print: (l) => (l === "com.mioda.weekly-draft" ? { loaded: false } : { loaded: true, state: "running", pid: process.pid, lastExit: "0", stdoutPath: log }),
+  };
+
+  // No ops files yet: repos is null (the Air says so), nothing throws.
+  const empty = gather("air", { lc });
+  assert.equal(empty.repos, null);
+  assert.equal(empty.offsite, null);
+  assert.equal(empty.deploy, null);
+  assert.ok(empty.host.bootAt > 0 && empty.host.bootAt < Date.now(), JSON.stringify(empty.host));
+  assert.ok(empty.host.freeBytes > 0, JSON.stringify(empty.host));
+  assert.equal(snapshotAgent("air", empty).level, "degraded");
+
+  fs.writeFileSync(path.join(ops, "repos-state.json"), JSON.stringify({ "mio-da-server": tmeRepo({ checkedAt: Date.now() }) }));
+  fs.writeFileSync(path.join(ops, "deploys.json"), JSON.stringify({ da: { sha: "abc", by: "brandon", via: "manual", at: iso(Date.now()) } }));
+  fs.writeFileSync(path.join(ops, "offsite.json"), JSON.stringify({ at: iso(Date.now()), bytes: 1 }));
+  const da = gather("da", { lc, stopped: { by: "x", at: 1 } });
+  const server = da.services["com.mioda.server"];
+  assert.equal(server.info.state, "running");
+  assert.equal(da.services["com.mioda.dashboard"].disabled, true);
+  // ps lstart, parsed: this process's start time, to the second.
+  assert.ok(Math.abs(server.startedAt - (Date.now() - process.uptime() * 1000)) < 3000, `startedAt ${server.startedAt}`);
+  assert.equal(da.scheduled["com.mioda.authwatch"].lastRunAt, fs.statSync(log).mtimeMs);
+  assert.equal(da.scheduled["com.mioda.weekly-draft"].lastRunAt, null);
+  assert.equal(da.repos["mio-da-server"].head, "aaaaaaa1");
+  assert.equal(da.deploy.by, "brandon");
+  assert.deepEqual(da.toolUptime, { nova: { status: "down" } });
+  assert.deepEqual(da.stopped, { by: "x", at: 1 });
+  assert.equal(da.host, null);
+  const s = snapshotAgent("da", da);
+  assert.ok(s.lines.includes("🟡 Nova session logged out"), s.lines.join("\n"));
+  assert.equal(gather("tme", { lc }).deploy, null);
+  assert.equal(gather("air", { lc }).offsite.bytes, 1);
+});
+
+test("status: the CLI prints every agent without Slack", () => {
+  const { run } = require("./sh");
+  const ops = fs.mkdtempSync(path.join(os.tmpdir(), "ops-status-cli-"));
+  const r = run(process.execPath, [path.join(__dirname, "status.js")], { env: { ...process.env, OPS_HOME: ops }, timeoutMs: 60000 });
+  assert.equal(r.code, 0, r.err);
+  for (const title of ["*Air*", "*Mio DA*", "*TME Support Assistant*"]) assert.ok(r.out.includes(title), r.out);
+  assert.equal((r.out.match(/^ {2}buttons: /gm) || []).length, 3, r.out);
+});
