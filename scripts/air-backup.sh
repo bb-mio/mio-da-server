@@ -45,19 +45,19 @@ for f in \
   .claude-brandonb/.credentials.json .claude-brandonb/.claude.json .claude-brandonb/settings.json \
   .claude.json .claude/.credentials.json .claude/settings.json \
   .config/loki.env \
-  .gemini \
   .mioda-home/.claude.json .mioda-home/.claude \
   .ssh/config
 do
   if [ -e "$f" ]; then FILES+=("$f"); fi
 done
 # data/: state.db* goes in as the .backup snapshot above; server.log is a log;
-# srch_repo/.git/objects is a 44 MB clone of searchie-inc/searchie (re-clone on
-# restore, its config is kept); watch/ is cached customer screencasts (regenerable).
+# srch_repo/ is a 44 MB clone of searchie-inc/searchie that
+# mio-va/jira-audit/scripts/verify_github.sh re-clones on first use (its token is
+# GITHUB_TOKEN in the DA .env); watch/ is cached customer screencasts (regenerable).
 /usr/bin/tar -czf - \
   --exclude 'mio-da-server/data/server.log' \
   --exclude 'mio-da-server/data/state.db*' \
-  --exclude 'mio-da-server/data/srch_repo/.git/objects' \
+  --exclude 'mio-da-server/data/srch_repo' \
   --exclude 'mio-da-server/data/watch' \
   "${FILES[@]}" Library/LaunchAgents/com.mioda.*.plist -C "$T" state.db bundles
 REMOTE
