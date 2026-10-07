@@ -27,12 +27,56 @@ test("heartbeat: watchBolt follows the Socket Mode client's events", () => {
   const f = tmpFile("heartbeat.json");
   const client = new EventEmitter();
   const hb = createHeartbeat(f);
+  const connected = () => readHeartbeat(f).parts.da.connected;
   hb.watchBolt("da", { receiver: { client } });
-  assert.equal(readHeartbeat(f).parts.da.connected, false);
+  assert.equal(connected(), false);
+  // Startup: authenticated (apps.connections.open) comes before the socket is up.
+  client.emit("authenticated");
+  assert.equal(connected(), false);
   client.emit("connected");
-  assert.equal(readHeartbeat(f).parts.da.connected, true);
+  assert.equal(connected(), true);
+  // A drop: close at once, reconnecting only after the backoff.
+  client.emit("close");
+  assert.equal(connected(), false);
   client.emit("reconnecting");
-  assert.equal(readHeartbeat(f).parts.da.connected, false);
+  assert.equal(connected(), false);
+  client.emit("authenticated");
+  assert.equal(connected(), false);
+  client.emit("connected");
+  assert.equal(connected(), true);
+  // reconnecting with no close before it, and authenticated after connected.
+  client.emit("authenticated");
+  assert.equal(connected(), true);
+  client.emit("reconnecting");
+  assert.equal(connected(), false);
+  client.emit("connected");
+  client.emit("disconnecting");
+  assert.equal(connected(), false);
+  client.emit("connected");
+  client.emit("disconnected");
+  assert.equal(connected(), false);
+});
+
+test("heartbeat: a failed write is logged once per error code and leaves no temp file", (t) => {
+  const logged = [];
+  t.mock.method(console, "error", (...a) => logged.push(a.join(" ")));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ops-hb-bad-"));
+  const asDir = path.join(dir, "heartbeat.json"); // a directory: the rename fails
+  fs.mkdirSync(asDir);
+  fs.writeFileSync(path.join(asDir, "x"), "");
+  const hb = createHeartbeat(asDir);
+  hb.set("a", { ok: true });
+  hb.set("a", { ok: false });
+  assert.equal(logged.length, 1, JSON.stringify(logged));
+  assert.match(logged[0], /^\[ops\] heartbeat not written \(heartbeat\.json\): E[A-Z]+$/);
+  assert.deepEqual(fs.readdirSync(dir), ["heartbeat.json"], "the temp file is removed when the rename fails");
+
+  const blocker = path.join(dir, "blocker"); // a file where a folder should be: mkdir fails
+  fs.writeFileSync(blocker, "");
+  const hb2 = createHeartbeat(path.join(blocker, "heartbeat.json"));
+  hb2.set("a", { ok: true });
+  hb2.set("a", { ok: true });
+  assert.equal(logged.length, 2, JSON.stringify(logged));
 });
 
 test("heartbeat: watchBolt without a socket client records null, doesn't throw", () => {
