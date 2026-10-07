@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- Backup job: push the Air's repos to GitHub every 2 minutes (src/ops/gitSync.js).
+     PATH deliberately has NO da-shims: this is brandon's git, not the agent's. -->
+<dict>
+    <key>Label</key>
+    <string>com.mioda.git-backup</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/brandon/.local/node/bin/node</string>
+        <string>/Users/brandon/mio-da-server/src/ops/gitSync.js</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/brandon/mio-da-server</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/Users/brandon/.local/node/bin:/Users/brandon/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>StartInterval</key>
+    <integer>120</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/Users/brandon/.mioda-ops/git-backup.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/brandon/.mioda-ops/git-backup.log</string>
+</dict>
+</plist>

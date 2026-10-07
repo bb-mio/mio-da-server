@@ -9,6 +9,7 @@ const path = require("path");
 const g = require("./git");
 const events = require("./events");
 const { run } = require("./sh");
+const { paths, readJson, writeJson } = require("./paths");
 
 // What to do with a repo, from counts relative to origin/main.
 // remoteMissing = GitHub has no main yet (first push).
@@ -37,6 +38,7 @@ function dirtyNotice({ dirty, dirtySince, lastNoticeAt, now, ageMs = 24 * 3600e3
 
 const plain = (s) => String(s || "").replace(/\u001b\[[0-9;]*m/g, "").trim();
 const firstLine = (s) => plain(s).split("\n")[0].trim().slice(0, 200);
+const why = (e) => firstLine(e && e.message ? e.message : e);
 // The line of git's stderr that says what went wrong, rather than "To <url>" or a hint.
 function gitError(s) {
   const lines = plain(s).split("\n");
@@ -79,9 +81,11 @@ function gitleaksScan(repoPath, range, originMain) {
     args.push(gitDir.out);
     const r = run(bin, args, { cwd: tmp, timeoutMs: 180000 });
     if (r.code === 99) {
-      // Same rules for the person looking into it.
+      // The same scan for the person looking into it: GitHub's rules, the git dir
+      // as source, and no ignore files (gitleaks reads ./.gitleaksignore unless
+      // --gitleaks-ignore-path points elsewhere).
       const gitleaks = hasReviewed ? `git show ${originMain}:.gitleaks.toml > $TMPDIR/gl.toml; gitleaks git -c $TMPDIR/gl.toml` : "gitleaks git";
-      const cmd = `cd ~/${path.basename(repoPath)} && ${gitleaks} --ignore-gitleaks-allow --redact -v${range ? ` --log-opts=${range}` : ""} .`;
+      const cmd = `cd ~/${path.basename(repoPath)} && ${gitleaks} --gitleaks-ignore-path /dev/null --ignore-gitleaks-allow --redact -v${range ? ` --log-opts=${range}` : ""} "$(git rev-parse --absolute-git-dir)"`;
       return { ok: false, kind: "leak", summary: `gitleaks found a possible secret, so nothing was pushed. On the Air: \`${cmd}\`` };
     }
     if (r.code === 0 && !r.err) return { ok: true };
@@ -165,10 +169,14 @@ function syncRepo(name, repo, prev = {}, deps = {}) {
   s.dirtySince = dn.dirtySince;
   s.lastDirtyNoticeAt = dn.lastNoticeAt;
   if (dn.notify) emit({ agent: repo.agent, level: "info", text: `✏️ ${name} has had ${s.dirty} uncommitted file(s) for over a day. GitHub doesn't have that work until it's committed.` });
+  return applyProblem(name, repo, prev, s, emit);
+}
 
-  // Alert once a kind of problem has lasted two runs (a lock or network blip
-  // clears itself; the wording can change between runs). After an alert, say
-  // so when everything clears, even if another problem came and went first.
+// Alert once a kind of problem has lasted two runs (a lock or network blip
+// clears itself; the wording can change between runs). After an alert, say
+// so when everything clears, even if another problem came and went first.
+// Fills in s.problemRuns and s.alerted from s.problemKind and the last run.
+function applyProblem(name, repo, prev, s, emit) {
   s.problemRuns = s.problemKind ? (s.problemKind === prev.problemKind ? (prev.problemRuns || 1) + 1 : 1) : 0;
   s.alerted = Boolean(prev.alerted && s.problemKind);
   if (s.problemRuns === 2) {
@@ -179,4 +187,64 @@ function syncRepo(name, repo, prev = {}, deps = {}) {
   return s;
 }
 
-module.exports = { classify, liveAction, dirtyNotice, gitleaksScan, syncRepo };
+// syncRepo threw: a "crash" problem, alerted and cleared like any other,
+// keeping what the last run knew about pushes, live deploys and uncommitted files.
+function crashState(name, repo, prev, err, { now = Date.now, emit = events.emit } = {}) {
+  const s = {
+    checkedAt: now(), problem: `sync crashed: ${why(err)}`, problemKind: "crash",
+    lastPushAt: prev.lastPushAt ?? null, lastLiveAttempt: prev.lastLiveAttempt ?? null,
+    dirtySince: prev.dirtySince ?? null, lastDirtyNoticeAt: prev.lastDirtyNoticeAt ?? null,
+  };
+  return applyProblem(name, repo, prev, s, emit);
+}
+
+const logLine = (...words) => console.log(new Date().toISOString(), ...words);
+
+// One run of the backup job: sync every repo (a repo that throws never stops
+// the others), save the state, then run the live deploys it asked for.
+// deploy.js loads only when a deploy is due; if it can't load, throws, or
+// finds another deploy running, the attempt is taken back and retried next run.
+async function runOnce({ repos = require("./repos").REPOS, deploy, log = logLine, ...deps } = {}) {
+  const file = paths().REPOS_STATE;
+  const prev = readJson(file, {});
+  const next = {};
+  for (const [name, repo] of Object.entries(repos)) {
+    const was = prev[name] || {};
+    let s;
+    let crash = null;
+    try { s = syncRepo(name, repo, was, deps); }
+    catch (e) { crash = e; s = crashState(name, repo, was, e, deps); }
+    next[name] = s;
+    if (s.lastPushAt && s.lastPushAt !== was.lastPushAt) log(name, "pushed", String(s.head).slice(0, 7));
+    if (s.problemKind && s.problemRuns === 1) log(name, "problem:", crash ? `${s.problem}\n${crash.stack || crash}` : s.problem);
+  }
+  writeJson(file, next);
+
+  for (const [name, s] of Object.entries(next)) {
+    if (!s.deployRequested) continue;
+    const sha = s.deployRequested;
+    const short = sha.slice(0, 7);
+    const before = s.lastLiveAttempt;
+    s.lastLiveAttempt = sha;
+    writeJson(file, next); // saved first: a deploy that takes this process down isn't retried forever
+    const by = g.git(repos[name].path, ["log", "-1", "--format=%an", sha]).out || "unknown";
+    log(name, "live deploy", short);
+    let ran = false;
+    try {
+      const r = await (deploy || require("./deploy").deploy)(name, { targetSha: sha, via: "live branch", by });
+      if (r && r.busy) log(name, "live deploy", short, "waits: another deploy is running; retrying next run");
+      else { ran = true; log(name, "live deploy", short, r && r.ok ? "done" : "failed"); }
+    } catch (e) {
+      log(name, "live deploy", short, "didn't run, retrying next run:", why(e));
+    }
+    if (!ran) { s.lastLiveAttempt = before; writeJson(file, next); }
+  }
+  return next;
+}
+
+module.exports = { classify, liveAction, dirtyNotice, gitleaksScan, syncRepo, applyProblem, runOnce };
+
+// launchd com.mioda.git-backup runs this every 2 minutes.
+if (require.main === module) {
+  runOnce().catch((e) => { console.error(new Date().toISOString(), "git-backup crashed:", e.stack || e.message); process.exit(1); });
+}

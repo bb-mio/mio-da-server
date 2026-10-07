@@ -85,14 +85,14 @@ test("gitleaksScan: default rules when GitHub has no main or no .gitleaks.toml",
   assert.equal(f.read("config"), DEFAULT_RULES);
 });
 
-test("gitleaksScan: exit 99 is a leak; the suggested command uses GitHub's rules", (t) => {
+test("gitleaksScan: exit 99 is a leak; the suggested command scans like the job (GitHub's rules, git dir, no ignore files)", (t) => {
   const { fx, base, range } = reviewedRepo(t);
   fakeGitleaks(t, "exit 99");
   assert.deepEqual(gitleaksScan(fx.air, range, base), {
     ok: false,
     kind: "leak",
     summary: "gitleaks found a possible secret, so nothing was pushed. On the Air: "
-      + `\`cd ~/air && git show ${base}:.gitleaks.toml > $TMPDIR/gl.toml; gitleaks git -c $TMPDIR/gl.toml --ignore-gitleaks-allow --redact -v --log-opts=${range} .\``,
+      + `\`cd ~/air && git show ${base}:.gitleaks.toml > $TMPDIR/gl.toml; gitleaks git -c $TMPDIR/gl.toml --gitleaks-ignore-path /dev/null --ignore-gitleaks-allow --redact -v --log-opts=${range} "$(git rev-parse --absolute-git-dir)"\``,
   });
 });
 
@@ -103,7 +103,7 @@ test("gitleaksScan: the suggested command has no -c when GitHub has no .gitleaks
   const range = `${base}..${fx.commit(fx.air, "a.txt", "1", "work")}`;
   fakeGitleaks(t, "exit 99");
   assert.equal(gitleaksScan(fx.air, range, base).summary,
-    `gitleaks found a possible secret, so nothing was pushed. On the Air: \`cd ~/air && gitleaks git --ignore-gitleaks-allow --redact -v --log-opts=${range} .\``);
+    `gitleaks found a possible secret, so nothing was pushed. On the Air: \`cd ~/air && gitleaks git --gitleaks-ignore-path /dev/null --ignore-gitleaks-allow --redact -v --log-opts=${range} "$(git rev-parse --absolute-git-dir)"\``);
 });
 
 test("gitleaksScan: exit 0 with an error logged means gitleaks couldn't run", (t) => {
