@@ -110,6 +110,10 @@ async function deploy(name, opts = {}) {
     const changed = g.changedFiles(p, prev, target);
     const list = g.commits(p, `${prev}..${target}`, 10);
     const lockChanged = changed.includes("package-lock.json");
+    const restarts = (repo.restart || []).filter((s) => !s.when || changed.some((file) => s.when.test(file)));
+    const labels = (xs) => xs.map((x) => x.label).join(", ");
+    // When a rollback is refused, these load the failing code the next time they start.
+    const exposed = `these jobs will load the failing code if they restart: ${labels(restarts)}`;
     // Back to prev. Returns why it couldn't, or null. A commit someone made on
     // the Air meanwhile is left alone rather than reset away.
     const rollback = () => {
@@ -123,7 +127,7 @@ async function deploy(name, opts = {}) {
       undo = null;
       const failed = rollback();
       const back = failed
-        ? `Couldn't roll back to \`${short(prev)}\` (${failed}); nothing was restarted, so the jobs still run it. Check ~/${name} before deploying again.`
+        ? `Couldn't roll back to \`${short(prev)}\` (${failed}); nothing was restarted, so the jobs still run it${restarts.length ? `, but ${exposed}` : ""}. Check ~/${name} before deploying again.`
         : `Still running \`${short(prev)}\`.`;
       return say("fail", `${name}: not deployed, ${what}. ${back}` + detail);
     };
@@ -142,27 +146,61 @@ async function deploy(name, opts = {}) {
     undo = null;
     checked = target;
 
+    // Restart the jobs on the new code. A job that doesn't come back sends the
+    // new code back out, like a failed test: roll back, then restart the same
+    // jobs on the old code. A job launchd hasn't loaded isn't the new code's
+    // doing, so it's reported and nothing is rolled back.
+    const restartAll = async (xs) => {
+      const out = [];
+      for (const x of xs) out.push(await restartAndWait(x.label, { lc, waitMs, sleep }));
+      return out;
+    };
+    const results = await restartAll(restarts.filter((x) => !x.last));
+    const down = results.filter((r) => !r.ok && !r.notLoaded);
+    let refused = null; // why a rollback couldn't happen
+    let again = null; // the same jobs restarted on the old code, after a rollback
+    if (down.length) {
+      refused = rollback();
+      if (!refused) again = await restartAll(results.filter((r) => !r.skipped && !r.notLoaded));
+    }
+    const rolledBack = Boolean(again);
+
+    // `live` says what should be running: it only moves when nothing went down.
     let liveNote = "";
-    if (repo.live && liveTip !== target) {
+    if (!down.length && repo.live && liveTip !== target) {
       const r = g.git(p, ["push", "--quiet", "origin", `${target}:refs/heads/live`], { timeoutMs: 60000 });
       if (r.code !== 0) liveNote = `\n⚠️ couldn't move \`live\` on GitHub to match: ${gitError(r.err)}`;
     }
 
-    const restarts = (repo.restart || []).filter((s) => !s.when || changed.some((file) => s.when.test(file)));
-    const results = [];
-    for (const s of restarts.filter((x) => !x.last)) results.push(await restartAndWait(s.label, { lc, waitMs, sleep }));
-    const bad = results.filter((r) => !r.ok);
+    const ok = results.every((r) => r.ok);
+    const who = `(${via}, by ${by})`;
+    const line = (r, after = "") => `• ${after}${r.label} ${r.skipped ? "not restarted: it's stopped"
+      : r.notLoaded ? "isn't loaded, so it wasn't restarted"
+        : r.ok ? `back up in ${r.secs} s` : after ? "still down" : "did NOT come back up"}`;
     const lines = [
-      `${bad.length ? "⚠️" : "✅"} Deployed \`${short(target)}\` to ${name} (${via}, by ${by})`,
+      !down.length ? `${ok ? "✅" : "⚠️"} Deployed \`${short(target)}\` to ${name} ${who}`
+        : `⚠️ ${name}: ${labels(down)} did not come back on \`${short(target)}\`; ` + (rolledBack
+          ? `rolled back to \`${short(prev)}\` ${who}`
+          : `couldn't roll back to \`${short(prev)}\` (${refused}). T${exposed.slice(1)}. Check ~/${name}. ${who}`),
       ...list.map((c) => `• \`${c.sha}\` ${c.subject} (${c.author})`),
-      ...results.map((r) => (r.skipped ? `• ${r.label} not restarted: it's stopped` : r.ok ? `• ${r.label} back up in ${r.secs} s` : `• ${r.label} did NOT come back up`)),
+      ...results.map((r) => line(r)),
+      ...(again || []).map((r) => line(r, "after the rollback: ")),
     ];
-    const out = say(bad.length ? "fail" : "info", lines.join("\n") + liveNote + (agent.log ? code(tail(readTail(agent.log), 15)) : ""));
+    const out = say(ok ? "info" : "fail", lines.join("\n") + liveNote + (agent.log ? code(tail(readTail(agent.log), 15)) : ""));
+
+    // Nothing below may contradict that report: failures are logged, not thrown.
     // Later, with the Success Assistant: also tell its thread when a DA deploy restarted com.mioda.server.
-    recordDeploy(repo.agent, { sha: target, by, via, at: new Date().toISOString() });
-    // Last, after the report: the Ops bot restarting itself. A stopped job stays stopped.
-    for (const s of restarts.filter((x) => x.last)) if (!lc.isDisabled(s.label)) lc.kickstart(s.label);
-    return { ...out, ok: !bad.length, target };
+    try {
+      recordDeploy(repo.agent, { sha: rolledBack ? prev : target, by, via, at: new Date().toISOString(), ...(rolledBack ? { rolledBackFrom: target } : {}) });
+    } catch (e) { console.error(`${name}: deploys.json not written: ${why(e)}`); }
+    // Last, after the report: the Ops bot restarting itself onto the new code
+    // (after a rollback it never left the old code). A stopped job stays stopped.
+    if (!rolledBack) {
+      for (const s of restarts.filter((x) => x.last)) {
+        try { if (!lc.isDisabled(s.label)) lc.kickstart(s.label); } catch (e) { console.error(`${name}: ${s.label} not restarted: ${why(e)}`); }
+      }
+    }
+    return { ...out, ok, target, ...(rolledBack ? { rolledBack: true } : {}) };
   } catch (e) {
     if (undo) return undo(e);
     return say("fail", checked

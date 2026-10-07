@@ -137,9 +137,79 @@ test("deploy: a commit made on the Air during the tests isn't rolled back", asyn
   opts.runTests = (repo) => { theirs = fx.commit(fx.air, "c.txt", "x", "another session's commit"); return failing(repo); };
   const r = await deploy("r", opts);
   assert.equal(r.ok, false);
-  assert.match(r.text, /tests failed\. Couldn't roll back to `[0-9a-f]{7}` \(the Air's main moved during the deploy\); nothing was restarted/);
+  assert.match(r.text, /tests failed\. Couldn't roll back to `[0-9a-f]{7}` \(the Air's main moved during the deploy\); nothing was restarted, so the jobs still run it, but these jobs will load the failing code if they restart: svc\.main\. Check ~\/r before deploying again\./);
   assert.equal(head(fx), theirs, "their commit is still on main");
   assert.equal(lc.calls.length, 0);
+});
+
+test("deploy: a job that doesn't come back on the new code: rolled back, and the same jobs restarted on the old", async (t) => {
+  const { fx, emitted, opts, pushFromOther } = setup(t);
+  const prev = head(fx);
+  let sha = null;
+  opts.lc = fakeLc({ up: (label) => label !== "svc.dash" || head(fx) !== sha });
+  opts.waitMs = 50;
+  sha = pushFromOther("dashboard/app.js", "bad dashboard change");
+  const r = await deploy("r", opts);
+  assert.equal(r.ok, false);
+  assert.equal(r.rolledBack, true);
+  assert.equal(head(fx), prev);
+  assert.deepEqual(opts.lc.calls.map((c) => c[1]), ["svc.main", "svc.dash", "svc.main", "svc.dash"], "both went back to the old code");
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0].level, "fail");
+  const lines = emitted[0].text.split("\n");
+  assert.equal(lines[0], `⚠️ r: svc.dash did not come back on \`${sha.slice(0, 7)}\`; rolled back to \`${prev.slice(0, 7)}\` (manual, by tester)`);
+  assert.deepEqual(lines.slice(2).map((l) => l.replace(/\d+ s$/, "N s")), [
+    "• svc.main back up in N s",
+    "• svc.dash did NOT come back up",
+    "• after the rollback: svc.main back up in N s",
+    "• after the rollback: svc.dash back up in N s",
+  ]);
+  const rec = readJson(paths().DEPLOYS).tme;
+  assert.equal(rec.sha, prev, "recorded as what's running");
+  assert.equal(rec.rolledBackFrom, sha);
+});
+
+test("deploy: still down after the rollback is said so, and live doesn't move", async (t) => {
+  const { fx, emitted, opts, pushFromOther } = setup(t, { live: true });
+  const prev = head(fx);
+  opts.lc = fakeLc({ up: false });
+  opts.waitMs = 20;
+  pushFromOther("a.txt", "x");
+  const r = await deploy("r", opts);
+  assert.equal(r.rolledBack, true);
+  assert.equal(head(fx), prev);
+  assert.match(emitted[0].text, /\n• after the rollback: svc\.main still down$/);
+  assert.throws(() => fx.sh(fx.github, "rev-parse", "--verify", "-q", "refs/heads/live"), "live wasn't moved to a commit that isn't running");
+  assert.equal(readJson(paths().DEPLOYS).tme.sha, prev);
+});
+
+test("deploy: a job down on the new code with a commit made on the Air meanwhile: no rollback, and the jobs are named", async (t) => {
+  const { fx, emitted, opts, pushFromOther } = setup(t);
+  const prev = head(fx);
+  let theirs = null;
+  opts.lc = fakeLc({ up: () => { if (!theirs) theirs = fx.commit(fx.air, "c.txt", "x", "another session's commit"); return false; } });
+  opts.waitMs = 20;
+  const sha = pushFromOther("a.txt", "x");
+  const r = await deploy("r", opts);
+  assert.equal(r.ok, false);
+  assert.equal(r.rolledBack, undefined);
+  assert.equal(head(fx), theirs, "their commit stays");
+  assert.equal(opts.lc.calls.length, 1, "nothing restarted again");
+  assert.equal(emitted[0].text.split("\n")[0], `⚠️ r: svc.main did not come back on \`${sha.slice(0, 7)}\`; couldn't roll back to \`${prev.slice(0, 7)}\` (the Air's main moved during the deploy). These jobs will load the failing code if they restart: svc.main. Check ~/r. (manual, by tester)`);
+  assert.equal(readJson(paths().DEPLOYS).tme.sha, sha);
+});
+
+test("deploy: a job launchd hasn't loaded is reported, without rolling back", async (t) => {
+  const { fx, emitted, opts, pushFromOther } = setup(t);
+  opts.lc = fakeLc({ notLoaded: ["svc.main"] });
+  const sha = pushFromOther("a.txt", "x");
+  const r = await deploy("r", opts);
+  assert.equal(r.ok, false);
+  assert.equal(r.rolledBack, undefined);
+  assert.equal(head(fx), sha, "the new code didn't cause it, so it stays");
+  assert.match(emitted[0].text, /^⚠️ Deployed `[0-9a-f]{7}` to r/);
+  assert.match(emitted[0].text, /\n• svc\.main isn't loaded, so it wasn't restarted$/);
+  assert.equal(readJson(paths().DEPLOYS).tme.sha, sha);
 });
 
 test("deploy: the Air having its own commits stops the deploy with a rebase hint", async (t) => {
@@ -268,6 +338,22 @@ test("deploy: a report that can't be written doesn't stop the deploy", async (t)
   assert.equal(head(fx), sha);
   assert.deepEqual(errors, ["r: report not written: EACCES: events"]);
   assert.equal(lockHeld(), false);
+});
+
+test("deploy: deploys.json that can't be written is logged; the report stands and the Ops bot still restarts", async (t) => {
+  const { emitted, lc, opts, pushFromOther } = setup(t);
+  fs.rmSync(paths().DEPLOYS, { recursive: true, force: true });
+  fs.mkdirSync(paths().DEPLOYS);
+  t.after(() => fs.rmSync(paths().DEPLOYS, { recursive: true, force: true }));
+  const errors = [];
+  t.mock.method(console, "error", (...a) => errors.push(a.join(" ")));
+  pushFromOther("src/ops/x.js", "ops change");
+  const r = await deploy("r", opts);
+  assert.equal(r.ok, true, r.text);
+  assert.deepEqual(emitted.map((e) => e.level), ["info"], "no 'deploy crashed' after the success report");
+  assert.deepEqual(lc.calls.map((c) => c[1]), ["svc.main", "svc.ops"]);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /^r: deploys\.json not written: EISDIR/);
 });
 
 test("deploy: an unknown repo throws", async () => {
