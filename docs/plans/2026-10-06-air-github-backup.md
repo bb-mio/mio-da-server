@@ -3928,3 +3928,29 @@ Read the current `src/ops/git.js`, `src/ops/sh.js` and `src/ops/gitSync.js` firs
 - **Batch E** `950e3be`, `6fb0b5b`, plus sales-advisor `e4e1329`, `6cc8b42`: heartbeat files. These were the first two real deploys via `live`, each back up in 6 s.
 - **Batch F** `cd69ee3`..`a42f0c9`, plus sales-advisor `0f220b2` (the third live deploy): status snapshots, rendering and collectors, with the reconnect grace based on `since`, `critical` DA services, and hourly rounding.
 - **MONITOR REDESIGN (Brandon, 2026-10-07):** no separate Slack app. Each app posts its own status, the apps watch each other, and Stop/Start is dropped. The DA gets a surgical `index.js` loader line. This replaces Tasks 26-28; see the design doc's Part 3 revision. Brandon invites `@membership.io_da` and `@TME Support Assistant` to `#mio-agent-logs`.
+
+### Progress, 2026-10-08 (Brandon remote from the Air: safe work only)
+- **Batch G (revised: per-app monitors)** `cc3d688`, `69d1067`, `c49d212` (the surgical `index.js` loader line, committed on the Air), fixes `bb06588`. Also sales-advisor `0c9de5c` (deployed) and `f9c3a06` (on main, NOT deployed: Brandon deploys later via `live` or the Deploy latest button).
+  - The engine `com.mioda.ops` writes `~/.mioda-ops/status/{da,tme}.json`. Both bots post and edit their own message in `#mio-agent-logs`.
+  - The peer down/up alert was proven (TME booted out for 3 min).
+  - Buttons: Restart and Deploy latest. Neither has been pressed live yet.
+- **Batch H-lite** `c586b67`, `8894e15`, plus nova-tools `ec2a285` and `b5d3df8`:
+  - write-guard alerts go to the DA thread
+  - gitSync and events-CLI texts are escaped
+  - **an older bug was fixed:** `_alert.sh` ran under the DA agent's `HOME=~/.mioda-home` and silently dropped every blocked-write alert, probably since mid-September. It now works and redacts credentials.
+  - Task 29 (TME alerts to the spool) is DEFERRED: it needs a deploy.
+- **Batch I (restore, no tokens)** `554ffde`, `3936e8c`, `0aac5e7`, `531603a`, `da3d015`: `scripts/restore.sh` and `RESTORE.md`.
+  - Restore builds blank `.env` files plus a checklist, and refuses `--start` while any value is blank.
+  - Repos are restored at the Air's running commit, falling back to the bundles when GitHub is down.
+  - The restore test passed and was cleaned up.
+  - The `npm test` script lists test files explicitly, so it never runs `src/index.js`.
+- **Accepted exception:** `DASH_PASS` in `dashboard/com.mioda.dashboard.plist` (on GitHub and in the archives).
+- **Remaining** (when Brandon is near the Air):
+  1. deploy sales-advisor `f9c3a06`
+  2. Task 29 (TME alerts to the spool, plus a deploy)
+  3. Task 31 SSH lockdown (Brandon's sudo) and the Tailscale handoff note
+  4. Task 33 docs (SETUP.md deploy section; the Rashid parts stay deferred)
+  5. Task 34 live proofs (a button press, the secret-gate test)
+  6. Task 35 memory
+- **Deferred:** the Success Assistant (Task 21 plus its publisher; add "success" to `known` in BOTH publisher copies) and Rashid (collaborator invite; `OPS_TME_IDS` in `com.mioda.ops.plist`, then bootout and bootstrap).
+- **Check tomorrow:** the 12:30 Mac backup exits 0, and its LOGINS.txt lists Codex, Creator Lab and any other `~/.claude-*` folders.
