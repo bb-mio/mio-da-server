@@ -53,6 +53,18 @@ test("events: CLI emit, for bash callers", (t) => {
   assert.equal(p[0].event.level, "fail");
 });
 
+test("events: CLI escapes Slack mrkdwn (a blocked command with <!channel> can't ping); emit() keeps text as given", (t) => {
+  const home = tmp(t);
+  const r = cli(home, "emit", "da", "fail", "🛑 blocked: gh issue create --title '<!channel> & co'");
+  assert.equal(r.code, 0, r.err);
+  const p = pending({ dir: path.join(home, "events") });
+  assert.equal(p.length, 1);
+  assert.equal(p[0].event.text, "🛑 blocked: gh issue create --title '&lt;!channel&gt; &amp; co'");
+  const dir = tmp(t);
+  emit({ agent: "tme", text: "<https://example.com|a link>" }, { dir });
+  assert.equal(pending({ dir })[0].event.text, "<https://example.com|a link>", "JS callers' text (links) is untouched");
+});
+
 test("events: CLI refuses a level other than info or fail", (t) => {
   const home = tmp(t);
   const r = cli(home, "emit", "da", "warn", "hello");

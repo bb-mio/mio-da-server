@@ -47,11 +47,18 @@ function done(file) { try { fs.unlinkSync(file); } catch {} }
 module.exports = { emit, pending, done, publisherOf };
 
 // node src/ops/events.js emit <agent> <info|fail> <text...>
+// For bash callers (the write-guard shims' _alert.sh): their text carries what
+// was blocked, which we didn't write, so & < > are escaped for Slack mrkdwn
+// here, or a "<!channel>" in it would ping everyone. emit() itself takes text
+// as given: JS callers escape what they didn't write (status.js, deploy.js,
+// gitSync.js) and may send intentional links. esc is required only here, so
+// loading events.js never loads status.js.
 if (require.main === module) {
   const [cmd, agent, level, ...words] = process.argv.slice(2);
   if (cmd !== "emit" || !agent || !LEVELS.includes(level) || !words.length) {
     console.error("usage: node src/ops/events.js emit <agent> <info|fail> <text...>");
     process.exit(2);
   }
-  emit({ agent, level, text: words.join(" ") });
+  const { esc } = require("./status");
+  emit({ agent, level, text: esc(words.join(" ")) });
 }
