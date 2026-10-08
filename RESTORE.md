@@ -12,9 +12,16 @@ their names. You add every one by hand on the new Mac (steps 3 and 4).
 
 **Never run a restored copy while the Air still runs.** Both would poll HubSpot and
 Slack and post everything twice. If the Air still boots, stop its jobs first and keep
-them from coming back at login:
+them from coming back at login.
+
+**Run this on the OLD Air, and only when you're retiring it** (it stops every
+`com.mioda.*` job there and parks their plists in `~/LaunchAgents.off`):
 
     ssh mio-air-ts 'for p in ~/Library/LaunchAgents/com.mioda.*.plist; do launchctl bootout gui/$(id -u) "$p"; done; mkdir -p ~/LaunchAgents.off && mv ~/Library/LaunchAgents/com.mioda.*.plist ~/LaunchAgents.off/'
+
+To undo it (the Air takes over again; stop the new Mac's jobs first):
+
+    ssh mio-air-ts 'mv ~/LaunchAgents.off/com.mioda.*.plist ~/Library/LaunchAgents/ && for p in ~/Library/LaunchAgents/com.mioda.*.plist; do launchctl bootstrap gui/$(id -u) "$p"; done'
 
 The backup holds customer data (ticket text in `state.db`, emails in the unsubscribe
 queue). Copy it to the new Mac (AirDrop or `scp`), keep it mode 600, and delete the
@@ -28,8 +35,8 @@ copy when you're done.
   `-x64` on Intel) from https://nodejs.org/dist/latest-v20.x/, then
   `mkdir -p ~/.local/node && tar -xzf node-v20.*-darwin-*.tar.gz --strip-components 1 -C ~/.local/node`.
   Put `export PATH="$HOME/.local/node/bin:$HOME/.local/bin:$PATH"` in `~/.zshrc`.
-  Node 20, not newer: on Node 24, mio-da-server's `npm test` (`node --test src/`)
-  runs `src/index.js`, which starts the DA itself instead of its tests.
+  Use Node 20: it's what the Air runs, so every deploy's `npm test` and the native
+  modules (`better-sqlite3`) have only been checked on it.
   The dashboard job runs `/usr/local/bin/node`:
   `sudo mkdir -p /usr/local/bin && sudo ln -sf ~/.local/node/bin/node /usr/local/bin/node`.
 - **gh:** install it (https://cli.github.com), `gh auth login` as bb-mio, then
@@ -61,8 +68,10 @@ already cloned, and then doesn't put its uncommitted files back):
 It:
 
 1. clones the four repos from GitHub (from the backup's bundles if GitHub fails, and
-   says so). sales-advisor's `main` is set to `live`, the commit in service. The
-   Air's own branches stay in each clone as `air-backup/*`;
+   says so). Each `main` is put where the Air ran: sales-advisor's at `live`, the
+   commit in service; the others at the commit the Air had checked out, when GitHub's
+   `main` contains it (`git pull` catches up later). The Air's own branches stay in
+   each clone as `air-backup/*`;
 2. puts back `mio-da-server/data`, the scrubbed `state.db` and `mio-unsubscribe/queue`;
 3. puts the Air's uncommitted files over the fresh clones and lists each one;
 4. creates a blank `.env` (mode 600, one `NAME=` line per key) in each repo that had

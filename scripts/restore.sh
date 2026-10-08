@@ -99,21 +99,20 @@ done
 say "Restoring $ARCHIVE into $ROOT$([ "$TEST" = 1 ] && echo ' (test root)')"
 
 # 1. Clones: GitHub first, the backup's bundle if GitHub fails. The bundle's branches
-#    are kept as air-backup/* so a commit only the Air had is never lost.
+#    are kept as air-backup/* so a commit only the Air had is never lost. main is put
+#    where the Air ran: live for a repo deployed through it, else the bundle's HEAD
+#    when GitHub's main contains it (otherwise main stays, with a warning).
 section "Repos"
 CLONED=" "
 for r in $REPOS; do
   d="$ROOT/$r" b="$X/bundles/$r.bundle"
   if [ -d "$d/.git" ]; then say "$r: already cloned in $d, left as is"; continue; fi
   if [ -e "$d" ] && [ -n "$(ls -A "$d")" ]; then die "$d exists but isn't a git clone: move it away and run again"; fi
+  github=0
   if GIT_TERMINAL_PROMPT=0 git clone -q "$GH/$r.git" "$d" 2>"$TMP/clone.err"; then
-    from="GitHub"
+    github=1 from="GitHub"
     if [ -f "$b" ]; then
-      git -C "$d" fetch -q "$b" '+refs/heads/*:refs/remotes/air-backup/*' 2>/dev/null || warn "$r: couldn't read the backup's bundle"
-    fi
-    if git -C "$d" rev-parse -q --verify refs/remotes/origin/live >/dev/null; then
-      git -C "$d" reset -q --hard refs/remotes/origin/live   # deploys move live: it's what was in service
-      from="GitHub, main set to live (the commit in service)"
+      git -C "$d" fetch -q "$b" '+refs/heads/*:refs/remotes/air-backup/*' HEAD 2>/dev/null || warn "$r: couldn't read the backup's bundle"
     fi
   else
     say "$r: GitHub clone failed ($(head -1 "$TMP/clone.err")), cloning the backup's bundle instead"
@@ -124,12 +123,27 @@ for r in $REPOS; do
     from="the backup's bundle (origin is GitHub: git fetch once it's reachable)"
   fi
   CLONED="$CLONED$r "
-  say "$r: cloned from $from: $(git -C "$d" log -1 --format='%h %s' | cut -c1-90)"
+  # What the Air was running when the backup ran (the bundle's HEAD).
   air=$(git -C "$d" bundle list-heads "$b" HEAD 2>/dev/null | awk 'NR == 1 { print $1 }') || air=""
   echo "$air" > "$TMP/airhead.$r"
-  if [ -z "$air" ]; then
+  head=$(git -C "$d" rev-parse HEAD)
+  note=""
+  if [ "$github" = 1 ] && git -C "$d" rev-parse -q --verify refs/remotes/origin/live >/dev/null; then
+    git -C "$d" reset -q --hard refs/remotes/origin/live   # deploys move live: it's what was in service
+    from="GitHub, main set to live (the commit in service)"
+  elif [ "$github" = 1 ] && [ -n "$air" ] && [ "$air" != "$head" ] &&
+       git -C "$d" merge-base --is-ancestor "$air" HEAD 2>/dev/null; then
+    ahead=$(git -C "$d" rev-list --count "$air..HEAD")
+    git -C "$d" reset -q --hard "$air"
+    note="restored at the Air's running commit ${air:0:7}; GitHub is $ahead commit(s) ahead (git pull to catch up)"
+  fi
+  say "$r: cloned from $from: $(git -C "$d" log -1 --format='%h %s' | cut -c1-90)"
+  head=$(git -C "$d" rev-parse HEAD)
+  if [ -n "$note" ]; then
+    say "   $note"
+  elif [ -z "$air" ]; then
     warn "$r: the bundle has no HEAD, so what the Air had checked out is unknown"
-  elif [ "$air" = "$(git -C "$d" rev-parse HEAD)" ]; then
+  elif [ "$air" = "$head" ]; then
     say "   the same commit the Air had checked out"
   elif git -C "$d" merge-base --is-ancestor "$air" HEAD 2>/dev/null; then
     say "   the Air had ${air:0:7} checked out, $(git -C "$d" rev-list --count "$air..HEAD") commit(s) older"
@@ -166,10 +180,14 @@ fi
 
 # 3. The Air's uncommitted files, over the clones made by this run.
 section "Uncommitted files (uncommitted/MANIFEST.txt)"
-n=0
+n=0 SKIPPED=" "
 while IFS=$'\t' read -r r p what; do
   [ -n "$r" ] || continue
-  if ! cloned "$r"; then say "skipped (the clone was already there): $r/$p"; continue; fi
+  if ! cloned "$r"; then
+    say "skipped (the clone was already there): $r/$p"
+    case "$SKIPPED" in *" $r "*) ;; *) SKIPPED="$SKIPPED$r " ;; esac
+    continue
+  fi
   case "/$p/" in */../*|//*) warn "unsafe path in MANIFEST.txt, skipped: $r/$p"; continue ;; esac
   case "$what" in ''|*[!0-9]*) say "not restored ($what): $r/$p"; continue ;; esac
   if [ ! -f "$X/uncommitted/$r/$p" ]; then say "not restored (missing from the archive): $r/$p"; continue; fi
@@ -184,6 +202,10 @@ while IFS=$'\t' read -r r p what; do
   fi
 done < "$X/uncommitted/MANIFEST.txt"
 say "$n file(s) restored"
+for r in $SKIPPED; do
+  say "To lay the Air's $r files over your clone by hand (check git status there first):"
+  say "  t=\$(mktemp -d) && tar -xzf '$ARCHIVE' -C \"\$t\" uncommitted/$r && cp -Rp \"\$t/uncommitted/$r/.\" '$ROOT/$r/' && rm -rf \"\$t\""
+done
 
 # 4. Blank .env files from the names-only key lists. Never over an existing .env.
 section "Blank .env files"
@@ -311,7 +333,8 @@ under_root() { case "$1" in "$PLIST_HOME"/*) printf '%s/%s' "$ROOT" "${1#"$PLIST
 P="$TMP/problems" M="$TMP/missing"
 : > "$P"; : > "$M"
 if [ "$HOME" != "$PLIST_HOME" ]; then echo "the launchd jobs hardcode $PLIST_HOME but your home is $HOME (RESTORE.md, step 1)" >> "$P"; fi
-blank_re='^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=[[:space:]]*(""|'"''"')?[[:space:]]*$'
+# Blank: NAME= with nothing, "", '' or only whitespace and/or a # comment after it.
+blank_re='^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=[[:space:]]*(""|'"''"')?[[:space:]]*(#.*)?$'
 for kf in "$X"/env-keys/*.keys; do
   [ -f "$kf" ] || continue
   r=$(basename "$kf" .keys)
