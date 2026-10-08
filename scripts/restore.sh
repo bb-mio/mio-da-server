@@ -255,6 +255,7 @@ BEGIN {
   h["zapier"] = "the Zapier login cookies src/zapBrowser.js reads; no script makes this file, so recreate it when a Zap build needs it"
   h["gemini"] = "GEMINI_API_KEY in mio-da-server/.env (Google AI Studio)"
   h["codex"] = "the Codex sign-in for the DA reviewer (CODEX_REVIEW_BACKEND=cli): CODEX_HOME=~/.mioda-codex-chatgpt codex login --device-auth"
+  h["creatorlab"] = "the Creator Lab (member.dev) team key src/creatorlab.js reads: JSON with apiKey, teamId (base optional); dir 700, file 600. Full-owner key Marcus issued; the DA uses it READ-ONLY by design"
   h["claude-other"] = "another Claude login dir (the backup account in CLAUDE_BACKUP_CONFIG_DIR, if it points there): log that account in on a machine with a browser, copy the dir over, then check brandonb still works"
 }
 $1 == "missing" { miss++; next }
@@ -266,6 +267,7 @@ $1 != "present" { next }
   else if (p ~ /\.claude-brandonb\//) g = "claude-da"
   else if (p ~ /^~\/\.claude-[^\/]+\/$/) g = "claude-other"
   else if (p ~ /mioda-codex-chatgpt/) g = "codex"
+  else if (p ~ /mioda-creatorlab/) g = "creatorlab"
   else if (p ~ /^~\/\.claude(\.json$|\/)/) g = "claude-own"
   else if (p ~ /\.mioda-home\//) g = "mioda-home"
   else if (p ~ /loki\.env$/) g = "loki"

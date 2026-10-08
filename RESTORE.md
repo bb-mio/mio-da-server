@@ -117,6 +117,11 @@ The checklist lists what the Air had (`env-keys/LOGINS.txt` in the backup).
 - **Codex** (only with `CODEX_REVIEW_BACKEND=cli`): install the codex CLI, then
   `CODEX_HOME=~/.mioda-codex-chatgpt codex login --device-auth` (`src/codexReviewer.js`
   needs its `auth.json`).
+- **Creator Lab key:** `~/.mioda-creatorlab/credentials.json` (dir 700, file 600),
+  JSON with `apiKey` and `teamId` (`base` defaults to `https://api.member.dev/api/v1`),
+  read by `src/creatorlab.js`. It's a full-owner member.dev team key that Marcus issued;
+  the DA only ever uses it READ-ONLY (a read allowlist in `creatorlab.js`, plus the
+  egress guard blocking writes to api.member.dev). Put the same key back by hand.
 - **Loki:** `~/.config/loki.env`, mode 600, with `LOKI_URL`, `LOKI_TENANT` (if used)
   and `LOKI_TOKEN`.
 - **Nova session:** with `NOVA_SCRAPER_EMAIL` and `NOVA_SCRAPER_PASSWORD` in the

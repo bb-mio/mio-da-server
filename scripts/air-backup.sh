@@ -225,7 +225,8 @@ done
            mio-da-server/data/zapier-session.json \
            .claude-brandonb/.credentials.json .claude-brandonb/.claude.json .claude-brandonb/settings.json \
            .claude.json .claude/.credentials.json .claude/settings.json .config/loki.env \
-           .mioda-home/.claude.json .mioda-home/.claude .mioda-codex-chatgpt/auth.json; do
+           .mioda-home/.claude.json .mioda-home/.claude .mioda-codex-chatgpt/auth.json \
+           .mioda-creatorlab/credentials.json; do
     if [ -d "$HOME/$p" ]; then printf 'present\t~/%s/\t%s\n' "$p" "$(ls -A "$HOME/$p" | tr '\n' ' ')"
     elif [ -e "$HOME/$p" ]; then printf 'present\t~/%s\n' "$p"
     else printf 'missing\t~/%s\n' "$p"; fi
