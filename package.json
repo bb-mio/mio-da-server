@@ -5,7 +5,7 @@
   "type": "commonjs",
   "description": "24/7 support-automation server on the Surface Go: ingest events, draft into Slack.",
   "scripts": {
-    "test": "node --test src/",
+    "test": "node --test $(find src -name '*.test.js' -not -path '*/node_modules/*' | sort)",
     "start": "node src/index.js",
     "seed": "node src/index.js"
   },
