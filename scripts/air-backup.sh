@@ -225,10 +225,21 @@ done
            mio-da-server/data/zapier-session.json \
            .claude-brandonb/.credentials.json .claude-brandonb/.claude.json .claude-brandonb/settings.json \
            .claude.json .claude/.credentials.json .claude/settings.json .config/loki.env \
-           .mioda-home/.claude.json .mioda-home/.claude; do
+           .mioda-home/.claude.json .mioda-home/.claude .mioda-codex-chatgpt/auth.json; do
     if [ -d "$HOME/$p" ]; then printf 'present\t~/%s/\t%s\n' "$p" "$(ls -A "$HOME/$p" | tr '\n' ' ')"
     elif [ -e "$HOME/$p" ]; then printf 'present\t~/%s\n' "$p"
     else printf 'missing\t~/%s\n' "$p"; fi
+  done
+  # Other Claude config dirs with a login (the backup account's CLAUDE_BACKUP_CONFIG_DIR
+  # has no default in the code; its path is only in .env, which is never read here).
+  for d in "$HOME"/.claude-*; do
+    n=${d##*/}
+    if [ "$n" = .claude-brandonb ] || [ ! -d "$d" ]; then continue; fi
+    f=""
+    for x in .credentials.json .claude.json settings.json; do
+      if [ -e "$d/$x" ]; then f="$f$x "; fi
+    done
+    if [ -n "$f" ]; then printf 'present\t~/%s/\t%s\n' "$n" "$f"; fi
   done
   g=$(grep -i gemini "$S/env-keys/mio-da-server.keys" 2>/dev/null | tr '\n' ' ' || true)
   if [ -n "$g" ]; then printf 'present\tGemini key in ~/mio-da-server/.env: %s\n' "$g"

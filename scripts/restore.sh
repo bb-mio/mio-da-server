@@ -254,6 +254,8 @@ BEGIN {
   h["secrets"] = "gtm-sa.json, the Google service-account key src/gtm.js uses: a new key for that service account, saved there, mode 600"
   h["zapier"] = "the Zapier login cookies src/zapBrowser.js reads; no script makes this file, so recreate it when a Zap build needs it"
   h["gemini"] = "GEMINI_API_KEY in mio-da-server/.env (Google AI Studio)"
+  h["codex"] = "the Codex sign-in for the DA reviewer (CODEX_REVIEW_BACKEND=cli): CODEX_HOME=~/.mioda-codex-chatgpt codex login --device-auth"
+  h["claude-other"] = "another Claude login dir (the backup account in CLAUDE_BACKUP_CONFIG_DIR, if it points there): log that account in on a machine with a browser, copy the dir over, then check brandonb still works"
 }
 $1 == "missing" { miss++; next }
 $1 != "present" { next }
@@ -262,6 +264,8 @@ $1 != "present" { next }
   if (p ~ /^Gemini key/) g = "gemini"
   else if (p ~ /\/\.env$/) next
   else if (p ~ /\.claude-brandonb\//) g = "claude-da"
+  else if (p ~ /^~\/\.claude-[^\/]+\/$/) g = "claude-other"
+  else if (p ~ /mioda-codex-chatgpt/) g = "codex"
   else if (p ~ /^~\/\.claude(\.json$|\/)/) g = "claude-own"
   else if (p ~ /\.mioda-home\//) g = "mioda-home"
   else if (p ~ /loki\.env$/) g = "loki"

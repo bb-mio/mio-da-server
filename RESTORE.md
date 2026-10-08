@@ -114,9 +114,9 @@ The checklist lists what the Air had (`env-keys/LOGINS.txt` in the backup).
   works afterwards.
 - **`~/.mioda-home`:** `mkdir -m 700 ~/.mioda-home`. The DA and TME run claude with
   this HOME so it skips the login keychain; claude writes its own files there.
-- **Codex** (only with `CODEX_REVIEW_BACKEND=cli`): sign the codex CLI in with
-  `CODEX_HOME=~/.mioda-codex-chatgpt` (`src/codexReviewer.js` needs its `auth.json`).
-  The backup's LOGINS.txt doesn't list this one.
+- **Codex** (only with `CODEX_REVIEW_BACKEND=cli`): install the codex CLI, then
+  `CODEX_HOME=~/.mioda-codex-chatgpt codex login --device-auth` (`src/codexReviewer.js`
+  needs its `auth.json`).
 - **Loki:** `~/.config/loki.env`, mode 600, with `LOKI_URL`, `LOKI_TENANT` (if used)
   and `LOKI_TOKEN`.
 - **Nova session:** with `NOVA_SCRAPER_EMAIL` and `NOVA_SCRAPER_PASSWORD` in the
