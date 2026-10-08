@@ -205,6 +205,33 @@ test("runOnce: a live deploy refused before anything changed is retried every ru
   assert.equal(deploys.length, 7, "done once it ran");
 });
 
+test("runOnce: live-deploy and crash alerts are escaped for Slack, so a <!channel> in them can't ping", async (t) => {
+  // deploy() throws with "<!channel>" in its error: the not-run alert.
+  let { fx, repos, emitted, opts } = setup(t);
+  let sha = goLive(t, fx.r, repos.r);
+  opts.deploy = async () => { throw new Error("<!channel> & boom"); };
+  await runOnce(opts);
+  await runOnce(opts);
+  assert.deepEqual(emitted.map((e) => e.text), [`⚠️ r: live deploy of \`${short(sha)}\` couldn't run: &lt;!channel&gt; &amp; boom. One more try next run, then it waits until \`live\` moves.`]);
+
+  // deploy() refuses with "<!channel>" in its reason: the waiting alert.
+  ({ fx, repos, emitted, opts } = setup(t));
+  sha = goLive(t, fx.r, repos.r);
+  opts.deploy = async () => ({ ok: false, retry: true, text: "r: not deployed, <!channel> & co are on branch <x>" });
+  await runOnce(opts);
+  await runOnce(opts);
+  assert.deepEqual(emitted.map((e) => e.text), [`⚠️ r: live deploy of \`${short(sha)}\` is waiting: &lt;!channel&gt; &amp; co are on branch &lt;x&gt;. It will deploy on its own once that's fixed.`]);
+
+  // The sync crashes with "<!here>" in the error: the crash alert.
+  ({ fx, emitted, opts } = setup(t, ["bad"]));
+  opts.scan = () => { throw new Error("<!here>"); };
+  fx.bad.commit(fx.bad.air, "a.txt", "1", "work");
+  await runOnce(opts);
+  await runOnce(opts);
+  assert.deepEqual(emitted.map((e) => e.text), ["⚠️ bad: sync crashed: &lt;!here&gt;"]);
+  assert.equal(state().bad.problem, "sync crashed: <!here>", "the state keeps it plain");
+});
+
 test("runOnce + deploy: a live deploy refused for uncommitted changes goes out once they're gone", async (t) => {
   const { fx, repos, emitted, opts } = setup(t);
   const f = fx.r;

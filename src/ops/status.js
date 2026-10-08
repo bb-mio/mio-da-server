@@ -386,7 +386,7 @@ function gatherAll({ lc = lcReal, onError = null } = {}) {
   return out;
 }
 
-module.exports = { dur, hhmm, cut, fitSection, SECTION_MAX, SECTION_UNITS, serviceLine, scheduledLine, repoLine, airLines, snapshotAgent, renderAgent, renderHash, buttonsFor, gather, gatherAll };
+module.exports = { esc, dur, hhmm, cut, fitSection, SECTION_MAX, SECTION_UNITS, serviceLine, scheduledLine, repoLine, airLines, snapshotAgent, renderAgent, renderHash, buttonsFor, gather, gatherAll };
 
 // node src/ops/status.js   -> prints every status message as text (no Slack)
 if (require.main === module) {

@@ -192,6 +192,27 @@ test("syncRepo: a failed fetch is a fetch problem with git's error line", (t) =>
   assert.notEqual(s.action, "in-sync");
 });
 
+test("syncRepo: an alert carrying git's error line is escaped for Slack, so a <!channel> in it can't ping", (t) => {
+  const { fx, deps, repo, emitted } = setup(t);
+  fx.sh(fx.air, "remote", "set-url", "origin", path.join(fx.root, "<!channel> & co.git"));
+  const s1 = syncRepo("r", repo, {}, deps);
+  assert.match(s1.problem, /^fetch from GitHub failed: fatal: .*<!channel> & co\.git/, "the state keeps git's line plain");
+  const s2 = syncRepo("r", repo, s1, deps);
+  assert.equal(s2.problem, s1.problem);
+  assert.equal(fails(emitted).length, 1);
+  const { text } = fails(emitted)[0];
+  assert.ok(text.startsWith("⚠️ r: fetch from GitHub failed: fatal: "), text);
+  assert.match(text, /&lt;!channel&gt; &amp; co\.git/);
+  assert.doesNotMatch(text, /[<>]|&(?!amp;|lt;|gt;)/, "no bare & < > left");
+});
+
+test("syncRepo: the uncommitted-files notice is escaped for Slack too", (t) => {
+  const { fx, deps, repo, emitted } = setup(t);
+  fs.writeFileSync(path.join(fx.air, "wip.txt"), "x");
+  syncRepo("r<!here>", repo, { dirtySince: 1 }, deps);
+  assert.deepEqual(emitted.map((e) => e.text), ["✏️ r&lt;!here&gt; has had 1 uncommitted file(s) for over a day. GitHub doesn't have that work until it's committed."]);
+});
+
 test("syncRepo: the same kind of problem with different wording alerts on run 2", (t) => {
   const { fx, deps, repo, emitted } = setup(t);
   fx.sh(fx.air, "remote", "set-url", "origin", path.join(fx.root, "one.git"));

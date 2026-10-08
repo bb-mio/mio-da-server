@@ -10,6 +10,11 @@ const g = require("./git");
 const events = require("./events");
 const { run } = require("./sh");
 const { paths, writeJson } = require("./paths");
+// Slack mrkdwn: every alert below carries text we didn't write (git's and
+// gitleaks' error lines, deploy reasons), and a "<!channel>" in any of it would
+// ping everyone. So each emitted text is escaped, as in status.js and deploy.js;
+// the state file keeps it plain (status.js escapes it when it shows it).
+const { esc } = require("./status");
 
 // What to do with a repo, from counts relative to origin/main.
 // remoteMissing = GitHub has no main yet (first push).
@@ -171,7 +176,7 @@ function syncRepo(name, repo, prev = {}, deps = {}) {
   const dn = dirtyNotice({ dirty: s.dirty > 0, dirtySince: prev.dirtySince ?? null, lastNoticeAt: prev.lastDirtyNoticeAt ?? null, now: t });
   s.dirtySince = dn.dirtySince;
   s.lastDirtyNoticeAt = dn.lastNoticeAt;
-  if (dn.notify) emit({ agent: repo.agent, level: "info", text: `✏️ ${name} has had ${s.dirty} uncommitted file(s) for over a day. GitHub doesn't have that work until it's committed.` });
+  if (dn.notify) emit({ agent: repo.agent, level: "info", text: esc(`✏️ ${name} has had ${s.dirty} uncommitted file(s) for over a day. GitHub doesn't have that work until it's committed.`) });
   return applyProblem(name, repo, prev, s, emit);
 }
 
@@ -183,10 +188,10 @@ function applyProblem(name, repo, prev, s, emit) {
   s.problemRuns = s.problemKind ? (s.problemKind === prev.problemKind ? (prev.problemRuns || 1) + 1 : 1) : 0;
   s.alerted = Boolean(prev.alerted && s.problemKind);
   if (s.problemRuns === 2) {
-    emit({ agent: repo.agent, level: "fail", text: `⚠️ ${name}: ${s.problem}` });
+    emit({ agent: repo.agent, level: "fail", text: esc(`⚠️ ${name}: ${s.problem}`) });
     s.alerted = true;
   }
-  if (!s.problemKind && prev.alerted) emit({ agent: repo.agent, level: "info", text: `✅ ${name}: back in sync with GitHub` });
+  if (!s.problemKind && prev.alerted) emit({ agent: repo.agent, level: "info", text: esc(`✅ ${name}: back in sync with GitHub`) });
   return s;
 }
 
@@ -218,7 +223,7 @@ function liveNotRun(name, repo, s, sha, before, err, { emit, log }) {
   const tries = bump(s, "liveNotRun", sha);
   if (tries === 1 && err && err.stack) log(name, "live deploy", short, "error:", err.stack);
   if (tries === 2) {
-    emit({ agent: repo.agent, level: "fail", text: `⚠️ ${name}: live deploy of \`${short}\` couldn't run: ${why(err)}. One more try next run, then it waits until \`live\` moves.` });
+    emit({ agent: repo.agent, level: "fail", text: esc(`⚠️ ${name}: live deploy of \`${short}\` couldn't run: ${why(err)}. One more try next run, then it waits until \`live\` moves.`) });
   }
   if (tries < 3) {
     s.lastLiveAttempt = before;
@@ -238,7 +243,7 @@ function liveRefused(name, repo, s, sha, before, text, { emit, log }) {
   const prefix = `${name}: not deployed, `;
   const reason = String(text || "refused").startsWith(prefix) ? text.slice(prefix.length) : String(text || "refused");
   if (tries === 2) {
-    emit({ agent: repo.agent, level: "fail", text: `⚠️ ${name}: live deploy of \`${short}\` is waiting: ${reason}. It will deploy on its own once that's fixed.` });
+    emit({ agent: repo.agent, level: "fail", text: esc(`⚠️ ${name}: live deploy of \`${short}\` is waiting: ${reason}. It will deploy on its own once that's fixed.`) });
   }
   s.lastLiveAttempt = before;
   if (tries <= 2) log(name, "live deploy", short, "refused, retrying next run:", reason);
