@@ -474,19 +474,16 @@ curl -s -X PUT https://app.membership.io/api/internal/v2/teams/V53nWL8/switch -H
 
 
 ### Unsubscribe a member from community notifications ✅ desk + deep
-Same call with `/write` and the flags. Run it for **both** hubs — prefs are per member **per hub**:
-
-| Hub | `team` | `hub` |
-|---|---|---|
-| Membership.io Community | `J5e6kjw` | `54V7rOaR3m` |
-| The Membership Experience™ | `6Mlmnz8` | `KxVbm0OR1P` |
-
+One command covers EVERY hub of ours the person is in: all Membership.io Team and TME hubs (Brandon, 2026-10-08).
 ```bash
-curl -s -m 90 -X POST http://127.0.0.1:8790/write -H 'Content-Type: application/json' \
-  -d '{"team":"6Mlmnz8","hub":"KxVbm0OR1P","email":"person@example.com","email_enabled":false,"mobile_enabled":false}'
+node ~/mio-da-server/src/unsubscribe.js person@example.com --read   # their hubs + current settings, changes nothing
+node ~/mio-da-server/src/unsubscribe.js person@example.com          # email AND push off in all of them
 ```
-- `"no audience member for …"` = not in that team. `"impersonation did not take …"` = in the team but not
-  that hub. **Both are normal** — report "not a member of X, nothing to change" and do the other hub.
+- Prefs are per member **per hub**; the command finds their hubs itself, so never pick hubs by hand.
+- "not a member" lines are normal. Other creators' hubs (they're a member of a customer's hub) aren't ours
+  to change and this can't reach them: say so.
+- "All emails" also means HubSpot marketing email: that is the 🚫 *Unsubscribe from all emails* button on
+  their ticket card (one-way). You can't do it from an @mention; tell the agent to press it.
 - Only ever turn notifications **off** by this route. Re-enabling is a human decision.
 
 ### Zapier — test a recipe, and build + test a Zap in OUR Zapier (test accounts only) ✅ desk + deep

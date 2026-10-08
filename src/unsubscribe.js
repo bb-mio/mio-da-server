@@ -1,5 +1,5 @@
 // "Unsubscribe from Community" — turns off notification emails + mobile push for
-// the person who wrote in, across the community hubs that actually generate them.
+// the person who wrote in, in EVERY hub of ours they belong to (Brandon, 2026-10-08).
 //
 // It does NOT hold the membership.io token. That lives only in ~/mio-unsubscribe
 // (worker.js, bound to 127.0.0.1), which is the same flow the public opt-out page
@@ -12,11 +12,12 @@
 const WORKER = process.env.UNSUB_WORKER_URL || "http://127.0.0.1:8790";
 const TIMEOUT_MS = Number(process.env.UNSUB_TIMEOUT_MS || 60000);
 
-// The two community hubs whose posts generate the "please unsubscribe me" mail.
-// This list is COMPLETE, not a starting point: TME's team carries 17 hubs, but
-// Brandon confirmed (2026-08-12) the other 16 are either retired or have no
-// active community, so they send nothing. Don't widen this on a hunch when a
-// complaint slips through — check where the mail actually came from first.
+// Which hubs: every hub of ours the person belongs to, found by the worker (/hubs) on
+// each team its token is on (Membership.io Team and TME). Brandon, 2026-10-08: "scope
+// the DA to all hubs rather than specifics", after the fixed pair below missed Donna
+// Johnson's five TME hubs (notifications on in three). Other creators' hubs are on
+// teams the token isn't on, and aren't ours to change.
+// DEFAULT_TARGETS is only the fallback when the hub list can't be fetched.
 // Override with UNSUB_TARGETS as JSON: [{label,team,hub}, …].
 const DEFAULT_TARGETS = [
   { label: "Membership.io Community", team: "J5e6kjw", hub: "54V7rOaR3m" },
@@ -58,13 +59,32 @@ async function call(path, body, fetchImpl = fetch) {
   }
 }
 
+// The hubs to act on, plus anything worth reporting about how they were found.
+async function targetsFor(email, fetchImpl) {
+  if (process.env.UNSUB_TARGETS) return { list: targets() };
+  try {
+    const r = await call("/hubs", { email }, fetchImpl);
+    if (!r || !r.ok || !Array.isArray(r.hubs)) throw new Error((r && r.error) || "no hub list");
+    return { list: r.hubs.map((h) => ({ label: h.title || h.hub, team: h.team, hub: h.hub })), teams: r.teams || [] };
+  } catch (e) {
+    return { list: DEFAULT_TARGETS, discoveryError: e.message };
+  }
+}
+
 // dryRun hits /read so nothing is mutated — used to show current state.
 // enable = the target state for a write (false = unsubscribe, true = re-subscribe);
 // defaults false so existing "unsubscribe" callers are unchanged.
 async function unsubscribe(email, { dryRun = false, enable = false, fetchImpl = fetch, log } = {}) {
   if (!email) throw new Error("email required");
   const out = [];
-  for (const t of targets()) {
+  const { list, teams, discoveryError } = await targetsFor(email, fetchImpl);
+  if (discoveryError) {
+    out.push({ label: "Finding all their hubs", status: "error", error: `${discoveryError}; checked the two main community hubs instead` });
+    if (log) log(`unsubscribe ${email}: hub list failed (${discoveryError}), using the main two`);
+  } else if (!list.length) {
+    out.push({ label: `Any of our hubs (${(teams || []).join(", ") || "Membership.io, TME"})`, status: "not_a_member" });
+  }
+  for (const t of list) {
     const body = dryRun
       ? { team: t.team, hub: t.hub, email }
       : { team: t.team, hub: t.hub, email, email_enabled: enable, mobile_enabled: enable };
@@ -143,4 +163,20 @@ function formatToggle(email, { results, enabled, member }, by) {
   return lines.join("\n");
 }
 
-module.exports = { unsubscribe, toggle, formatResults, formatToggle, targets, DEFAULT_TARGETS };
+module.exports = { unsubscribe, toggle, formatResults, formatToggle, targets, targetsFor, DEFAULT_TARGETS };
+
+// The DA's command: node src/unsubscribe.js <email> [--read]
+//   --read  shows every hub of ours they're in and their current settings; changes nothing.
+//   default turns email AND push off in all of them.
+if (require.main === module) {
+  require("./env");
+  const [email, flag] = process.argv.slice(2);
+  if (!email) { console.log("usage: node src/unsubscribe.js <email> [--read]"); process.exit(2); }
+  const read = flag === "--read";
+  unsubscribe(email, { dryRun: read }).then((res) => {
+    if (!read) return console.log(formatResults(email, res));
+    for (const r of res) {
+      console.log(`• ${r.label} — ${r.status === "ok" ? `email ${r.email_enabled ? "on" : "off"}, push ${r.mobile_enabled ? "on" : "off"}` : r.status === "not_a_member" ? "not a member" : `❌ ${r.error}`}`);
+    }
+  }).catch((e) => { console.error("failed:", e.message); process.exit(1); });
+}

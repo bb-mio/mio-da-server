@@ -1429,42 +1429,28 @@ It refuses to install a result that scraped zero files or came back under half t
 
 When someone asks you to "unsubscribe X", "stop the community emails for X", "opt X out" — **do it, don't just explain how.** This is one of the few production writes you are authorised to perform, and it is the same action the 🔕 button on a ticket card performs.
 
-### The one command
+### The command — every hub of ours they belong to
 
-A local service on this box (`~/mio-unsubscribe/worker.js`, bound to `127.0.0.1:8790`) holds the membership.io token and performs the whole flow: switch team → resolve the audience by email → impersonate into the hub → write preferences. **You never handle the token.** You just call it.
+Notification prefs are stored per member **per hub**. The command finds every hub on our teams (Membership.io Team and TME) the person is in, so you never pick hubs (Brandon, 2026-10-08; the old fixed pair of hubs missed people in other TME hubs):
 
 ```bash
-# READ current state (safe, changes nothing) — always do this first
-curl -s -m 90 -X POST http://127.0.0.1:8790/read \
-  -H 'Content-Type: application/json' \
-  -d '{"team":"J5e6kjw","hub":"54V7rOaR3m","email":"person@example.com"}'
-
-# WRITE — turn notifications off
-curl -s -m 90 -X POST http://127.0.0.1:8790/write \
-  -H 'Content-Type: application/json' \
-  -d '{"team":"J5e6kjw","hub":"54V7rOaR3m","email":"person@example.com","email_enabled":false,"mobile_enabled":false}'
+# READ: their hubs and current settings (safe, changes nothing). Always do this first.
+node ~/mio-da-server/src/unsubscribe.js person@example.com --read
+# WRITE: email AND push off in all of them
+node ~/mio-da-server/src/unsubscribe.js person@example.com
 ```
 
-Response: `{"ok":true,"member":{"email","name"},"hash","email_enabled","mobile_enabled"}`, or `{"ok":false,"error":"no audience member for …"}`.
-
-### The two community hubs — run the call for BOTH
-
-Notification prefs are stored per member **per hub** (`audience_hub`), so there is no account-wide switch. "All communities" = these two:
-
-| Hub | `team` | `hub` |
-|---|---|---|
-| Membership.io Community | `J5e6kjw` | `54V7rOaR3m` |
-| The Membership Experience™ | `6Mlmnz8` | `KxVbm0OR1P` |
-
-TME's team owns 17 hubs, but the other 16 are retired or have no active community — **do not add them.**
+It prints one line per hub. It drives the local service on 127.0.0.1:8790 (`/hubs`, then `/write` per hub), which holds the token.
 
 ### Rules
 
-1. **`"no audience member for …"` is a normal outcome, not a failure.** Plenty of people are in one community and not the other. Report it as "not a member of X, nothing to change" and carry on with the other hub.
-2. **Read back after writing.** The `/write` response contains the resulting state — if `email_enabled` is still `true`, say so plainly rather than reporting success.
-3. **Report per hub**, with the member's real name from the response, so the agent asking can see it actually landed.
-4. **Only ever turn things OFF via this route, and only these two hubs.** Re-enabling or any other preference change is a human decision — hand it back.
-5. This is a **narrow, explicit exception** to the read-only production rule in the Safety Contract. It does not license any other production write.
+1. **"not a member" is a normal outcome, not a failure.** Report it per hub and carry on.
+2. **Read the result.** If a hub still shows email on, say so plainly rather than reporting success.
+3. **Report per hub**, so the agent asking can see it actually landed.
+4. **Only ever turn things OFF via this route.** Re-enabling or any other preference change is a human decision — hand it back.
+5. **Other creators' hubs are not ours.** If the person is in a customer's hub, the command can't reach it; say so and never try another route.
+6. **HubSpot marketing email is separate:** the 🚫 *Unsubscribe from all emails* button on their ticket card (one-way). You can't do it from here; tell the agent to press it.
+7. This is a **narrow, explicit exception** to the read-only production rule in the Safety Contract. It does not license any other production write.
 
 ### ⚠️ Slack mangles email addresses in the prompt you receive
 
