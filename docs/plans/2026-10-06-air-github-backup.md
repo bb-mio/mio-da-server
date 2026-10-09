@@ -3966,3 +3966,11 @@ Read the current `src/ops/git.js`, `src/ops/sh.js` and `src/ops/gitSync.js` firs
   - Guard the health tests with `OPS_SPOOL_DIR ??= ''` for manual runs on the Air.
   - The leaked broadcast from 2026-10-07 is still in the channel (Brandon decides whether to delete it).
 - **Rashid:** GitHub collaborator first (Brandon believed it needs Pro; GitHub's docs show no such limit). Fallback: a write deploy key on `bb-mio/sales-advisor` from a fresh keypair of Rashid's, plus `OPS_TME_IDS` in `com.mioda.ops.plist` (bootout, then bootstrap).
+- **Wrap-up 2026-10-09:**
+  - **Restart buttons:** pressed live on both messages; back up in 1-2 s, with replies in their threads.
+  - **Final publisher fixes** (mio-da-server `34133c3`, sales-advisor `3eb61dc`): a reply whose parent is gone is set aside instead of blocking the rest; the health tests can never spool.
+  - **Secret-gate test passed:** a fake `ghp_` token committed in nova-tools on the Air was flagged on run 1 and alerted on run 2 (inside the DA thread, mention, no broadcast); GitHub never received it. The commit was removed and pruned, then "back in sync" posted.
+  - **Task 33:** sales-advisor SETUP.md (`06e8026`, deployed via `live`) documents the deploy flow and marks the maintainer-account plan RETIRED.
+  - **Task 35:** memory notes updated.
+  - **Leaked broadcast deleted:** the 2026-10-07 down alert was removed (Brandon asked); the channel's top level now holds only the two status messages.
+  - **All plan tasks for this run are done.** Deferred: the Success Assistant and Rashid's GitHub access (Brandon is holding off).
