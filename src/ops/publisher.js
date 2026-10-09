@@ -19,6 +19,9 @@ const STALL_MS = 5 * 60 * 1000; // a status file older than this: the engine has
 const GONE = new Set(["message_not_found", "cant_update_message"]); // someone deleted it: post a new one
 // Slack refuses these for the event itself, however often it's retried: set it aside.
 const REFUSED = new Set(["msg_too_long", "no_text", "invalid_blocks", "invalid_blocks_format", "invalid_attachments", "too_many_attachments", "invalid_arguments"]);
+// The reply's parent message is gone or its ts is invalid: retrying can't help,
+// and it must not hold up the replies queued behind it.
+const PARENT_GONE = /^(thread_not_found|message_not_found|invalid_thread_ts|invalid_ts)$/;
 const SHA = /^[0-9a-f]{7,40}$/;
 const RESTART_BUSY_MS = 60 * 1000; // a Restart press this soon after the last is the same restart
 
@@ -182,8 +185,10 @@ function createPublisher({
           ...(event.attachments ? { attachments: event.attachments } : {}),
         });
       } catch (e) {
-        if (!REFUSED.has(slackError(e))) throw e; // retried next run, in order
-        log(`event ${path.basename(f)} refused by Slack (${slackError(e)}); set aside as .bad`);
+        const code = slackError(e);
+        // Anything else (rate limit, network): stop, and retry next run in order.
+        if (!REFUSED.has(code) && !PARENT_GONE.test(code || "")) throw e;
+        log(`event ${path.basename(f)} ${REFUSED.has(code) ? "refused by Slack" : `has no thread to go in (${owner} message ${parent.ts})`} (${code}); set aside as .bad`);
         try { fs.renameSync(f, `${f}.bad`); } catch {}
         continue;
       }

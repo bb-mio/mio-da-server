@@ -384,3 +384,42 @@ test("publisher: nothing is ever sent to the channel but the status message: no 
   assert.equal(topLevel[0].args.text, "🟢 da");
   assert.ok(sent.filter((c) => /^<@U07EHN238HZ> /.test(c.args.text)).length >= 4, "failures still ping, inside the thread");
 });
+
+test("publisher: a reply whose parent message is gone is set aside and the rest still drain; a rate limit still stops", async (t) => {
+  for (const code of ["thread_not_found", "message_not_found", "invalid_thread_ts"]) {
+    const { opsHome, emitRaw, events, writeMessage } = setup(t);
+    writeMessage("tme", { channel: CH, ts: "555.000" }); // TME's message was deleted
+    emitRaw({ agent: "tme", publisher: "da", level: "fail", text: "🔴 TME Support Assistant is down" }, 1);
+    emitRaw({ agent: "da", text: "first own reply" }, 2);
+    emitRaw({ agent: "da", text: "second own reply" }, 3);
+    const posted = [];
+    const logs = [];
+    const pub = createPublisher({
+      agent: "da", label: "x", opsHome, adopt: true, now: () => NOW, log: (m) => logs.push(m),
+      slack: async (method, args) => {
+        if (method === "chat.postMessage" && args.thread_ts === "555.000") { const e = new Error(code); e.error = code; throw e; }
+        if (method === "chat.postMessage") posted.push([args.thread_ts || "top", args.text]);
+        return { ok: true, ts: "101.000" };
+      },
+    });
+    await pub.tick();
+    assert.deepEqual(posted, [["top", "🟢 da"], ["101.000", "first own reply"], ["101.000", "second own reply"]], code);
+    assert.deepEqual(events(), [`${NOW + 1}-1-000000001-x.json.bad`], code);
+    assert.ok(logs.some((l) => l.includes(`has no thread to go in (tme message 555.000) (${code}); set aside as .bad`)), logs.join("\n"));
+  }
+
+  const { opsHome, emitRaw, events } = setup(t);
+  emitRaw({ agent: "da", text: "one" }, 1);
+  emitRaw({ agent: "da", text: "two" }, 2);
+  let tries = 0;
+  const pub = createPublisher({
+    agent: "da", label: "x", opsHome, now: () => NOW, log: () => {},
+    slack: async (method, args) => {
+      if (args.thread_ts) { tries += 1; const e = new Error("ratelimited"); e.error = "ratelimited"; throw e; }
+      return { ok: true, ts: "101.000" };
+    },
+  });
+  await pub.tick();
+  assert.equal(tries, 1, "stopped at the first rate-limited reply");
+  assert.deepEqual(events(), [`${NOW + 1}-1-000000001-x.json`, `${NOW + 2}-1-000000002-x.json`], "both kept, in order, for the next run");
+});
