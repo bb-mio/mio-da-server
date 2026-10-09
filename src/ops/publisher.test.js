@@ -132,17 +132,17 @@ test("publisher: drains its own events in order, peer alerts under the peer's me
   emitRaw({ agent: "success", text: "adopted" }, 5);
   await pub.tick();
   // No TME message yet: the peer alert waits; the rest posts in order.
-  assert.deepEqual(posts(calls).slice(1).map((c) => [c.args.thread_ts, c.args.text, c.args.reply_broadcast]), [
-    ["101.000", "nova-tools: already running", false],
-    ["101.000", "<@U07EHN238HZ> ⚠️ mio-da-server: push failed", true],
-    ["101.000", "adopted", false],
+  assert.deepEqual(posts(calls).slice(1).map((c) => [c.args.thread_ts, c.args.text]), [
+    ["101.000", "nova-tools: already running"],
+    ["101.000", "<@U07EHN238HZ> ⚠️ mio-da-server: push failed"],
+    ["101.000", "adopted"],
   ]);
   assert.equal(events().length, 2, "TME's own event and the waiting peer alert stay");
   writeMessage("tme", { channel: CH, ts: "555.000" });
   await pub.tick();
   const alert = posts(calls).at(-1).args;
   assert.equal(alert.thread_ts, "555.000");
-  assert.equal(alert.reply_broadcast, true);
+  assert.equal("reply_broadcast" in alert, false, "stays in the thread");
   assert.equal(alert.text, "<@U07EHN238HZ> 🔴 TME Support Assistant is down");
   assert.equal(events().length, 1);
 });
@@ -227,7 +227,7 @@ test("publisher: a kickstart that fails is reported and the marker removed", asy
   await pub.tick();
   const last = posts(calls).at(-1).args;
   assert.equal(last.text, "<@U07EHN238HZ> ⚠️ Restart requested by brandon didn't happen: launchctl kickstart exit 113");
-  assert.equal(last.reply_broadcast, true);
+  assert.equal("reply_broadcast" in last, false, "stays in the thread");
   assert.ok(!fs.existsSync(path.join(opsHome, "restart-da.json")));
 });
 
@@ -335,7 +335,7 @@ test("publisher: a deploy child that dies before deploy.js runs (126/127 or a si
     await pub.tick();
     const last = posts(calls).at(-1).args;
     assert.equal(last.text, `<@U07EHN238HZ> ⚠️ Deploy requested by brandon didn't run (${text}); see ~/.mioda-ops/deploy.log on the Air`);
-    assert.equal(last.reply_broadcast, true);
+    assert.equal("reply_broadcast" in last, false, "stays in the thread");
   }
   const before = posts(calls).length;
   for (const code of [0, 1, 2]) {
@@ -359,4 +359,28 @@ test("publisher: start() always starts the timer, even when the restart notice c
   assert.ok(logs.some((l) => /^restart marker: /.test(l)), logs.join("\n"));
   assert.equal(calls.filter((c) => c.method === "chat.postMessage").length, 1, "the status message still went out");
   assert.equal(typeof make, "function");
+});
+
+test("publisher: nothing is ever sent to the channel but the status message: no reply_broadcast, every other post is a thread reply", async (t) => {
+  const { pub, calls, spawned, emitRaw, writeMessage, writeStatus } = setup(t);
+  writeMessage("tme", { channel: CH, ts: "555.000" });
+  emitRaw({ agent: "da", level: "fail", text: "⚠️ mio-da-server: push failed" }, 1);
+  emitRaw({ agent: "da", level: "info", text: "nova-tools note" }, 2);
+  emitRaw({ agent: "tme", publisher: "da", level: "fail", text: "🔴 TME Support Assistant is down" }, 3);
+  emitRaw({ agent: "tme", publisher: "da", level: "info", text: "🟢 TME Support Assistant is back up (down 3m)" }, 4);
+  emitRaw({ agent: "success", level: "fail", text: "adopted failure" }, 5);
+  await pub.tick();
+  await press(pub, "ops_restart");
+  spawned.at(-1).child.emit("exit", 1, null); // the kickstart failed: a fail event
+  await press(pub, "ops_deploy", { targets: { "nova-tools": "bbbbbbb" } });
+  spawned.at(-1).child.emit("exit", 127, null); // the deploy didn't run: a fail event
+  writeStatus("da", { hash: "h2" });
+  await pub.tick();
+  const sent = calls.filter((c) => c.method === "chat.postMessage");
+  assert.ok(sent.length >= 9, String(sent.length));
+  for (const c of calls) assert.equal("reply_broadcast" in c.args, false, JSON.stringify(c.args));
+  const topLevel = sent.filter((c) => !c.args.thread_ts);
+  assert.equal(topLevel.length, 1, "only the status message is top-level");
+  assert.equal(topLevel[0].args.text, "🟢 da");
+  assert.ok(sent.filter((c) => /^<@U07EHN238HZ> /.test(c.args.text)).length >= 4, "failures still ping, inside the thread");
 });

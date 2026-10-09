@@ -161,7 +161,10 @@ function createPublisher({
 
   // This app's events as thread replies: under its own message, or under the
   // other app's for a down/up alert about it. An event whose thread doesn't
-  // exist yet stays in the spool for a later run. Failures broadcast and ping.
+  // exist yet stays in the spool for a later run. Failures ping the people
+  // who look after the agent, inside the thread: a reply is never also sent to
+  // the channel (no reply_broadcast), so the channel holds only the status
+  // messages (Brandon, 2026-10-09).
   async function drain(st, msg) {
     for (const { file: f, event } of pendingEvents()) {
       const owner = threadOf(event);
@@ -172,7 +175,7 @@ function createPublisher({
       const ping = fail ? ((ownerStatus && ownerStatus.mentions) || []).map((u) => `<@${u}>`).join(" ") : "";
       try {
         await slack("chat.postMessage", {
-          channel: st.channel, thread_ts: parent.ts, reply_broadcast: fail,
+          channel: st.channel, thread_ts: parent.ts,
           text: ping ? `${ping} ${event.text}` : String(event.text),
           unfurl_links: false, unfurl_media: false,
           ...(event.blocks ? { blocks: event.blocks } : {}),
