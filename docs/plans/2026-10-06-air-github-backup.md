@@ -3954,3 +3954,8 @@ Read the current `src/ops/git.js`, `src/ops/sh.js` and `src/ops/gitSync.js` firs
   6. Task 35 memory
 - **Deferred:** the Success Assistant (Task 21 plus its publisher; add "success" to `known` in BOTH publisher copies) and Rashid (collaborator invite; `OPS_TME_IDS` in `com.mioda.ops.plist`, then bootout and bootstrap).
 - **Check tomorrow:** the 12:30 Mac backup exits 0, and its LOGINS.txt lists Codex, Creator Lab and any other `~/.claude-*` folders.
+
+### Progress, 2026-10-09
+- **First live button press:** Brandon pressed Deploy latest on the TME message. sales-advisor `f9c3a06` deployed (via button, by brandon.b, 13:35:58Z).
+- **Task 31 done:** `/etc/ssh/sshd_config.d/010-mioda.conf` (PasswordAuthentication no, KbdInteractiveAuthentication no, PermitRootLogin no, AllowUsers brandon). Verified: a password-only login is refused with "Permission denied (publickey)", and key logins work over both `mio-air` and `mio-air-ts`. The Tailscale port-22 rule is still a handoff to the tailnet admin (Task 31 step 4), and optional.
+- **Remaining:** Task 29 (TME alerts to the spool, plus a deploy), Task 33 docs, Task 34 live proofs (the secret-gate test; the restart button), Task 35 memory.
