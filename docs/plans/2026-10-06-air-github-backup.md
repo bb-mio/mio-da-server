@@ -3959,3 +3959,10 @@ Read the current `src/ops/git.js`, `src/ops/sh.js` and `src/ops/gitSync.js` firs
 - **First live button press:** Brandon pressed Deploy latest on the TME message. sales-advisor `f9c3a06` deployed (via button, by brandon.b, 13:35:58Z).
 - **Task 31 done:** `/etc/ssh/sshd_config.d/010-mioda.conf` (PasswordAuthentication no, KbdInteractiveAuthentication no, PermitRootLogin no, AllowUsers brandon). Verified: a password-only login is refused with "Permission denied (publickey)", and key logins work over both `mio-air` and `mio-air-ts`. The Tailscale port-22 rule is still a handoff to the tailnet admin (Task 31 step 4), and optional.
 - **Remaining:** Task 29 (TME alerts to the spool, plus a deploy), Task 33 docs, Task 34 live proofs (the secret-gate test; the restart button), Task 35 memory.
+- **Task 29 done** (sales-advisor `af80184`): TME health alerts, the daily heartbeat and back-online notices go to the event spool, and so into TME's thread in `#mio-agent-logs`, the hub for all Air agents. No `.env` change: the spool defaults to `~/.mioda-ops/events` when that folder exists. Proven with a test event. The bot is still dormant (`ADVISOR_CHANNEL` blank), so health checks only run after the cutover.
+- **Rule (Brandon):** every update stays inside its monitor thread; no `reply_broadcast`. Fixed in both publishers (mio-da-server `9352070`, sales-advisor `c386d48`), both live. A test enforces it.
+- **Small follow-ups:**
+  - A peer alert posted under a deleted status message should be set aside instead of stalling `drain()`.
+  - Guard the health tests with `OPS_SPOOL_DIR ??= ''` for manual runs on the Air.
+  - The leaked broadcast from 2026-10-07 is still in the channel (Brandon decides whether to delete it).
+- **Rashid:** GitHub collaborator first (Brandon believed it needs Pro; GitHub's docs show no such limit). Fallback: a write deploy key on `bb-mio/sales-advisor` from a fresh keypair of Rashid's, plus `OPS_TME_IDS` in `com.mioda.ops.plist` (bootout, then bootstrap).
