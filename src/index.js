@@ -38,42 +38,36 @@ const successState = require("./successState");
 const uptimeLog = require("./uptimeLog"); // dependency uptime history (Nova session, Claude OAuth) + owner alerts
 const SUCCESS_CHANNEL = process.env.SUCCESS_CHANNEL_ID || "C07KVC68Y6Q";
 
-// Bounded worker pool. Each worker is a separate node process running a mostly
-// network-bound claude stream (inference is server-side, not on this Mac), so
-// several run fine in parallel. Cap at MIOVA_CONCURRENCY (default 3) to stay under
-// Claude rate limits. Execute BUILDS are additionally capped to ONE at a time so
-// concurrent sandbox writes can't collide (that is how duplicate prices got made).
+// Bounded worker pool (src/workerPool.js). Each worker is a separate node process running a
+// mostly network-bound claude stream, so several run fine in parallel. Cap at
+// MIOVA_CONCURRENCY (default 3) to stay under Claude rate limits; execute BUILDS also run one
+// at a time so concurrent sandbox writes can't collide (that is how duplicate prices got
+// made). A request that has to wait shows its place on its own Slack message:
+// "⏳ Requesting Mio DA… (Queue: 3/3, currently 4th)" (Brandon, 2026-10-13).
 const MAX_CONCURRENT = Math.max(1, Number(process.env.MIOVA_CONCURRENCY || 3));
-let activeWorkers = 0, activeBuilds = 0;
-const workerQueue = []; // { isBuild, start(done) }
-function pumpWorkers() {
-  for (let i = 0; i < workerQueue.length && activeWorkers < MAX_CONCURRENT; i++) {
-    if (workerQueue[i].isBuild && activeBuilds >= 1) continue; // one build at a time
-    const job = workerQueue.splice(i, 1)[0]; i--;
-    activeWorkers++; if (job.isBuild) activeBuilds++;
-    job.start(() => { activeWorkers--; if (job.isBuild) activeBuilds--; pumpWorkers(); });
-  }
-}
-// Queue a worker; start(done) must spawn the child and call done() when it exits.
-// Returns a promise that resolves when THIS worker finishes.
-function scheduleWorker(isBuild, start) {
-  return new Promise((resolve) => {
-    workerQueue.push({ isBuild, start: (done) => start(() => { done(); resolve(); }) });
-    pumpWorkers();
-  });
-}
+let queueSlack = null;
+const workerPool = require("./workerPool").createPool({
+  max: MAX_CONCURRENT,
+  log: (m) => console.log(new Date().toISOString(), m),
+  note: ({ channel, ts }, text) => {
+    if (process.env.DRY_RUN === "1") return Promise.resolve();
+    if (!queueSlack) { const { WebClient } = require("@slack/web-api"); queueSlack = new WebClient(process.env.SLACK_BOT_TOKEN); }
+    return queueSlack.chat.update({ channel, ts, text });
+  },
+});
+// Queue a worker; start(done) must spawn the child and call done() when it exits. `note`
+// ({ channel, ts, base }) is the request's own message, for the queue line. Resolves when
+// THIS worker finishes.
+function scheduleWorker(isBuild, start, note = null) { return workerPool.schedule(isBuild, start, note); }
 // Resolve once nothing is running or queued (shutdown drain).
-function drainWorkers() {
-  return new Promise((resolve) => {
-    (function check() { return (activeWorkers === 0 && workerQueue.length === 0) ? resolve() : setTimeout(check, 200); })();
-  });
-}
+function drainWorkers() { return workerPool.drain(); }
 const DRAFT_TYPES = new Set(["feasibility", "feature"]);
 
 // Draft in a dedicated worker PROCESS (not the server's event loop) so the heavy
 // claude stream can't starve Socket Mode / polling. Serialized: one worker at a
 // time (the Go has 2 cores). The server just spawns and waits on the child.
 function enqueueDraft({ ticket, store, log, extraContext, statusTs }) {
+  const note = statusTs ? { channel: process.env.SLACK_TICKET_CHANNEL || process.env.SLACK_CHANNEL, ts: statusTs, base: "⏳ Requesting Mio DA…" } : null;
   const thread_ts = store.get("ticket", ticket.id) || "";
   return scheduleWorker(false, (done) => {
     const { spawn } = require("child_process");
@@ -86,7 +80,7 @@ function enqueueDraft({ ticket, store, log, extraContext, statusTs }) {
     });
     child.on("exit", (code) => { log(`draft worker for ${ticket.id} exited (${code})`); done(); });
     child.on("error", (e) => { log(`draft worker spawn error: ${e.message}`); done(); });
-  });
+  }, note);
 }
 
 // Free-form /mio-da ask — same worker+serialization pattern so it can't deadlock
@@ -139,7 +133,8 @@ async function fetchLinkedTickets(text, hubspot, log) {
 // lives in buildIntent.js so it can be tested.
 const { looksLikeBuild, isRerunRequest, wantsBuild } = require("./buildIntent");
 
-function enqueueAsk({ prompt, channel, thread_ts, responseUrl, mode, log, statusTs, resume, usageId, ephemeralUser }) {
+function enqueueAsk({ prompt, channel, thread_ts, responseUrl, mode, log, statusTs, resume, usageId, ephemeralUser, queueNote }) {
+  const note = statusTs ? { channel, ts: statusTs, base: "⏳ Requesting Mio DA…" } : queueNote && queueNote.ts ? { channel, ...queueNote } : null;
   // Execute builds are the only writes → cap them to one at a time (isBuild).
   return scheduleWorker(mode === "execute", (done) => {
     const { spawn } = require("child_process");
@@ -156,13 +151,14 @@ function enqueueAsk({ prompt, channel, thread_ts, responseUrl, mode, log, status
     // leave the row stuck on "started" forever. Close it from the exit code.
     child.on("exit", (code) => { log(`ask worker exited (${code})`); if (usageId && code !== 0) usage.finish(usageId, { status: "error", error: `worker exited ${code}` }); done(); });
     child.on("error", (e) => { log(`ask worker spawn error: ${e.message}`); if (usageId) usage.finish(usageId, { status: "error", error: e.message }); done(); });
-  });
+  }, note);
 }
 
 // Deeper investigation — the DA runs its engineering-investigation capability
 // (Sentry / GitHub source / HubSpot / internal API, READ-ONLY) in its own process
 // and posts findings back into the same thread AS THE DA. Gated on ENGINEER_DIR.
 function enqueueEngineer({ channel, thread_ts, input, statusTs, log, usageId }) {
+  const note = statusTs ? { channel, ts: statusTs, base: "🔎 Mio DA is investigating this deeper…" } : null;
   return scheduleWorker(false, (done) => {
     const { spawn } = require("child_process");
     const args = [path.join(__dirname, "engineerWorker.js"), channel, thread_ts || "", input || "", statusTs || ""];
@@ -174,7 +170,7 @@ function enqueueEngineer({ channel, thread_ts, input, statusTs, log, usageId }) 
     });
     child.on("exit", (code) => { log(`engineer worker exited (${code})`); if (usageId && code !== 0) usage.finish(usageId, { status: "error", error: `worker exited ${code}` }); done(); });
     child.on("error", (e) => { log(`engineer worker spawn error: ${e.message}`); if (usageId) usage.finish(usageId, { status: "error", error: e.message }); done(); });
-  });
+  }, note);
 }
 
 // One-line problem summary for the Support Spy handoff. Spawned (not in-process)
@@ -1019,10 +1015,11 @@ async function main() {
           const raw = store.getMeta && store.getMeta(`plan:${key}`);
           if (!raw) { await client.chat.postEphemeral({ channel, user: body.user.id, text: "That plan expired — re-run `/mio-da` to research it again." }).catch(() => {}); return; }
           let plan; try { plan = JSON.parse(raw); } catch { plan = { request: "", plan: raw }; }
-          await client.chat.postMessage({ channel, thread_ts: key, text: `▶️ <@${body.user.id}> approved — building in the sandbox…` });
+          const qText = `▶️ <@${body.user.id}> approved — building in the sandbox…`;
+          const qm = await client.chat.postMessage({ channel, thread_ts: key, text: qText });
           log(`va_build approved by ${body.user.id} for thread ${key}`);
           const usageId = usage.record({ source: "button", action: "va_build", user_id: body.user.id, user_name: body.user.name, channel, mode: "execute", prompt: plan.request, thread_ts: key });
-          enqueueAsk({ prompt: `Original request: ${plan.request}\n\nApproved plan:\n${plan.plan}`, channel, thread_ts: key, mode: "execute", log, usageId });
+          enqueueAsk({ prompt: `Original request: ${plan.request}\n\nApproved plan:\n${plan.plan}`, channel, thread_ts: key, mode: "execute", log, usageId, queueNote: qm && qm.ts ? { ts: qm.ts, base: qText } : null });
         } catch (e) { log("va_build error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
 
@@ -1050,10 +1047,11 @@ async function main() {
           const raw = store.getMeta && store.getMeta(`plan:${key}`);
           if (!raw) return;
           const { request, channel } = JSON.parse(raw);
-          await client.chat.postMessage({ channel, thread_ts: key, text: `💬 <@${body.user.id}> added feedback — re-researching the plan…` });
+          const qText = `💬 <@${body.user.id}> added feedback — re-researching the plan…`;
+          const qm = await client.chat.postMessage({ channel, thread_ts: key, text: qText });
           log(`va_feedback re-research for thread ${key}`);
           const usageId = usage.record({ source: "button", action: "va_feedback", user_id: body.user.id, user_name: body.user.name, channel, mode: "research", prompt: fb, thread_ts: key });
-          enqueueAsk({ prompt: `${request}\n\nADDITIONAL CONTEXT / CORRECTION from the agent (weigh this heavily): ${fb}`, channel, thread_ts: key, mode: "research", log, usageId });
+          enqueueAsk({ prompt: `${request}\n\nADDITIONAL CONTEXT / CORRECTION from the agent (weigh this heavily): ${fb}`, channel, thread_ts: key, mode: "research", log, usageId, queueNote: qm && qm.ts ? { ts: qm.ts, base: qText } : null });
         } catch (e) { log("va_feedback_submit error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
 
@@ -1450,10 +1448,11 @@ async function main() {
           const channel = (raw && (() => { try { return JSON.parse(raw).channel; } catch { return null; } })()) || body.channel.id;
           if (!raw) { await client.chat.postEphemeral({ channel, user: body.user.id, thread_ts: key, text: "That thread's context expired — @mention me on the thread again and I'll re-read it." }).catch(() => {}); return; }
           const { prompt, resume } = JSON.parse(raw);
-          await client.chat.postMessage({ channel, thread_ts: key, text: `✍️ <@${body.user.id}> — drafting the customer reply…` });
+          const qText = `✍️ <@${body.user.id}> — drafting the customer reply…`;
+          const qm = await client.chat.postMessage({ channel, thread_ts: key, text: qText });
           log(`va_draft for thread ${key}${resume ? " (resume)" : ""}`);
           const usageId = usage.record({ source: "button", action: "va_draft", user_id: body.user.id, user_name: body.user.name, channel, mode: "draft", prompt, thread_ts: key });
-          enqueueAsk({ prompt, channel, thread_ts: key, mode: "draft", resume: resume || undefined, log, usageId });
+          enqueueAsk({ prompt, channel, thread_ts: key, mode: "draft", resume: resume || undefined, log, usageId, queueNote: qm && qm.ts ? { ts: qm.ts, base: qText } : null });
         } catch (e) { log("va_draft error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
 
@@ -1467,10 +1466,11 @@ async function main() {
           const channel = (raw && (() => { try { return JSON.parse(raw).channel; } catch { return null; } })()) || body.channel.id;
           if (!raw) { await client.chat.postEphemeral({ channel, user: body.user.id, thread_ts: key, text: "That thread's context expired — @mention me on the thread again and I'll re-read it." }).catch(() => {}); return; }
           const { prompt, resume } = JSON.parse(raw);
-          await client.chat.postMessage({ channel, thread_ts: key, text: `🔁 <@${body.user.id}> — reproducing this on the dev environment…` });
+          const qText = `🔁 <@${body.user.id}> — reproducing this on the dev environment…`;
+          const qm = await client.chat.postMessage({ channel, thread_ts: key, text: qText });
           log(`va_replicate for thread ${key}${resume ? " (resume)" : ""}`);
           const usageId = usage.record({ source: "button", action: "va_replicate", user_id: body.user.id, user_name: body.user.name, channel, mode: "replicate", prompt, thread_ts: key });
-          enqueueAsk({ prompt, channel, thread_ts: key, mode: "replicate", resume: resume || undefined, log, usageId });
+          enqueueAsk({ prompt, channel, thread_ts: key, mode: "replicate", resume: resume || undefined, log, usageId, queueNote: qm && qm.ts ? { ts: qm.ts, base: qText } : null });
         } catch (e) { log("va_replicate error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
 
@@ -1503,11 +1503,12 @@ async function main() {
           const raw = store.getMeta && store.getMeta(`draftctx:${key}`);
           if (!raw) return;
           const { prompt, channel, resume } = JSON.parse(raw);
-          await client.chat.postMessage({ channel, thread_ts: key, text: `${mode === "replicate" ? "🔁" : "✍️"} <@${body.user.id}> added context — ${mode === "replicate" ? "redoing the steps" : "drafting the reply"}…` });
+          const qText = `${mode === "replicate" ? "🔁" : "✍️"} <@${body.user.id}> added context — ${mode === "replicate" ? "redoing the steps" : "drafting the reply"}…`;
+          const qm = await client.chat.postMessage({ channel, thread_ts: key, text: qText });
           log(`va_add_ctx re-run [${mode}] for thread ${key}${resume ? " (resume)" : ""}`);
           const label = mode === "replicate" ? "ADDITIONAL CONTEXT FOR THE REPRO STEPS" : "ADDITIONAL CONTEXT FOR THE REPLY";
           const usageId = usage.record({ source: "button", action: "va_add_ctx", user_id: body.user.id, user_name: body.user.name, channel, mode, prompt: ctx || prompt, thread_ts: key });
-          enqueueAsk({ prompt: ctx ? `${prompt}\n\n${label} (weigh this heavily): ${ctx}` : prompt, channel, thread_ts: key, mode, resume: resume || undefined, log, usageId });
+          enqueueAsk({ prompt: ctx ? `${prompt}\n\n${label} (weigh this heavily): ${ctx}` : prompt, channel, thread_ts: key, mode, resume: resume || undefined, log, usageId, queueNote: qm && qm.ts ? { ts: qm.ts, base: qText } : null });
           // Lessons loop: the added context is a correction — try to distill it into a
           // standing lesson (human-gated). Fire-and-forget; never blocks the re-run.
           if (ctx) proposeLesson({ client, channel, original: prompt, correction: ctx, author: body.user.name, source: "add_ctx", source_thread: key });

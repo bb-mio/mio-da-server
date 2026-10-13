@@ -1,0 +1,90 @@
+const test = require("node:test");
+const assert = require("node:assert");
+const { createPool, ordinal } = require("./workerPool");
+
+const tick = () => new Promise((r) => setImmediate(r));
+const settle = async () => { for (let i = 0; i < 5; i++) await tick(); };
+
+// A job that runs until released, recording when it started.
+function job(name, started) {
+  let release;
+  const start = (done) => { started.push(name); release = done; };
+  return { start, finish: () => release() };
+}
+
+test("ordinal", () => {
+  assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101].map(ordinal), ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd", "101st"]);
+});
+
+test("queue line: waiting requests show 3/3 and their place, moving up as slots free; the plain text comes back on start", async () => {
+  const notes = [];
+  const pool = createPool({ max: 3, note: async (n, text) => notes.push([n.ts, text]) });
+  const started = [];
+  const jobs = ["a", "b", "c", "d", "e"].map((n) => job(n, started));
+  const base = "⏳ Requesting Mio DA…";
+  jobs.forEach((j, i) => pool.schedule(false, j.start, { channel: "C1", ts: `t${i}`, base }));
+  await settle();
+  assert.deepEqual(started, ["a", "b", "c"]);
+  assert.deepEqual(notes, [["t3", `${base} (Queue: 3/3, currently 4th)`], ["t4", `${base} (Queue: 3/3, currently 5th)`]]);
+  assert.deepEqual(pool.stats(), { active: 3, queued: 2, max: 3 });
+
+  notes.length = 0;
+  jobs[0].finish();
+  await settle();
+  assert.deepEqual(started, ["a", "b", "c", "d"]);
+  assert.deepEqual(notes, [["t3", base], ["t4", `${base} (Queue: 3/3, currently 4th)`]]);
+
+  notes.length = 0;
+  jobs[1].finish();
+  await settle();
+  assert.deepEqual(started, ["a", "b", "c", "d", "e"]);
+  assert.deepEqual(notes, [["t4", base]]);
+});
+
+test("requests that never waited, or have no message, are never edited", async () => {
+  const notes = [];
+  const pool = createPool({ max: 2, note: async (n, text) => notes.push(text) });
+  const started = [];
+  const a = job("a", started), b = job("b", started), c = job("c", started);
+  pool.schedule(false, a.start, { channel: "C1", ts: "1", base: "x" });
+  pool.schedule(false, b.start, null); // an automatic draft: no message
+  pool.schedule(false, c.start, null);
+  await settle();
+  assert.deepEqual(notes, []);
+  a.finish();
+  await settle();
+  assert.deepEqual(started, ["a", "b", "c"]);
+  assert.deepEqual(notes, []);
+});
+
+test("a build waits for the build in progress even with free slots, and says so", async () => {
+  const notes = [];
+  const pool = createPool({ max: 3, note: async (n, text) => notes.push(text) });
+  const started = [];
+  const b1 = job("b1", started), b2 = job("b2", started);
+  pool.schedule(true, b1.start, { channel: "C", ts: "1", base: "▶️ building" });
+  pool.schedule(true, b2.start, { channel: "C", ts: "2", base: "▶️ building" });
+  await settle();
+  assert.deepEqual(started, ["b1"]);
+  assert.deepEqual(notes, ["▶️ building (Queue: waiting for the build in progress)"]);
+  b1.finish();
+  await settle();
+  assert.deepEqual(started, ["b1", "b2"]);
+});
+
+test("a failed Slack edit never blocks the queue; drain waits for everything", async () => {
+  const logs = [];
+  const pool = createPool({ max: 1, note: async () => { throw new Error("message_not_found"); }, log: (m) => logs.push(m) });
+  const started = [];
+  const a = job("a", started), b = job("b", started);
+  const done = Promise.all([pool.schedule(false, a.start, { channel: "C", ts: "1", base: "x" }), pool.schedule(false, b.start, { channel: "C", ts: "2", base: "x" })]);
+  await settle();
+  a.finish();
+  await settle();
+  assert.deepEqual(started, ["a", "b"]);
+  assert.ok(logs.some((l) => /queue note failed: message_not_found/.test(l)));
+  assert.ok(logs.some((l) => /queue: waiting, 1\/1 busy, 2nd in line/.test(l)));
+  b.finish();
+  await done;
+  await pool.drain();
+});
