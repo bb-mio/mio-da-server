@@ -951,6 +951,7 @@ async function main() {
           }
 
           if (event.channel !== SUCCESS_CHANNEL) return;
+          if (process.env.SUCCESS_BOT === "0") return;   // Success Bot off (Brandon, 2026-10-13)
           if (event.thread_ts) return;               // only top-level inquiry posts, not thread replies
           if (!isDfyInquiry(event)) return;
           if (successState.isCarded(store, event.ts)) return;   // idempotent, survives restart
@@ -1884,7 +1885,11 @@ async function main() {
   // pipeline, own action handlers: a button this app posts comes back on THIS
   // app's socket, so boltApp's handlers can never serve it. No-ops entirely
   // unless both tokens are set, so DA is unaffected when they're absent.
-  if (process.env.SLACK_SUCCESS_BOT_TOKEN && process.env.SLACK_SUCCESS_APP_TOKEN) {
+  // SUCCESS_BOT=0 switches off both Success surfaces: this app (and its Customer Success
+  // pipeline cards) and the DFY-inquiry "Generate Response" cards. Brandon, 2026-10-13: not
+  // sure it should be deployed, so off indefinitely.
+  if (process.env.SUCCESS_BOT === "0") log("Success Bot off (SUCCESS_BOT=0)");
+  else if (process.env.SLACK_SUCCESS_BOT_TOKEN && process.env.SLACK_SUCCESS_APP_TOKEN) {
     try {
       const { App } = require("@slack/bolt");
       const { buildTicketCard } = require("./successCard");
