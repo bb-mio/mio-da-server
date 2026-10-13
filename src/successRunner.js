@@ -1,15 +1,17 @@
 // Standalone worker for the Success Bot: runs the /mio-success DFY / sales-outreach
 // flow for ONE inquiry in its own process (so the heavy claude stream never starves
 // the server loop). Posts a live status message into the inquiry thread, runs claude
-// on the SUCCESS surface, then replies in-thread with the staged HubSpot ticket link
-// — or the draft inline if the ticket link couldn't be confirmed. A faithful
-// adaptation of askWorker.js (status + 12s heartbeat + usage + fallback).
+// on the SUCCESS surface, then posts THREE things in-thread: the explanation for the
+// colleague who asked, the customer draft as a preview, and a Create Ticket button.
+// Nothing reaches HubSpot until a human clicks that button, and when they do it files
+// the stashed draft verbatim rather than regenerating it. A faithful adaptation of
+// askWorker.js (status + 12s heartbeat + usage + fallback).
 //   node successRunner.js <channel> <sourceTs> <inquiryText> <clickerUserId> [preStatusTs]
 require("./env");
 
 const { createSlackClient } = require("./slackClient");
 const { runSuccess } = require("./mioVaRunner");
-const { extractTicketUrl } = require("./successParse");
+const { parsePreview, htmlToText, truncateForSlack } = require("./successPreview");
 const { slackifyLinks } = require("./format");
 const usage = require("./usage");
 
@@ -85,21 +87,75 @@ async function main() {
     }
     if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
 
-    const url = extractTicketUrl(answer);
-    if (statusTs) await slack.update({ ts: statusTs, text: `✅ *Draft ready* — ${secs()}s` }).catch(() => {});
-    if (url) {
-      await slack.post({ thread_ts: sourceTs, text: `${mention}your draft's ready 👉 ${url}` }).catch(() => {});
-      log("draft ready — ticket url posted: " + url);
-    } else {
-      // No confirmed ticket link (couldn't create it, or a tool-less backup drafted
-      // it) — post the draft inline so the work isn't lost.
-      const md = slackifyLinks(String(answer))
-        .replace(/^\s*TICKET_URL=.*$/gim, "")
-        .replace(/\n{3,}/g, "\n\n").trim().slice(0, 11000);
-      await slack.post({ thread_ts: sourceTs, text: `${mention}your draft's ready, but I couldn't confirm the HubSpot ticket link — here it is inline:` }).catch(() => {});
-      await slack.post({ thread_ts: sourceTs, text: md || "(no draft produced)", blocks: [{ type: "markdown", text: md || "(no draft produced)" }] }).catch(() => {});
-      log("draft ready — no ticket url, posted inline");
+    const { explanation, draft, meta, ok } = parsePreview(answer);
+    if (statusTs) await slack.update({ ts: statusTs, text: `✅ *Ready* — ${secs()}s` }).catch(() => {});
+
+    // 1. The explanation — what the colleague actually asked about. This is the
+    //    point of the run; the draft is secondary.
+    const expl = slackifyLinks(explanation).replace(/\n{3,}/g, "\n\n").trim().slice(0, 11000);
+    if (expl) {
+      await slack.post({ thread_ts: sourceTs, text: `${mention}${expl}`, blocks: [{ type: "markdown", text: `${mention}${expl}` }] }).catch(() => {});
     }
+
+    // No draft is a legitimate outcome (nothing to work from). Say so and stop.
+    if (!ok) {
+      if (!expl) await slack.post({ thread_ts: sourceTs, text: `${mention}I couldn't produce anything from that.` }).catch(() => {});
+      log("explanation only — no draft produced");
+      process.exit(0);
+    }
+
+    // 2. Stash first, so both buttons below have something to read.
+    //    TWO keys on purpose:
+    //      success:draft:<id>   the RAW HubSpot note HTML, filed verbatim, and
+    //                           BURNED by the Create Ticket handler.
+    //      success:preview:<id> the plain-text rendering for "Show more", kept
+    //                           afterwards so the draft stays readable once filed.
+    const plain = slackifyLinks(htmlToText(draft));
+    const { shown, truncated } = truncateForSlack(plain);
+    let stashed = false;
+    if (usageId) {
+      try {
+        const { createStore } = require("./store");
+        const path = require("path");
+        const s = createStore(process.env.STORE_PATH || path.join(__dirname, "..", "data", "state.db"));
+        s.setMeta("success:draft:" + usageId, JSON.stringify({ draft, meta: meta || {}, channel, sourceTs, at: Date.now() }));
+        s.setMeta("success:preview:" + usageId, plain.slice(0, 40000));
+        s.close();
+        stashed = true;
+      } catch (e) { log("draft stash failed: " + e.message); }
+    }
+
+    // 3. The draft as readable text. The skill emits HubSpot note HTML, which
+    //    renders as tag soup in Slack, so this is converted for DISPLAY only —
+    //    what gets filed is still the HTML stashed above.
+    const previewBlocks = [
+      { type: "section", text: { type: "mrkdwn", text: "*📧 Draft preview* — nothing has been written to HubSpot." } },
+      { type: "markdown", text: shown },
+    ];
+    if (truncated && stashed) {
+      previewBlocks.push({ type: "actions", elements: [
+        { type: "button", text: { type: "plain_text", text: "📄 Show more" }, action_id: "success_show_draft", value: String(usageId) },
+      ] });
+    }
+    await slack.post({ thread_ts: sourceTs, text: "📧 Draft preview", blocks: previewBlocks }).catch(() => {});
+
+    // 4. The commit button. Without a stash there is nothing to file, so we don't
+    //    offer a button that would silently do nothing.
+    if (stashed) {
+      const who = (meta && meta.contactEmail) || "the contact";
+      await slack.post({
+        thread_ts: sourceTs, text: "Create the ticket?",
+        blocks: [
+          { type: "section", text: { type: "mrkdwn", text: `File this as a ticket for *${who}*, with the draft above as a note?` } },
+          { type: "actions", elements: [
+            { type: "button", style: "primary", text: { type: "plain_text", text: "🎫 Create Ticket" }, action_id: "success_create_ticket", value: String(usageId) },
+          ] },
+        ],
+      }).catch(() => {});
+    } else {
+      await slack.post({ thread_ts: sourceTs, text: "⚠️ I couldn't stash the draft, so there's no Create Ticket button. Copy it by hand if you need it filed." }).catch(() => {});
+    }
+    log(`preview posted (${plain.length} chars${truncated ? ", truncated" : ""}, contact ${(meta && meta.contactEmail) || "unknown"})`);
   } catch (e) {
     if (heartbeat) clearInterval(heartbeat);
     // If the run already finished OK, this can only be a post-success slip

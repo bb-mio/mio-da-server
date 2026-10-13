@@ -768,10 +768,28 @@ async function main() {
           else { await dm(":x: Nova re-auth didn't complete — tap again, or run reauth.sh from your Mac."); }
         } catch (e) { log("nova_reauth error: " + e.message); await dm(`:x: *Nova re-auth failed:* ${e.message}`); }
       });
-      boltApp.action("run_va", async ({ ack, body }) => {
+      // Per-ticket cooldown so two people clicking "Run DA" at the same moment don't
+      // spawn two parallel sessions on the same ticket. In-memory (single daemon).
+      const RUN_DA_COOLDOWN_MS = Number(process.env.RUN_DA_COOLDOWN_MS || 30000);
+      const runDaLast = new Map(); // ticketId -> last-accepted click ts
+      boltApp.action("run_va", async ({ ack, body, client }) => {
         await ack();
         try {
           const ticketId = body.actions[0].value;
+          const now = Date.now();
+          const prev = runDaLast.get(ticketId) || 0;
+          if (now - prev < RUN_DA_COOLDOWN_MS) {
+            const secs = Math.ceil((RUN_DA_COOLDOWN_MS - (now - prev)) / 1000);
+            log(`Run DA cooldown: ignored duplicate click on ticket ${ticketId} (${secs}s left)`);
+            try {
+              const ch = body.channel && body.channel.id;
+              const who = body.user && body.user.id;
+              const ts = body.message && (body.message.thread_ts || body.message.ts);
+              if (ch && who) await client.chat.postEphemeral({ channel: ch, user: who, thread_ts: ts, text: `⏳ Mio DA was just started on this ticket — ignoring the duplicate click so it doesn't run twice in parallel. Give it ~${secs}s.` }).catch(() => {});
+            } catch {}
+            return;
+          }
+          runDaLast.set(ticketId, now);
           const thread_ts = body.message && body.message.ts;
           if (thread_ts && !store.get("ticket", ticketId)) store.set("ticket", ticketId, thread_ts);
           if (!hubspot) { log("Run DA clicked but no HubSpot token"); return; }
@@ -1684,16 +1702,53 @@ async function main() {
             return;
           }
           const usageId = usage.record({ source: "button", action: "unsub_community", user_id: who, user_name: body.user && body.user.name, channel, mode: "unsubscribe", prompt: email, thread_ts: ts });
-          await client.chat.postMessage({ channel, thread_ts: ts, text: `🔕 <@${who}> — unsubscribing \`${email}\` from community notifications…` }).catch(() => {});
+          await client.chat.postMessage({ channel, thread_ts: ts, text: `🔔 <@${who}> — toggling community notifications for \`${email}\`…` }).catch(() => {});
           const t0 = Date.now();
-          const results = await unsub.unsubscribe(email, { log });
-          await client.chat.postMessage({ channel, thread_ts: ts, text: unsub.formatResults(email, results, who) }).catch(() => {});
-          const ok = results.some((r) => r.status === "ok");
-          usage.finish(usageId, { status: ok ? "ok" : "error", duration_ms: Date.now() - t0, error: ok ? null : (results.find((r) => r.error) || {}).error });
-          log(`unsub_community ${email} by ${who}: ${results.map((r) => r.label + "=" + r.status).join(", ")}`);
+          const r = await unsub.toggle(email, { log });
+          await client.chat.postMessage({ channel, thread_ts: ts, text: unsub.formatToggle(email, r, who) }).catch(() => {});
+          const ok = (r.results || []).some((x) => x.status === "ok");
+          usage.finish(usageId, { status: ok ? "ok" : "error", duration_ms: Date.now() - t0, error: ok ? null : ((r.results || []).find((x) => x.error) || {}).error });
+          log(`unsub_community toggle ${email} by ${who}: enabled=${r.enabled} ${(r.results || []).map((x) => x.label + "=" + x.status).join(", ")}`);
         } catch (e) {
           log("unsub_community error: " + (e.data ? JSON.stringify(e.data) : e.message));
-          if (channel) await client.chat.postMessage({ channel, thread_ts: ts, text: `🔕 Unsubscribe failed: ${String(e.message).slice(0, 160)}` }).catch(() => {});
+          if (channel) await client.chat.postMessage({ channel, thread_ts: ts, text: `🔔 Toggle failed: ${String(e.message).slice(0, 160)}` }).catch(() => {});
+        }
+      });
+
+      // One-way "Unsubscribe from all emails" (HubSpot portal-wide opt-out). NOT a
+      // toggle: HubSpot blocks programmatic re-subscribe, so this only opts OUT and
+      // reports if they were already out (re-subscribe is the contact's own action).
+      boltApp.action("unsub_email", async ({ ack, body, client }) => {
+        await ack();
+        const channel = body.channel && body.channel.id;
+        const ts = body.message && (body.message.thread_ts || body.message.ts);
+        try {
+          const ticketId = body.actions[0].value;
+          const email = ((store.getMeta && store.getMeta(`sender:${ticketId}`)) || "").trim();
+          const who = body.user && body.user.id;
+          if (!email) {
+            await client.chat.postEphemeral({ channel, user: who, thread_ts: ts, text: "I don't have a sender email stored for that ticket — open it in HubSpot to unsubscribe them." }).catch(() => {});
+            return;
+          }
+          if (!process.env.HUBSPOT_TOKEN) {
+            await client.chat.postEphemeral({ channel, user: who, thread_ts: ts, text: "HubSpot isn't configured on this box, so I can't change email subscriptions from here." }).catch(() => {});
+            return;
+          }
+          const usageId = usage.record({ source: "button", action: "unsub_email", user_id: who, user_name: body.user && body.user.name, channel, mode: "unsubscribe", prompt: email, thread_ts: ts });
+          await client.chat.postMessage({ channel, thread_ts: ts, text: `🚫 <@${who}> — unsubscribing \`${email}\` from all HubSpot email…` }).catch(() => {});
+          const t0 = Date.now();
+          const he = require("./hubspotEmail").createHubspotEmail();
+          const res = await he.unsubscribeAll(email);
+          const by = ` _(by <@${who}>)_`;
+          const msg = res.alreadyOut
+            ? `🚫 *Already unsubscribed* — \`${email}\` was already opted out of *all* HubSpot email, no change. Re-subscribe can only be done by the contact themselves (a preferences page) — not from here.`
+            : `✅ *Unsubscribed from all emails* — \`${email}\` is now opted out of *all* HubSpot email, portal-wide${by}.\n⚠️ One-way: HubSpot blocks re-subscribe by API, so if they want back in it has to be their own opt-in.`;
+          await client.chat.postMessage({ channel, thread_ts: ts, text: msg }).catch(() => {});
+          usage.finish(usageId, { status: "ok", duration_ms: Date.now() - t0 });
+          log(`unsub_email ${email} by ${who}: ${res.alreadyOut ? "already_out" : "unsubscribed"}`);
+        } catch (e) {
+          log("unsub_email error: " + (e.data ? JSON.stringify(e.data) : e.message));
+          if (channel) await client.chat.postMessage({ channel, thread_ts: ts, text: `🚫 Email unsubscribe failed: ${String(e.message).slice(0, 160)}` }).catch(() => {});
         }
       });
 
@@ -1909,6 +1964,70 @@ async function main() {
           const inquiryText = [t.subject, t.senderEmail && `Email: ${t.senderEmail}`, t.body].filter(Boolean).join("\n");
           runSuccessFor({ inquiryText, channel, threadTs: body.message.ts, userId: body.user.id, source: "button" });
         } catch (e) { log("gen_success_from_ticket error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      // Full draft in a modal. Reads success:preview:<id> (plain text), which the
+      // Create Ticket handler does NOT burn, so the draft stays readable after filing.
+      successApp.action("success_show_draft", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const full = store.getMeta("success:preview:" + body.actions[0].value) || "";
+          await client.views.open({
+            trigger_id: body.trigger_id,
+            view: {
+              type: "modal", title: { type: "plain_text", text: "Draft reply" },
+              close: { type: "plain_text", text: "Close" },
+              blocks: bodyBlocks(full || "(that draft is no longer available)"),
+            },
+          });
+        } catch (e) { log("success_show_draft error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      // The ONLY path that writes to HubSpot. Files the draft a human just read in
+      // Slack, verbatim from the stash, so what was approved is what gets filed.
+      successApp.action("success_create_ticket", async ({ ack, body, client }) => {
+        await ack();
+        const channel = body.channel.id;
+        const threadTs = body.message.thread_ts || body.message.ts;
+        const key = "success:draft:" + body.actions[0].value;
+        try {
+          const raw = store.getMeta(key);
+          if (!raw) {
+            await client.chat.postMessage({ channel, thread_ts: threadTs, text: "⚠️ That draft is gone (already filed, or the box restarted). Mention me again to regenerate it." }).catch(() => {});
+            return;
+          }
+          // Burn the stash BEFORE the writes so a double-click cannot file twice.
+          store.setMeta(key, "");
+          const { draft, meta } = JSON.parse(raw);
+          await client.chat.update({
+            channel, ts: body.message.ts, text: "⏳ Creating the ticket…",
+            blocks: [{ type: "section", text: { type: "mrkdwn", text: `⏳ *Creating the ticket…* _(<@${body.user.id}>)_` } }],
+          }).catch(() => {});
+
+          const email = (meta && meta.contactEmail) || "";
+          const contactId = email ? await hubspot.findContactIdByEmail(email).catch(() => null) : null;
+          const ticket = await hubspot.createTicket({
+            subject: (meta && meta.subject) || "DFY / services inquiry",
+            pipelineId: SUCCESS_PIPELINE,
+            stageId: process.env.SUCCESS_STAGE_ID || "61841189",
+            ownerId: process.env.SUCCESS_OWNER_ID || "304087471",
+            contactId,
+          });
+          let noteWarn = "";
+          try { await hubspot.createNote({ body: draft, ticketId: ticket.id, contactId }); }
+          catch (e) { noteWarn = " (the draft note failed to attach, paste it by hand)"; log("success note create failed: " + e.message); }
+
+          const whoLine = contactId ? `for *${email}*` : (email ? `for *${email}* (no matching contact found, ticket is unlinked)` : "(no contact)");
+          await client.chat.update({
+            channel, ts: body.message.ts, text: "✅ Ticket created",
+            blocks: [{ type: "section", text: { type: "mrkdwn", text: `✅ *Ticket created* ${whoLine} by <@${body.user.id}>${noteWarn}\n👉 <${ticket.url}>` } }],
+          }).catch(() => {});
+          log(`success ticket created ${ticket.id} for ${email || "(no contact)"}${noteWarn ? " [note failed]" : ""}`);
+        } catch (e) {
+          const detail = e.response ? `${e.response.status} ${JSON.stringify(e.response.data).slice(0, 200)}` : e.message;
+          log("success_create_ticket error: " + detail);
+          await client.chat.postMessage({ channel, thread_ts: threadTs, text: `⚠️ Couldn't create the ticket: ${String(e.message).slice(0, 150)}` }).catch(() => {});
+        }
       });
 
       successApp.action("success_show_body", async ({ ack, body, client }) => {

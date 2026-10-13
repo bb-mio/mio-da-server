@@ -339,7 +339,78 @@ function createHubspotClient({ token } = {}) {
     return out;
   }
 
-  return { fetchRecentTickets, fetchTicketsSince, fetchTicket, getTicketEmails, fetchTicketExtras, fetchOpenTickets, fetchOwners, fetchTierAcv };
+  // ── writes. Everything above this line is read-only; these three are the only
+  // methods that mutate HubSpot, and they exist so a previewed draft can be filed
+  // verbatim instead of being regenerated.
+  const writeHeaders = () => ({ Authorization: `Bearer ${token}`, "Content-Type": "application/json" });
+
+  async function findContactIdByEmail(email) {
+    if (!token) throw new Error("HUBSPOT_TOKEN not set");
+    if (!email) return null;
+    const axios = require("axios");
+    const r = await axios.post(
+      "https://api.hubapi.com/crm/v3/objects/contacts/search",
+      { filterGroups: [{ filters: [{ propertyName: "email", operator: "EQ", value: String(email) }] }], properties: ["email"], limit: 1 },
+      { headers: writeHeaders(), timeout: 15000 }
+    );
+    const hit = (r.data.results || [])[0];
+    return hit ? String(hit.id) : null;
+  }
+
+  async function createTicket(opts) {
+    if (!token) throw new Error("HUBSPOT_TOKEN not set");
+    const axios = require("axios");
+    const r = await axios.post("https://api.hubapi.com/crm/v3/objects/tickets", buildTicketPayload(opts), { headers: writeHeaders(), timeout: 20000 });
+    return { id: String(r.data.id), url: ticketUrl(r.data.id) };
+  }
+
+  async function createNote(opts) {
+    if (!token) throw new Error("HUBSPOT_TOKEN not set");
+    const axios = require("axios");
+    const r = await axios.post("https://api.hubapi.com/crm/v3/objects/notes", buildNotePayload(opts), { headers: writeHeaders(), timeout: 20000 });
+    return { id: String(r.data.id) };
+  }
+
+  return { fetchRecentTickets, fetchTicketsSince, fetchTicket, getTicketEmails, fetchTicketExtras, fetchOpenTickets, fetchOwners, fetchTierAcv, findContactIdByEmail, createTicket, createNote };
 }
 
-module.exports = { createHubspotClient, normalize, resolveNames, buildTicketSearchFilters };
+// Association type ids, read from /crm/v4/associations/{from}/{to}/labels rather
+// than assumed.
+const ASSOC = { NOTE_TO_TICKET: 228, NOTE_TO_CONTACT: 202, TICKET_TO_CONTACT: 16 };
+
+const assocTo = (id, typeId) => ({
+  to: { id: String(id) },
+  types: [{ associationCategory: "HUBSPOT_DEFINED", associationTypeId: typeId }],
+});
+
+function buildTicketPayload({ subject, content, pipelineId, stageId, ownerId, contactId }) {
+  if (!subject) throw new Error("ticket subject is required");
+  if (!pipelineId || !stageId) throw new Error("ticket pipeline and stage are required");
+  const properties = {
+    subject: String(subject),
+    hs_pipeline: String(pipelineId),
+    hs_pipeline_stage: String(stageId),
+  };
+  if (content) properties.content = String(content);
+  if (ownerId) properties.hubspot_owner_id = String(ownerId);
+  const payload = { properties };
+  if (contactId) payload.associations = [assocTo(contactId, ASSOC.TICKET_TO_CONTACT)];
+  return payload;
+}
+
+function buildNotePayload({ body, timestamp, ticketId, contactId }) {
+  if (!body) throw new Error("note body is required");
+  const payload = {
+    properties: { hs_note_body: String(body), hs_timestamp: String(timestamp || Date.now()) },
+  };
+  const associations = [];
+  if (ticketId) associations.push(assocTo(ticketId, ASSOC.NOTE_TO_TICKET));
+  if (contactId) associations.push(assocTo(contactId, ASSOC.NOTE_TO_CONTACT));
+  if (associations.length) payload.associations = associations;
+  return payload;
+}
+
+module.exports = {
+  createHubspotClient, normalize, resolveNames, buildTicketSearchFilters,
+  buildTicketPayload, buildNotePayload, ASSOC,
+};
