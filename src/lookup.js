@@ -82,10 +82,22 @@ async function lookupAccount(email, { nova = novaRo, chargebee = null, concurren
   const teams = ownerTeams.flatMap((o) => (Array.isArray(o.teams) ? o.teams.map((t) => ({ user: o.user, team: t })) : []));
   const teamHubs = await Promise.all(teams.map(async (x) => ({ ...x, hubs: await soft(read(via("hubs", "teams", x.team.id, "hubs", "hasMany"))) })));
 
+  // 4. Their own hubs' details and prices, at once (pricing/checkout tickets go account →
+  // hub record → the hub's prices nearly every time; traced over a week of runs, 2026-10-14).
+  const ownHubs = teamHubs.flatMap((t) => (Array.isArray(t.hubs) ? t.hubs : [])).slice(0, Number(process.env.LOOKUP_HUB_DETAILS || 6));
+  const hubDetails = {};
+  await Promise.all(ownHubs.map(async (h) => {
+    const [rec, prices] = await Promise.all([
+      soft(limit(() => { reads++; return nova(`/nova-api/hubs/${h.id}`); }).then((j) => fieldsOf(j.resource || {}))),
+      soft(read(via("prices", "hubs", h.id, "prices", "belongsToMany"))),
+    ]);
+    hubDetails[h.id] = { rec, prices };
+  }));
+
   return {
     email, ms: Date.now() - started, reads,
     errors: [users, audiences].filter((x) => x && x.error).map((x) => x.error),
-    owners: ownerTeams, teamHubs, memberships, billing,
+    owners: ownerTeams, teamHubs, hubDetails, memberships, billing,
   };
 }
 
@@ -105,6 +117,18 @@ function format(r) {
     for (const t of r.teamHubs.filter((x) => x.user.id === o.user.id)) {
       const hubs = Array.isArray(t.hubs) ? (t.hubs.length ? t.hubs.map(hubLine).join(" · ") : "no hubs") : `⚠️ ${t.hubs.error}`;
       L.push(`  – team ${t.team.id} "${t.team.f.name || "?"}" · ${NOVA_UI}/teams/${t.team.id} · hubs: ${hubs}`);
+      for (const h of Array.isArray(t.hubs) ? t.hubs : []) {
+        const d = (r.hubDetails || {})[h.id];
+        if (!d) continue;
+        const rec = d.rec && !d.rec.error ? d.rec : null;
+        const secs = rec && /(\d+)\s*Seconds/.exec(String(rec.ComputedField || ""));
+        const facts = rec ? [`gateway ${rec.paymentgateway ? `"${rec.paymentgateway.label || rec.paymentgateway}"` : "none"}`, `domain ${rec.domain || "none"}`, `created ${String(rec.created_at || "?").slice(0, 10)}`, secs ? `content ${(Number(secs[1]) / 3600).toFixed(1)} h` : null].filter(Boolean).join(" · ") : `⚠️ ${d.rec && d.rec.error}`;
+        const prices = Array.isArray(d.prices)
+          ? (d.prices.length ? d.prices.map((p) => `${p.f["product.name"] || "?"} (${p.f.ComputedField || "?"}, ${p.f.type || "?"}${p.f.is_active === false ? ", INACTIVE" : ""})`).join(" · ") : "none")
+          : `⚠️ ${d.prices.error}`;
+        L.push(`    · hub ${h.id}: ${facts} · ${NOVA_UI}/hubs/${h.id}`);
+        L.push(`      prices: ${prices}`);
+      }
     }
   }
   L.push("", "MEMBER OF (audience records, one per team):");

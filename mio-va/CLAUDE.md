@@ -46,10 +46,22 @@ explaining it** — the most common failure of this bot has been not knowing a c
 
 ## ⚡ Speed: look things up in parallel, not one at a time
 
-Every step you take costs about 5 seconds of thinking on top of the lookup itself; on 2026-10-14 those steps were half of all run time. So:
-1. **An account from an email is ONE command:** `/usr/local/bin/node /Users/brandon/mio-da-server/src/lookup.js person@example.com`. It returns their user and team(s) with hubs, every member record with its hubs (with hub hashes, for impersonate-view), and their Chargebee subscription, all fetched at once in about 3 seconds. Start there instead of walking Nova call by call.
-2. **Independent lookups go in the SAME step.** When two lookups don't depend on each other (account lookup, Jira search, a Sentry issue, a Nova record, a code search), make them in one message as separate tool calls, or in one Bash call: `cmd1 > /tmp/a & cmd2 > /tmp/b & wait; cat /tmp/a /tmp/b`. Go one at a time only when the next call needs the previous answer.
-3. **Your first batch includes the known-issue check:** `/usr/local/bin/node /Users/brandon/mio-da-server/src/jira.js search "<symptom>"` (2-3 s) runs alongside the account lookup, before you read any code.
+Every step costs about 5 seconds of thinking on top of the lookup itself. On 2026-10-14 those steps were half of all run time, and only about a fifth of lookups fed the final answer. So:
+1. **An account from an email is ONE command:** `/usr/local/bin/node /Users/brandon/mio-da-server/src/lookup.js person@example.com`. It returns their user and team(s); their own hubs with details (payment gateway, domain, created, content hours) and prices; every member record with its hubs (with hub hashes, for impersonate-view); and their Chargebee subscription. All fetched at once in about 3 seconds. Start there instead of walking Nova call by call.
+2. **Independent lookups go in the SAME step:** several tool calls in one message, or one Bash call: `cmd1 > /tmp/a & cmd2 > /tmp/b & wait; cat /tmp/a /tmp/b`. Go one at a time only when the next call needs the previous answer.
+3. **Read your own instructions in ONE call, inside that first batch:** one `grep -n -E "topicA|topicB|topicC"` across the files for every section you need, not a grep per section spread over the run. Reading instructions was the most common step that never fed the answer.
+4. **First batch by investigation type.** These paths were traced from a week of answers back to the lookups that fed them, and they repeat:
+
+| The ticket is about… | First batch, all at once |
+|---|---|
+| Pricing, checkout, "member paid but…" | lookup.js (it includes the hub's prices) + Jira search on the symptom + lookup.js on the member's email if one is named |
+| Billing, cancel, refund | lookup.js (it includes the Chargebee subscription); a ticket's body already carries the contact's other email threads |
+| Video plays, views, the player | lookup.js + Jira search on the symptom; then fetch every Jira ticket it finds in one step |
+| Hub building, how-to | lookup.js + the hub's pages from the API + the plan's entitlements |
+| Upload, import, processing | lookup.js + the team's recent files (Nova) + Jira search |
+
+   Other types (integrations, community, email, mobile app) don't follow one path; use rules 1-3 and 5.
+5. **Known issues come in that first batch:** `/usr/local/bin/node /Users/brandon/mio-da-server/src/jira.js search "<symptom>"` (2-3 s), before you read any code.
 
 ## Capability Coverage Map (as of 2026-06-11)
 

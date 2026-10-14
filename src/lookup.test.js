@@ -26,6 +26,8 @@ const routes = [
   [/viaResource=teams&viaResourceId=68160/, res([[43438, { title: "Queering Connection Community" }]])],
   [/viaResource=audiences&viaResourceId=1&/, res([[32452, { title: "The Membership Experience™", team: { label: "TME Team", id: 3001 } }]])],
   [/viaResource=audiences&viaResourceId=2&/, res([])],
+  [/^\/nova-api\/hubs\/43438$/, { resource: { fields: [{ attribute: "paymentgateway", value: "Freedom Within Reach, LLC" }, { attribute: "domain", value: null }, { attribute: "created_at", value: "2025-11-13 22:08:18" }, { attribute: "ComputedField", value: "54514 Seconds" }] } }],
+  [/^\/nova-api\/prices\?viaResource=hubs&viaResourceId=43438/, res([[151174, { "product.name": "Free Access", ComputedField: "$0 every month", type: "recurring", is_active: true }], [151175, { "product.name": "Old Plan", ComputedField: "$29 every month", type: "recurring", is_active: false }]])],
 ];
 const chargebee = { lookup: async () => ({ kind: "one", customer: { id: "Az1", name: "Tyler", url: "https://cb/Az1" }, subscription: { id: "S1", status: "active", plan: { name: "summit-full-USD-Monthly", amount: 297 }, addons: [], nextBillingAt: 1792083983, totalDues: 0, count: 2 }, billing: { totalSpend: 297, currency: "USD" } }) };
 
@@ -34,7 +36,7 @@ test("finds the right records only (exact email), and reads in parallel", async 
   const r = await lookupAccount("t@x.com", { nova: f.nova, chargebee, concurrency: 6 });
   assert.deepEqual(r.owners.map((o) => o.user.id), [68110]);
   assert.deepEqual(r.memberships.map((m) => m.audience.id), [1, 2]);
-  assert.equal(r.reads, 6);
+  assert.equal(r.reads, 8); // + the owner hub's record and prices
   assert.ok(f.peak() >= 2, `expected concurrent reads, peak was ${f.peak()}`);
   const text = format(r);
   assert.match(text, /user 68110 Tyler/);
@@ -42,6 +44,8 @@ test("finds the right records only (exact email), and reads in parallel", async 
   assert.match(text, /team "TME Team" \(3001\) · audience 1/);
   assert.match(text, /hubs: 32452 "The Membership Experience™" \(hash KxVbm0OR1P\)/);
   assert.match(text, /audience 2 Tyler: no hubs/);
+  assert.match(text, /hub 43438: gateway "Freedom Within Reach, LLC" · domain none · created 2025-11-13 · content 15\.1 h/);
+  assert.match(text, /prices: Free Access \(\$0 every month, recurring\) · Old Plan \(\$29 every month, recurring, INACTIVE\)/);
   assert.match(text, /customer Az1 Tyler/);
   assert.match(text, /subscription S1: active · summit-full-USD-Monthly \(\$297\) · next billing 2026-10-15 · 2 subscriptions on file \(latest shown\)/);
 });

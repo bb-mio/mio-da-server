@@ -348,7 +348,7 @@ in code**, so you cannot break anything.
 #   (b) is the resolving move and fires on its own, even if impersonation can't confirm.
 ```
 🔑 **RESOLVE A WHOLE ACCOUNT FROM JUST AN EMAIL — you almost NEVER need a hub URL/ID from the ticket.**
-**Start with the one command (all lookups at once, about 3 s):** `/usr/local/bin/node /Users/brandon/mio-da-server/src/lookup.js person@example.com` gives their user and teams with hubs, every member record with its hubs (with hub hashes) and Chargebee. Use the step-by-step traversal below only for what it doesn't cover.
+**Start with the one command (all lookups at once, about 3 s):** `/usr/local/bin/node /Users/brandon/mio-da-server/src/lookup.js person@example.com` gives their user and teams; their own hubs with details and prices; every member record with its hubs (with hub hashes); and Chargebee. Use the step-by-step traversal below only for what it doesn't cover.
 Most "Partial — no hub/team id supplied" verdicts are avoidable: walk Nova's relationships from the owner's
 email. This is the single most useful Nova move; do it before ever saying you lack an id.
 ```bash
