@@ -1337,6 +1337,22 @@ Same rules as the 2026-08-04 batch: empirically confirmed, cite the date/ticket,
 
 **Player V2 is the `<mio-player>` web component (video in a shadow root — `document.querySelector('video')` returns null; pierce shadow DOM).** Presence of `<mio-player>` = V2 active for that hub. **End-of-video advance is gated by the Autoplay toggle** (verified live 2026-06-15): Autoplay OFF → stays on the finished video; ON → auto-advances and plays the next file. (A code-only read once suggested the advance was unconditional — the live test corrected it; verify player behavior empirically.) **Is `player-v2` enabled? It's a Chargebee entitlement granted at the SUBSCRIPTION level as a per-account override, NOT by plan** (verified 2026-08-26) — `item_entitlements?feature_id[is]=player-v2` returns 0 plans, so a plan-tier check is the WRONG check. Right check: `GET /api/v2/subscriptions/{subId}/subscription_entitlements` → `feature_id=player-v2`, `is_enabled`. "Member can't play content / 'You do not have access to this playlist' (403)" = a freshly API-created playlist with `privacy=null` + unpublished items; fix = `PUT /api/v2/playlists/{hash} {"privacy":"members"}`.
 
+
+### Upload file types and size limits — community attachments vs the Library (verified 2026-10-14)
+
+Two different uploaders with different rules. Ask or infer WHERE the file is going before answering.
+
+**Community posts and comments** (members and owners; `searchie` `app/Http/Requests/StoreHubAttachmentRequest.php`, SRCH-7643 video support shipped Aug 2026, SRCH-7648):
+- **Video: MP4 or WebM only, max 500 MB** (512000 KB). The sniffed content is the gate, not the extension: a genuine MP4 named `.m4v` passes; a QuickTime `.mov` (or one renamed `.mp4`) fails with *"Videos must be MP4 or WebM. Export as MP4 and try again."* Over the cap: *"The video must be 500 MB or smaller."*
+- Images `png jpeg jpg webp gif`, documents `pdf doc docx xls xlsx ppt pptx txt csv`, audio `mp3 wav flac ogg`: max 100,000 KB (about 100 MB), Laravel's default error wording.
+- Upload by URL: images only. Embeds: provider allow-list only.
+
+**Library** (owner/admin media uploads; `resources/2.0/js/modules/Library/Builder/Pages/Media/Upload.vue`):
+- Accepts any `audio/*` or `video/*` file. The page says "MP4, MOV, AVI and MP3, WAV, AAC formats supported". **Up to 25 GB per upload**, and blocked when the upload's duration exceeds the account's remaining video hours.
+- Documents (PDF, TXT, PowerPoint…) only on plans with the `document-upload` ability; single-file upload slots also take PDF/JPEG/PNG.
+
+**Typical ticket:** "a member's .mov won't upload in the community" means the format is rejected by design, not a bug. Fix: export as MP4 (QuickTime Player → File → Export As) and re-upload. An owner who wants to keep the .mov can upload it to the Library and share the video in the post.
+**Help articles:** "Share Membership.io videos in your community posts" (help.membership.io/sharing-videos-recorded-using-the-chrome-extention-with-your-community) mentions `.mp4` uploads but NOT WebM, the 500 MB cap, or the `.mov` rejection. "See what size and file limits Membership.io has" (help.membership.io/see-what-size-and-file-limits-membershipio-has) is mostly transcription/API limits. Give the facts above directly.
 ---
 
 ## 🆕 Mio V3 / member.dev — a SEPARATE platform; VERIFY, do NOT assume V2 parity (added 2026-09-16)
