@@ -1338,6 +1338,14 @@ Same rules as the 2026-08-04 batch: empirically confirmed, cite the date/ticket,
 **Player V2 is the `<mio-player>` web component (video in a shadow root — `document.querySelector('video')` returns null; pierce shadow DOM).** Presence of `<mio-player>` = V2 active for that hub. **End-of-video advance is gated by the Autoplay toggle** (verified live 2026-06-15): Autoplay OFF → stays on the finished video; ON → auto-advances and plays the next file. (A code-only read once suggested the advance was unconditional — the live test corrected it; verify player behavior empirically.) **Is `player-v2` enabled? It's a Chargebee entitlement granted at the SUBSCRIPTION level as a per-account override, NOT by plan** (verified 2026-08-26) — `item_entitlements?feature_id[is]=player-v2` returns 0 plans, so a plan-tier check is the WRONG check. Right check: `GET /api/v2/subscriptions/{subId}/subscription_entitlements` → `feature_id=player-v2`, `is_enabled`. "Member can't play content / 'You do not have access to this playlist' (403)" = a freshly API-created playlist with `privacy=null` + unpublished items; fix = `PUT /api/v2/playlists/{hash} {"privacy":"members"}`.
 
 
+### Re-onboarding existing members — Nova "Reset Audience Onboarding" (verified 2026-10-14)
+
+There IS a way to send a hub's existing members back through onboarding, but it is an admin action, not a customer control. Nova → Hubs → the hub → *Select Action* → **Reset Audience Onboarding** (`searchie` `app/Nova/Actions/ResetAllAudienceOnboardingOnhub.php`, SEARCHIE-9558, April 2023):
+- It runs `AudienceHub::where(hub_id)->update(['is_onboard' => false])`, so EVERY member of that hub (any status) is marked not onboarded and sees the onboarding flow on their next visit.
+- It only flips the flag; attribute answers are not deleted. There are no fields and no per-member or segment targeting.
+- Customers can't do this themselves, and the DA can't either (Nova is read-only for the DA). Hand the agent the hub's Nova deep link plus the steps; a human runs it. Have the customer add their new onboarding questions (attributes / onboarding page) first, then reset.
+- Ticket that surfaced it: Tyler Wasson, "Trigger Re-Onboarding?" (2026-10-14). The DA answered "no self-serve control, maybe an engineering DB reset" and offered an Attributes workaround; Brandon pointed to this Nova action. Whether TME+ used it for their re-onboarding is unconfirmed (Nova's action-log search found no "Reset Audience Onboarding" entries, but that search may not cover action names).
+
 ### Upload file types and size limits — community attachments vs the Library (verified 2026-10-14)
 
 Two different uploaders with different rules. Ask or infer WHERE the file is going before answering.
