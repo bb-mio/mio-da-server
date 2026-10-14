@@ -515,6 +515,13 @@ node ~/nova-tools/impersonate-view.mjs --owner <ownerUserId> --member <memberEma
      [--path /x] [--click "Label"] [--ua app] --out /tmp/<name>.png --i-am-authorized
 ```
 Resolve `ownerUserId` (the hub/team OWNER, not the member) + `hubHash` + the member's email via Nova first.
+**Several pages = ONE run, not one run per page.** Repeat `--path` (and `--click`, paired in order; use
+`--click ""` for a page with no click): `--path / --path /directory --path /playlist/<pl> --click "" --click "" --click "Lesson 2"`.
+One sign-in, every page in the same member session; screenshots go to `--out`, then `<out>-2.png`,
+`<out>-3.png`..., and the JSON lists them under `shots`. Each extra run costs a full sign-in (about 30 s).
+**Impersonations queue.** Only one runs at a time on the shared Nova login, and Nova reads wait the few
+seconds it is switched to the customer (it switches back right after minting the link, before the
+screenshots). A "waiting for the Nova session" line is that queue, not an error; just let it finish.
 It appends to `impersonate-audit.log`. **HARD RULES (behavioural, NOT tool-enforced — the session carries
 full write power): never perform ANY write while impersonating; stay only as long as the observation needs;
 if it prints a 🔴 LEAVE-FAILED, the shared Nova session is polluted — run `node ~/mio-da-server/src/novaReauth.js auto` immediately
