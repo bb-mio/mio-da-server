@@ -186,6 +186,8 @@ function withLessons(prompt) {
 // here, so callers never learned a backup model had answered; it now passes through.
 async function runEngineer(input, { onProgress, onTool, onEvidence, onFallback, critique, videoFiles, onVideo } = {}) {
   if (!ENGINEER_DIR) throw new Error("ENGINEER_DIR not set — engineer is not configured on this server");
+  // The investigation type and first lookups (src/prefetch.js), alongside the video watch.
+  const prefetchP = critique ? null : require("./prefetch").prefetch(input, { log }).catch(() => null);
   // Watch any customer video in the issue first (watchVideo.js), same as the desk; a
   // video the desk run already watched comes straight from the cache.
   let video = "";
@@ -193,7 +195,9 @@ async function runEngineer(input, { onProgress, onTool, onEvidence, onFallback, 
     video = await require("./watchVideo").videoContext(input, { files: videoFiles || [], onProgress, log });
     if (video && onVideo) onVideo(video);
   } catch (e) { log("video watch skipped: " + e.message); }
-  const raw = await spawnWithRetry(withLessons(buildPrompt(input, { critique }) + video), { onProgress, onTool, onEvidence, onFallback, fallbackText: String(input || "").slice(0, 4000) });
+  const pre = prefetchP ? await prefetchP : null;
+  if (pre && onProgress) { const s = require("./prefetch").statusLine(pre); if (s) onProgress(s); }
+  const raw = await spawnWithRetry(withLessons(buildPrompt(input, { critique }) + (pre ? pre.block : "") + video), { onProgress, onTool, onEvidence, onFallback, fallbackText: String(input || "").slice(0, 4000) });
   return String(raw || "").trim();
 }
 

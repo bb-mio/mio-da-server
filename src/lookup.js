@@ -161,7 +161,7 @@ function format(r) {
   return L.join("\n");
 }
 
-module.exports = { lookupAccount, format, hubHash, gate };
+module.exports = { lookupAccount, format, hubHash, gate, novaRo };
 
 if (require.main === module) {
   require("./env");

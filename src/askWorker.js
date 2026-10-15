@@ -128,6 +128,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
           onSessionId: (sid) => { capturedSession = sid; },
           onFallback, onTool, onEvidence: ev2.onEvidence,
           videoFiles: resumeFrom ? [] : videoFiles,
+          noPrefetch: true, // the first run's lookups are in the evidence already
         });
         // A resumed revision only re-runs the checks the critique raised, so the
         // re-review needs the original evidence as well as the new checks.

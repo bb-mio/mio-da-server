@@ -733,6 +733,11 @@ function runMioVaForTicket(ticket, opts = {}) {
 // Free-form ask (/mio-da): raw answer, no preamble-stripping. opts.mode selects
 // answer (default) / research / execute framing; execute gets a tight thinking cap.
 async function runMioVaAsk(text, opts = {}) {
+  // The investigation type and first lookups (src/prefetch.js), started now so they overlap
+  // the checks below. First answers only: a resumed chat or a review re-run already has them.
+  const prefetchP = (opts.mode || "answer") === "answer" && !opts.resume && !opts.noPrefetch
+    ? require("./prefetch").prefetch(text, { log: (m) => console.log(new Date().toISOString(), "[mioda]", m) }).catch(() => null)
+    : null;
   // "long run" = does real work with tools, not just writes text.
   const isExec = opts.mode === "execute" || opts.mode === "replicate";
   // Replicate goes to fkw when the dev token is here (Brandon, 2026-10-06: stay in dev,
@@ -764,7 +769,9 @@ async function runMioVaAsk(text, opts = {}) {
   const noFallback = isExec;
   const scope = DEEP_MODES.has(opts.mode) ? "engineer" : "desk";
   const video = await videoBlock(text, opts);
-  const run = runMioVaRaw(withLessons(buildAskPrompt(text + video, { mode: opts.mode }), scope), { ...opts, thinkTokens, timeoutMs, model, stallMs, fallbackText: text, noFallback, cwd: contextDirFor(opts.mode), zapier, devOnly: devRun });
+  const pre = prefetchP ? await prefetchP : null;
+  if (pre && opts.onProgress) { const s = require("./prefetch").statusLine(pre); if (s) opts.onProgress(s); }
+  const run = runMioVaRaw(withLessons(buildAskPrompt(text + video + (pre ? pre.block : ""), { mode: opts.mode }), scope), { ...opts, thinkTokens, timeoutMs, model, stallMs, fallbackText: text, noFallback, cwd: contextDirFor(opts.mode), zapier, devOnly: devRun });
   if (!isExec || devRun) return run;
   // Always hand the token back, success or failure. The agent may switch teams
   // mid-run to read a customer's data; leaving it parked there is what made the

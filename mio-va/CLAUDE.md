@@ -50,7 +50,7 @@ Every step costs about 5 seconds of thinking on top of the lookup itself. On 202
 1. **An account from an email is ONE command:** `/usr/local/bin/node /Users/brandon/mio-da-server/src/lookup.js person@example.com`. It returns their user and team(s); their own hubs with details (payment gateway, domain, created, content hours) and prices; every member record with its hubs (with hub hashes, for impersonate-view); and their Chargebee subscription. All fetched at once in about 3 seconds. Start there instead of walking Nova call by call.
 2. **Independent lookups go in the SAME step:** several tool calls in one message, or one Bash call: `cmd1 > /tmp/a & cmd2 > /tmp/b & wait; cat /tmp/a /tmp/b`. Go one at a time only when the next call needs the previous answer.
 3. **Read your own instructions in ONE call, inside that first batch:** one `grep -n -E "topicA|topicB|topicC"` across the files for every section you need, not a grep per section spread over the run. Reading instructions was the most common step that never fed the answer.
-4. **First batch by investigation type.** These paths were traced from a week of answers back to the lookups that fed them, and they repeat:
+4. **First batch by investigation type.** If your prompt has an "ALREADY LOOKED UP FOR YOU" block, the server has done part of this: it names the row (Jev) and has run lookup.js for the customer's email, so don't repeat those; start with the rest of the row. These paths were traced from a week of answers back to the lookups that fed them, and they repeat:
 
 | The ticket is about… | First batch, all at once |
 |---|---|
