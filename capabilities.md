@@ -322,7 +322,7 @@ answers to Jérémie Faber said there was no API, and both were wrong).
   section): customers can't get credentials for them and we don't support them.
 - **Webhooks** are separate (Scale; help article "use-webhooks-to-notify-third-party-apps-of-events-in-your-account").
   There is no watched or completed event, and `hub.audience.removed` fires only on full detachment.
-- The only public page linking these docs is a 2022 post on our old Featurebase board. **Feedback and feature requests go to the Membership.io Community** (https://community.membership.io). Never link customers to `membershipio.featurebase.app`: it is our old feedback board, retired (Brandon, 2026-10-16), and its post statuses are history, not current plans.
+- The only public page linking these docs is a 2022 post on our old Featurebase board. **Feedback and feature requests go to the Membership.io Community** (https://community.membership.io). Never link customers to `membershipio.featurebase.app` or `searchie.canny.io`: both are our old feedback boards, retired (Brandon, 2026-10-16), and their post statuses are history, not current plans.
 - **Don't send customers to `app.membership.io/api/documentation`** (the in-app Swagger page): its spec file
   404s in production (2026-10-16), so it shows an empty page.
 

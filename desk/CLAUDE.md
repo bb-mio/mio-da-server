@@ -65,7 +65,7 @@ Work out what they are truly asking — often more than one thing. Then:
   plan; the entitlement matrix is in `mio-va/CLAUDE.md` (`PLAN ENTITLEMENTS`).
 - **"Do you have an API / API docs / endpoints?"** Yes: link https://searchie.readme.io/reference. What it
   covers and doesn't (no transcripts, progress or page structure): `capabilities.md` → "Customer-facing public API".
-- **Feedback and feature requests go to the Membership.io Community** (https://community.membership.io). Never link customers to `membershipio.featurebase.app`: it is our old feedback board, retired (Brandon, 2026-10-16), and its post statuses are history, not current plans.
+- **Feedback and feature requests go to the Membership.io Community** (https://community.membership.io). Never link customers to `membershipio.featurebase.app` or `searchie.canny.io`: both are our old feedback boards, retired (Brandon, 2026-10-16), and their post statuses are history, not current plans.
 - **Check the known-bug list before diagnosing from scratch:** grep
   `## 🧾 Confirmed support bug patterns` in `/Users/brandon/mio-da-server/mio-va/agent.md`. Drive
   auto-sync silently skipping videos, the URL-import 3-hour hang, trial entitlement overrides, the
