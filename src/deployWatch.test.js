@@ -214,3 +214,32 @@ test("announce: keys that have HubSpot tickets don't search Slack", async () => 
   await announce(s, deps);
   assert.equal(searched, 0);
 });
+
+// --- key index (2026-10-16): jira.js answers "is SRCH-X live?" from this, no replay ---
+test("recordShipment keeps each key's deploys once, oldest first; shippedLine reads them", () => {
+  const { recordShipment, shippedLine } = require("./deployWatch");
+  const meta = {};
+  const store = { getMeta: (k) => meta[k], setMeta: (k, v) => { meta[k] = v; } };
+  recordShipment(store, { build: 962, ts: "1791900000.000100" }, ["SRCH-7674", "SRCH-7680"]);
+  recordShipment(store, { build: 960, ts: "1791800000.000100" }, ["SRCH-7680"]);
+  recordShipment(store, { build: 962, ts: "1791900000.000100" }, ["SRCH-7680"]); // replayed: no duplicate
+  assert.deepEqual(JSON.parse(meta["deploywatch:key:SRCH-7680"]).deploys.map((d) => d.build), [960, 962]);
+  assert.match(shippedLine(store, "SRCH-7674"), /^Production deploy \(deploy watch\): LIVE, shipped in #962 on Oct \d+, 2026/);
+  assert.match(shippedLine(store, "SRCH-7680"), /#960 on .*, #962 on /);
+  meta["deploywatch:indexedSince"] = "1790000000";
+  assert.match(shippedLine(store, "SRCH-1"), /not in any app\.membership\.io production deploy since Sep \d+, 2026/);
+  assert.match(shippedLine(store, "MIO-12"), /not tracked for MIO \(V3\)/);
+  assert.equal(shippedLine(store, "nonsense"), null);
+});
+
+test("announce records the deploy's keys (Jenkins + PR-only); a dry-run replay records nothing", async () => {
+  const s = { ts: "10000", build: 959, minutes: 12, carried: [], changes: [{ msg: "SRCH-7680 fix" }], keys: ["SRCH-7680"], prev: { ts: "5000", minutes: 13 } };
+  const live = fakeDeps();
+  await announce(s, live.deps);
+  assert.deepEqual(JSON.parse(live.meta["deploywatch:key:SRCH-7680"]).deploys, [{ build: 959, ts: "10000" }]);
+  assert.ok(live.meta["deploywatch:key:SRCH-7582"], "the PR-only key is recorded too");
+  const dry = fakeDeps({ dryRun: true });
+  const log = console.log; console.log = () => {};
+  try { await announce(s, dry.deps); } finally { console.log = log; }
+  assert.equal(dry.meta["deploywatch:key:SRCH-7680"], undefined);
+});

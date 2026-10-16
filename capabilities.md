@@ -189,9 +189,13 @@ After every app.membership.io production push (Jenkins "searchie prod" in #8-sea
 plus the PRs merged into master), each with its linked HubSpot tickets. It also pings each open ticket's owner
 in that ticket's DA thread. A key with no HubSpot ticket gets the Slack threads where it was raised instead
 (an escalation channel, the support group DM, a client's Slack Connect channel). The internal escalation
-thread gets a "now live" reply tagging whoever raised it. A client's channel is linked, never posted in. To answer "is SRCH-1234 live yet?" or "what shipped this week?":
-`/usr/local/bin/node /Users/brandon/mio-da-server/src/deployWatch.js replay 14` prints every deploy of the last
-14 days with its keys and tickets (read-only, never posts).
+thread gets a "now live" reply tagging whoever raised it. A client's channel is linked, never posted in.
+**"Is SRCH-1234 live / resolved?"** → `/usr/local/bin/node /Users/brandon/mio-da-server/src/jira.js SRCH-1234`. Under the
+Jira status it prints "Production deploy (deploy watch): LIVE, shipped in #N on <date>" or "not in any production
+deploy since <date>". That line is the answer; it takes about a second. Don't run `replay` for one key.
+**"What shipped this week?"** → `/usr/local/bin/node /Users/brandon/mio-da-server/src/deployWatch.js replay 7` prints every
+deploy with its keys and tickets (read-only, never posts). It takes 30-90 s: run it ONCE, save the output to a file
+(`> /tmp/shipped.txt`) and read that, never re-run it to see more.
 - Jira's status lags the deploy: "Merged" often means it is already live. Trust the deploy, not the status.
 - A failed or aborted build ships nothing; its changes go out with the next successful build.
 - app.membership.io (SRCH) only. V3 GitHub deploys (mio-hub, mio-platform, mio-backend) aren't covered.

@@ -12,6 +12,7 @@
 //
 //   node src/deployWatch.js run [--dry-run]   launchd (com.mioda.deploy-watch), every 5 min
 //   node src/deployWatch.js replay <days>     re-plan past deploys and print them; never posts
+//   node src/deployWatch.js index <days>      record which deploy shipped each key (jira.js reads it)
 //
 // - Jenkins lists the commits since the previous BUILD. A failed or aborted build's
 //   commits ship with the next success, so they are carried forward.
@@ -218,10 +219,40 @@ function defaultDeps({ dryRun }) {
 }
 
 // Build the rows for one shipment: keys from Jenkins + merged PRs, Jira, HubSpot.
-async function rowsFor(s, deps) {
+// A deploy's keys: its Jenkins change list plus the PRs merged into master in its window.
+async function keysFor(s, deps) {
   const win = windowFor(s);
   const prs = win ? await deps.mergedPrs(win.from - 3600) : null;
-  const keys = [...new Set([...s.keys, ...(prs ? prKeysInWindow(prs, win) : [])])];
+  return { keys: [...new Set([...s.keys, ...(prs ? prKeysInWindow(prs, win) : [])])], githubChecked: !!prs };
+}
+
+// What shipped when, by key (2026-10-16). "Is SRCH-1234 live?" used to mean a full replay:
+// Slack, GitHub, Jira and HubSpot for every key of every deploy, 30-90 s a run, and one answer
+// re-ran it 13 times. Each key now records its deploys here and jira.js prints them.
+const shippedKey = (key) => `deploywatch:key:${key}`;
+function recordShipment(store, s, keys) {
+  for (const key of keys) {
+    let rec = null;
+    try { rec = JSON.parse(store.getMeta(shippedKey(key)) || "null"); } catch { /* rewrite it */ }
+    const deploys = (rec && rec.deploys) || [];
+    if (!deploys.some((d) => d.build === s.build)) deploys.push({ build: s.build, ts: s.ts });
+    deploys.sort((a, b) => Number(a.ts) - Number(b.ts));
+    store.setMeta(shippedKey(key), JSON.stringify({ deploys }));
+  }
+}
+const etTime = (ts) => new Date(Number(ts) * 1000).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) + " ET";
+function shippedLine(store, key) {
+  if (/^MIO-\d+$/.test(key)) return "Production deploy: not tracked for MIO (V3) keys; the deploy watch covers app.membership.io (SRCH) only.";
+  if (!/^SRCH-\d+$/.test(key)) return null;
+  let rec = null;
+  try { rec = JSON.parse(store.getMeta(shippedKey(key)) || "null"); } catch { /* none */ }
+  if (rec && rec.deploys && rec.deploys.length) return `Production deploy (deploy watch): LIVE, shipped in ${rec.deploys.map((d) => `#${d.build} on ${etTime(d.ts)}`).join(", ")}.`;
+  const since = store.getMeta("deploywatch:indexedSince");
+  return `Production deploy (deploy watch): not in any app.membership.io production deploy${since ? ` since ${etTime(since)}` : ""}. Jira's status lags: "Merged" without a deploy here means it hasn't gone out yet.`;
+}
+
+async function rowsFor(s, deps) {
+  const { keys, githubChecked } = await keysFor(s, deps);
   const rows = [];
   for (const key of keys) {
     const issue = await deps.jiraIssue(key).catch((e) => { deps.log(`jira ${key}: ${e.message}`); return { summary: "", status: "" }; });
@@ -234,11 +265,12 @@ async function rowsFor(s, deps) {
     const threads = tickets.length || !deps.slackThreads ? [] : await deps.slackThreads(key).catch((e) => { deps.log(`slack threads ${key}: ${e.message}`); return []; });
     rows.push({ key, ...issue, tickets, threads });
   }
-  return { rows, githubChecked: !!prs };
+  return { rows, githubChecked };
 }
 
 async function announce(s, deps) {
   const { rows, githubChecked } = await rowsFor(s, deps);
+  if (!deps.dryRun) recordShipment(deps.store, s, rows.map((r) => r.key));
   if (!rows.length) { deps.log(`deploy #${s.build}: no Jira keys, nothing to announce`); return { posted: false, pings: [] }; }
   // An open ticket with no thread gets its card first, so the ping has somewhere to go.
   let carded = 0;
@@ -330,12 +362,25 @@ async function replay(days, deps) {
   for (const s of shipments.filter((x) => Number(x.ts) >= since)) await announce(s, { ...deps, dryRun: true });
 }
 
-module.exports = { parseJenkinsPost, durationMin, keysIn, planShipments, windowFor, prKeysInWindow, renderNotice, renderPing, run, replay, announce };
+// Backfill the key index from past deploys: Slack and GitHub only, never posts.
+async function indexDeploys(days, deps) {
+  const posts = await deps.fetchProdPosts({ oldest: String(Date.now() / 1000 - (days + LOOKBACK_DAYS) * 86400) });
+  const { shipments } = planShipments(posts, {});
+  const since = Math.floor(Date.now() / 1000 - days * 86400);
+  const inRange = shipments.filter((x) => Number(x.ts) >= since);
+  let entries = 0;
+  for (const s of inRange) { const { keys } = await keysFor(s, deps); recordShipment(deps.store, s, keys); entries += keys.length; }
+  const prev = deps.store.getMeta("deploywatch:indexedSince");
+  if (!prev || since < Number(prev)) deps.store.setMeta("deploywatch:indexedSince", String(since));
+  deps.log(`indexed ${inRange.length} deploys from the last ${days} days: ${entries} key entries`);
+}
+
+module.exports = { parseJenkinsPost, durationMin, keysIn, planShipments, windowFor, prKeysInWindow, renderNotice, renderPing, run, replay, announce, recordShipment, shippedLine, indexDeploys };
 
 if (require.main === module) {
   const [cmd, arg] = process.argv.slice(2);
   const dryRun = process.argv.includes("--dry-run");
   const deps = defaultDeps({ dryRun });
-  const go = cmd === "run" ? run(deps) : cmd === "replay" ? replay(Number(arg) || 7, deps) : Promise.reject(new Error("usage: deployWatch.js run [--dry-run] | replay <days>"));
+  const go = cmd === "run" ? run(deps) : cmd === "replay" ? replay(Number(arg) || 7, deps) : cmd === "index" ? indexDeploys(Number(arg) || 90, deps) : Promise.reject(new Error("usage: deployWatch.js run [--dry-run] | replay <days> | index <days>"));
   go.then(() => { deps.store.close(); process.exit(0); }, (e) => { deps.log("error: " + e.message); try { deps.store.close(); } catch {} process.exit(1); });
 }

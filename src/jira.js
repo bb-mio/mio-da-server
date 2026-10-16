@@ -46,6 +46,11 @@ function printIssue(it, full) {
   const fields = "summary,status,assignee,priority,issuetype,created,updated,description";
   if (!isSearch && /^[A-Z][A-Z0-9]+-\d+$/.test(q)) {
     printIssue(await j(`/issue/${q}?fields=${fields}`), true);
+    // Whether and when it went live, from the deploy watch's own record (instant; no replay).
+    try {
+      const st = require("./store").createStore(process.env.STORE_PATH || require("path").join(__dirname, "..", "data", "state.db"));
+      try { const line = require("./deployWatch").shippedLine(st, q); if (line) console.log(line); } finally { st.close(); }
+    } catch (e) { console.log(`(deploy status unavailable: ${e.message})`); }
     return;
   }
   const jql = /[~=]|ORDER BY|project\s*=|status\s*=/i.test(q) ? q : `text ~ "${q.replace(/"/g, "")}" ORDER BY updated DESC`;
