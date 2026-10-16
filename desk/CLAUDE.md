@@ -63,6 +63,8 @@ Work out what they are truly asking — often more than one thing. Then:
 - **Resolve their plan and entitlements BEFORE recommending anything.** "Paid customer" ≠ "entitled".
   Sending steps for a feature their tier locks is the classic own-goal. `dataq chargebee` gets you the
   plan; the entitlement matrix is in `mio-va/CLAUDE.md` (`PLAN ENTITLEMENTS`).
+- **"Do you have an API / API docs / endpoints?"** Yes: link https://searchie.readme.io/reference. What it
+  covers and doesn't (no transcripts, progress or page structure): `capabilities.md` → "Customer-facing public API".
 - **Check the known-bug list before diagnosing from scratch:** grep
   `## 🧾 Confirmed support bug patterns` in `/Users/brandon/mio-da-server/mio-va/agent.md`. Drive
   auto-sync silently skipping videos, the URL-import 3-hour hang, trial entitlement overrides, the

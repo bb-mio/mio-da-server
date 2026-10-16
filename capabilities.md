@@ -299,6 +299,32 @@ comment; a code change is always a recommendation for a human. Use it in the eng
 `file:line` or a `searchie-<uuid>` culprit into the real code + the commit that introduced it. Don't paste
 big diffs into Slack — cite `file:line` + the commit sha.
 
+### Customer-facing public API: docs at https://searchie.readme.io/reference ✅ desk + deep
+When a customer asks "do you have an API", "API docs", "an endpoint list" or "can we connect our own tool",
+the answer is **yes**, and the documentation is **https://searchie.readme.io/reference** (ReadMe, "Searchie
+API Documentation", version 1.0; Brandon calls it the V1 documentation). Link it in the reply. Never conclude
+"there is no public API" from a missing help-center article or from `api.membership.io`,
+`developers.membership.io` or `docs.searchie.io` failing: none of those were ever the docs (2026-10-16: two
+answers to Jérémie Faber said there was no API, and both were wrong).
+- **Auth:** the customer POSTs their own membership.io email + password to
+  `https://app.membership.io/api/v2/authenticate-user` (the docs show the old host `app.searchie.io/api/v2`)
+  and gets a bearer token. It needs the `public-api` entitlement on their ACTIVE team: Start, Grow, Scale and
+  most legacy plans have it; plain Creator and Free do not. It is team-scoped, with no owner/admin role check.
+  A Google-SSO user has no password and must reset one first. A 403 "not authorized to access this page" with
+  the right password = their active team lacks `public-api` (often a personal Free team): switch teams.
+- **Documented endpoints (26, read 2026-10-16):** authenticate · profile (get, update) · hubs (list) ·
+  audience (list with filters and related records, create, a member's hubs, attach/detach hubs, all tags, a
+  member's tags, attach/detach tags, achievements list/attach, attributes create/data/by member/store) ·
+  files (list with filters and related records, all file tags, a file's tags get/update) · playlists (list)
+  · folders (list) · widgets (list).
+- **Not in the documented API:** transcripts or captions, member progress or completion, and hub page/section
+  structure. Say these aren't in the public API. Don't offer our internal endpoints (`api()`/`sapi()`, next
+  section): customers can't get credentials for them and we don't support them.
+- **Webhooks** are separate (Scale; help article "use-webhooks-to-notify-third-party-apps-of-events-in-your-account").
+  There is no watched or completed event, and `hub.audience.removed` fires only on full detachment.
+- **Don't send customers to `app.membership.io/api/documentation`** (the in-app Swagger page): its spec file
+  404s in production (2026-10-16), so it shows an empty page.
+
 ### membership.io internal API — `api()` / `sapi()`
 Owner-scoped bearer token; the helper + full endpoint reference is in
 `/Users/brandon/mio-da-server/mio-va/CLAUDE.md` (Credentials) and
