@@ -19,29 +19,11 @@ function eligible(pre, text = "") {
   return !String(text).includes(MARK); // already answered quickly in this thread: go deep
 }
 
-// Pure: the facts that answer most quick questions, computed from the lookup itself so the
-// model doesn't have to dig them out of the record. A model reading the raw record once took a
-// hub's member prices for the customer's own plan (2026-10-16).
-const day = (sec) => new Date(Number(sec) * 1000).toISOString().slice(0, 10);
+// Pure: the facts that answer most quick questions: who pays whom, computed from the lookup in
+// code (payingLevels.js) so the model doesn't dig them out of the record. A model reading the raw
+// record once took a hub's member prices for the customer's own plan (2026-10-16).
 function facts(a) {
-  if (!a) return "";
-  const L = [];
-  const b = a.billing || {};
-  if (b.kind === "one") {
-    const s = b.subscription;
-    if (!s) L.push(`- Their membership.io plan: none. Chargebee customer ${b.customer.id} has no subscription.`);
-    else {
-      const addons = (s.addons || []).map((x) => x.name).join(", ");
-      L.push(`- Their membership.io plan (Chargebee subscription ${s.id}): ${s.plan ? `${s.plan.name} ($${s.plan.amount})` : "no plan item"}${addons ? ` + add-ons: ${addons}` : ""} · status ${s.status}${s.nextBillingAt ? ` · next billing ${day(s.nextBillingAt)}` : ""}${s.count > 1 ? ` · ${s.count} subscriptions on file, latest shown` : ""}`);
-    }
-  } else if (b.kind === "many") L.push(`- Their membership.io plan: ${b.customers.length} Chargebee customers share this email (${b.customers.map((c) => c.id).join(", ")}); the record doesn't say which is current.`);
-  else if (b.kind === "notfound") L.push("- Their membership.io plan: no Chargebee customer with this email, so no membership.io subscription under it.");
-  else L.push(`- Their membership.io plan: unknown (Chargebee unavailable: ${b.error || "?"}).`);
-  const owned = (a.teamHubs || []).map((t) => `team ${t.team.id} "${t.team.f.name || "?"}" with ${Array.isArray(t.hubs) && t.hubs.length ? `hubs ${t.hubs.map((h) => `"${h.f.title || h.id}"`).join(", ")}` : "no hubs"}`);
-  L.push(`- Owns (Nova owner account): ${owned.length ? owned.join("; ") : "nothing: no owner account with this email"}`);
-  const member = (a.memberships || []).flatMap((m) => (Array.isArray(m.hubs) ? m.hubs.map((h) => `"${h.f.title || h.id}"${h.f.team && h.f.team.label ? ` (team ${h.f.team.label})` : ""}`) : []));
-  L.push(`- Member of (audience records): ${member.length ? member.join(", ") : "no hubs"}`);
-  return L.join("\n");
+  return a ? require("./payingLevels").render(a) : "";
 }
 
 function buildPrompt(text, pre) {
@@ -49,11 +31,17 @@ function buildPrompt(text, pre) {
     "You answer one quick question for a membership.io support agent, using ONLY the account record below. It was looked up live from our admin database (Nova) and our billing system (Chargebee) seconds ago. You have no tools.",
     "",
     "Read the KEY FACTS first: they are computed from the record and are correct.",
-    "- \"Their plan\" always means their membership.io subscription: the Chargebee line in KEY FACTS. Chargebee is our billing system; its site is called searchie because Searchie is membership.io's old name, not a different product.",
-    "- \"prices:\" under a hub in the record are what THEY charge THEIR members on that hub. Never call those their plan.",
+    "There are three levels of paying. Never mix them up:",
+    "  1. AUDIENCE / CONTACTS pay a CLIENT for access to that client's hub. They don't pay membership.io.",
+    "  2. CLIENTS (our customers) pay membership.io for the platform: their Chargebee plan (the \"AS A CLIENT\" line).",
+    "  3. TME, Enterprise and Mastermind: higher-tier customers who pay large sums (⭐ HIGH-TIER in KEY FACTS).",
+    "- \"What plan is X on\" means level 2. If they have no Chargebee plan but belong to a client's hub, say they're an audience member of that client's hub, paying that client, and not a membership.io customer.",
+    "- A hub's prices are what a client charges their audience. Never call them anyone's plan.",
+    "- If KEY FACTS starts with ⭐ HIGH-TIER, say so on the second line, with the reason.",
+    "- Chargebee is our billing system; its site is called searchie because Searchie is membership.io's old name, not a different product.",
     "",
     "Rules:",
-    "- Start with a short direct answer in bold, using double asterisks (the reply is shown as Markdown), e.g. **Yes, Scale (monthly, $219).** Then at most 3 short lines with the supporting values: plan, status, next billing date, hub names, team. No other bold.",
+    "- Start with a short direct answer in bold, using double asterisks (the reply is shown as Markdown), e.g. **Scale, monthly ($219).** (for a yes/no question, start with Yes or No). Then at most 3 short lines with the supporting values: plan, status, next billing date, hub names, team. No other bold.",
     "- Chargebee plan ids: scale-… = Scale, grow-… = Grow, start-… = Start, basic-/pro-/business-… = legacy plans, summit-… = Summit, creator-… = Creator (free). -USD-Monthly / -Yearly is the billing period. Add-ons are listed after the plan.",
     "- Owner accounts (Nova users, teams, their hubs) and member records (audience, the hubs they belong to) are different things: say which one answers the question.",
     "- If the record shows several customers or accounts for that email, say so and list them.",

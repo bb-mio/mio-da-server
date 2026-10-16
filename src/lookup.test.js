@@ -45,7 +45,10 @@ test("finds the right records only (exact email), and reads in parallel", async 
   assert.match(text, /hubs: 32452 "The Membership Experience™" \(hash KxVbm0OR1P\)/);
   assert.match(text, /audience 2 Tyler: no hubs/);
   assert.match(text, /hub 43438: gateway "Freedom Within Reach, LLC" · domain none · created 2025-11-13 · content 15\.1 h/);
-  assert.match(text, /prices: Free Access \(\$0 every month, recurring\) · Old Plan \(\$29 every month, recurring, INACTIVE\)/);
+  assert.match(text, /what THEIR members pay them \(this hub's prices, not their own plan\): Free Access \(\$0 every month, recurring\) · Old Plan \(\$29 every month, recurring, INACTIVE\)/);
+  // The levels come first: Tyler is a client on Summit (a TME bundle) and a TME hub member.
+  assert.match(text, /^WHO PAYS WHOM \(computed from everything below; read this first\):\n⭐ HIGH-TIER CUSTOMER: Summit Bundle \(TME\) plan in Chargebee; TME hub member/m);
+  assert.match(text, /• AS A CLIENT, what they pay membership\.io: Summit Bundle \(TME\), monthly \(\$297\)/);
   assert.match(text, /customer Az1 Tyler/);
   assert.match(text, /subscription S1: active · summit-full-USD-Monthly \(\$297\) · next billing 2026-10-15 · 2 subscriptions on file \(latest shown\)/);
 });

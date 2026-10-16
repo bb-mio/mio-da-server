@@ -109,7 +109,10 @@ const hubLine = (h) => {
 function format(r) {
   const L = [`Account lookup for ${r.email}: ${r.reads} Nova reads, run concurrently, ${(r.ms / 1000).toFixed(1)}s`];
   for (const e of r.errors) L.push(`⚠️ ${e}`);
-  L.push("", "OWNER / TEAM ACCOUNTS (Nova users):");
+  // Who pays whom, worked out in code (payingLevels.js): audience members pay a client, clients
+  // pay membership.io, TME / Enterprise / Mastermind pay large sums. Never mix them up.
+  L.push("", "WHO PAYS WHOM (computed from everything below; read this first):", require("./payingLevels").render(r));
+  L.push("", "AS A CLIENT: their owner/team accounts (Nova users). Clients pay membership.io; their plan is under CHARGEBEE:");
   if (!r.owners.length) L.push("• none: no user account with this email");
   for (const o of r.owners) {
     L.push(`• user ${o.user.id} ${o.user.f.name || ""} · ${NOVA_UI}/users/${o.user.id}`);
@@ -127,11 +130,11 @@ function format(r) {
           ? (d.prices.length ? d.prices.map((p) => `${p.f["product.name"] || "?"} (${p.f.ComputedField || "?"}, ${p.f.type || "?"}${p.f.is_active === false ? ", INACTIVE" : ""})`).join(" · ") : "none")
           : `⚠️ ${d.prices.error}`;
         L.push(`    · hub ${h.id}: ${facts} · ${NOVA_UI}/hubs/${h.id}`);
-        L.push(`      prices: ${prices}`);
+        L.push(`      what THEIR members pay them (this hub's prices, not their own plan): ${prices}`);
       }
     }
   }
-  L.push("", "MEMBER OF (audience records, one per team):");
+  L.push("", "AS AN AUDIENCE MEMBER: hubs they belong to (audience records, one per team). Members pay the hub's owner, not membership.io:");
   if (!r.memberships.length) L.push("• none: not a member anywhere");
   for (const m of r.memberships) {
     const a = m.audience;
@@ -141,7 +144,7 @@ function format(r) {
     L.push(`• ${team} · audience ${a.id} ${a.f.name || ""} · ${NOVA_UI}/audiences/${a.id}`);
     L.push(`  hubs: ${m.hubs.map(hubLine).join(" · ")}`);
   }
-  L.push("", "CHARGEBEE:");
+  L.push("", "CHARGEBEE: what they pay membership.io as a client:");
   const b = r.billing || {};
   if (b.kind === "one") {
     const s = b.subscription || {};
