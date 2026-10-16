@@ -1,12 +1,15 @@
-// prefetch — the investigation type and the first lookups, done by the server before the
-// DA starts (Brandon, 2026-10-14: "Add the Jev identifier").
+// prefetch — the investigation type, a tool plan and the first lookups, done by the server
+// before the DA starts (Brandon, 2026-10-14: "Add the Jev identifier"; 2026-10-16: "decide
+// what tools should be used to run a lookup").
 //
-// Jev names the investigation type in one call (about 1 s), using the rows of "First batch
-// by investigation type" in desk/, engineer/ and mio-va/CLAUDE.md. At the same time the
-// account lookup (src/lookup.js) runs for the customer email the request names: it fed the
-// answer in 41-78% of runs, whatever the type. For an upload or import ticket, the owner's
-// most recent files and their processing status come too. The DA gets all of it in its
-// prompt and starts from the rest of that row instead of from scratch.
+// One Jev call (about 1 s) answers four things: the investigation type (the rows of "First
+// batch by investigation type" in desk/, engineer/ and mio-va/CLAUDE.md), and three yes/no
+// questions: does the account record alone answer this (then src/fastLane.js answers it in
+// seconds), does it need billing records, does it need earlier emails. Meanwhile the account
+// lookup (src/lookup.js) runs for the customer email the request names, and any SRCH key gets
+// its Jira status and production deploy (jira.js). What Jev asks for comes next: Chargebee
+// invoices and refunds, HubSpot email history, or the owner's newest files for an upload
+// ticket. Things plain text already shows (an email, a SRCH key) are matched, not asked.
 //
 // Only the request goes to Jev, redacted like tickets (jev.redact): no email addresses,
 // phone numbers or long numbers, and links cut to their host. Never blocks a run: anything
@@ -31,6 +34,16 @@ const ROWS = {
   files: "Upload, import, processing",
 };
 const QUESTION = "Which kind of support investigation is this? Judge by what the support agent needs answered about the customer's situation.";
+// The tool plan: one yes/no per lookup the server can run. Kept in the same call as the type.
+// Tested 2026-10-16 on 65 requests (49 past, 16 written): lookup_only put all 8 simple account
+// questions at 90-95% and everything else at 33% or below (cut 0.85); billing caught 5/5 with
+// no false yes at 0.7; history, worded this way, caught 5/6 with no false yes at 0.8. The first
+// wording ("does answering this need earlier emails") said yes to almost everything.
+const PLAN = {
+  lookup_only: "Is this ONLY a quick factual question about one customer's account that their account record alone answers: their plan or subscription status, next billing date, which hubs they own or belong to, their team, or their hubs' prices? Answer no if it also asks why something happened, asks to check, fix, change, cancel or investigate anything, asks for a reply or draft, needs their history, or asks how the product works.",
+  billing: "Does answering this need the customer's billing records with membership.io itself: invoices, charges, refunds, failed payments or subscription changes? Answer no for payments that their own members make to them.",
+  history: "Does the support agent need to know what was said in this customer's EARLIER emails or past support conversations with membership.io, because they ask about it (for example: check their correspondence or history, what did we tell them, have they asked or complained before, what was agreed in a dispute)? Answer no if the request can be handled from current account data, the messages shown here, or how the product works.",
+};
 
 // Pure: the request as Jev sees it. Slack markup and our own wrapper text are dropped first,
 // so the 1500 characters are spent on the request itself.
@@ -60,12 +73,21 @@ function customerEmail(text) {
   return null;
 }
 
+// Pure: the SRCH keys a request names (at most 3).
+const srchKeys = (text) => [...new Set(String(text || "").match(/\bSRCH-\d+\b/g) || [])].slice(0, 3);
+
 // Pure: Jev's answer → { type, confidence, probs }.
 function readKind(answers) {
   const k = answers && answers.kind;
   if (!k || !k.choice || !TYPES[k.choice]) return null;
   const probs = k.probabilities || {};
   return { type: k.choice, confidence: Number(probs[k.choice] ?? k.confidence ?? 0), probs };
+}
+// Pure: Jev's answer → { kind, lookupOnly, billing, history } (each a probability or null).
+function readPlan(answers) {
+  if (!answers) return null;
+  const p = (k) => (answers[k] && answers[k].noul != null ? Number(answers[k].noul) : null);
+  return { kind: readKind(answers), lookupOnly: p("lookup_only"), billing: p("billing"), history: p("history") };
 }
 
 // Workers are separate processes, so jev.js's in-memory daily cap doesn't see these calls.
@@ -87,7 +109,9 @@ function underDailyCap(log) {
 async function classify(text, { decide = jev.decide, log = () => {}, capCheck = underDailyCap } = {}) {
   if (!jev.configured() || !capCheck(log)) return null;
   try {
-    return readKind(await decide(requestState(text), { kind: { type: "choice", instructions: QUESTION, criteria: TYPES } }, { log }));
+    const questions = { kind: { type: "choice", instructions: QUESTION, criteria: TYPES } };
+    for (const [k, q] of Object.entries(PLAN)) questions[k] = { type: "noul", instructions: q };
+    return readPlan(await decide(requestState(text), questions, { log }));
   } catch (e) { log(`prefetch: Jev ${e.message}`); return null; }
 }
 
@@ -120,58 +144,115 @@ function renderFiles(list) {
   return L.join("\n");
 }
 
+const day = (sec) => (sec ? new Date(Number(sec) * 1000).toISOString().slice(0, 10) : "?");
+function renderBilling(b) {
+  const L = ["", "BILLING RECORDS (Chargebee, newest first):"];
+  if (!b.invoices.length) L.push("• no invoices");
+  for (const i of b.invoices) L.push(`• invoice ${i.id} ${day(i.date)}: ${i.total} ${i.currency || ""} · ${i.status}${i.due ? ` · due ${i.due}` : ""}${i.dunning ? ` · dunning ${i.dunning}` : ""}`);
+  for (const c of b.credits) L.push(`• credit note ${c.id} ${day(c.date)}: ${c.total} ${c.currency || ""} · ${c.status}${c.refunded ? ` · refunded ${c.refunded}` : ""}${c.reason ? ` · ${c.reason}` : ""}${c.invoice ? ` · for invoice ${c.invoice}` : ""}`);
+  return L.join("\n");
+}
+function renderHistory(h) {
+  const L = ["", `THEIR EARLIER EMAILS (HubSpot, oldest first${h.emails.length ? `, last ${h.emails.length}` : ""}):`];
+  if (!h.found) L.push("• no HubSpot contact with this email");
+  else if (!h.emails.length) L.push("• no emails on file");
+  for (const e of h.emails) L.push(`• ${e.ts ? new Date(e.ts).toISOString().slice(0, 10) : "?"} ${/INCOMING/i.test(e.direction) ? "from them" : "from us"} · "${String(e.subject || "").slice(0, 80)}": ${String(e.text || "").replace(/\s+/g, " ").slice(0, 220)}`);
+  return L.join("\n");
+}
+
 // Pure: the block that goes into the DA's prompt.
-function render({ kind, minConfidence, email, accountText, accountError, filesText }) {
+function render({ kind, plan, minConfidence, email, accountText, accountError, filesText, jiraText, billingText, historyText }) {
   const L = ["", "", "--- ALREADY LOOKED UP FOR YOU (by the server, before you started) ---"];
   if (kind && kind.confidence >= minConfidence && ROWS[kind.type]) {
-    L.push(`Investigation type: "${ROWS[kind.type]}" (Jev ${Math.round(kind.confidence * 100)}%). Follow that row of "First batch by investigation type": the account lookup below is done, so start with the rest of the row.`);
+    L.push(`Investigation type: "${ROWS[kind.type]}" (Jev ${Math.round(kind.confidence * 100)}%). Follow that row of "First batch by investigation type": what's below is done, so start with the rest of the row.`);
   } else if (kind && kind.confidence >= minConfidence) {
     L.push(`Investigation type: none of the set paths (Jev ${Math.round(kind.confidence * 100)}%: integrations, community, email, mobile app and the like). Use the general rules for your first batch.`);
   }
+  const why = [billingText && plan && `billing records (Jev ${Math.round(plan.billing * 100)}%)`, historyText && plan && `earlier emails (Jev ${Math.round(plan.history * 100)}%)`].filter(Boolean);
+  if (why.length) L.push(`Also fetched because the request needs them: ${why.join(", ")}. Don't fetch these again.`);
   if (email && accountText) L.push(`Account lookup for ${email} is below (lookup.js, already run: don't run it again for this email).`, "", accountText);
   else if (email && accountError) L.push(`The account lookup for ${email} failed (${accountError}); run lookup.js yourself.`);
-  if (filesText) L.push(filesText);
+  for (const t of [jiraText, billingText, historyText, filesText]) if (t) L.push(t);
   L.push("--- END OF WHAT WAS LOOKED UP ---");
   return L.join("\n");
 }
 
-// Everything at once, capped at timeoutMs. Returns { kind, email, block, ms } or null.
-async function prefetch(text, { log = () => {}, timeoutMs = Number(process.env.PREFETCH_MAX_MS || 15000), decide, nova, lookup, capCheck } = {}) {
+// Real lookups (injected in tests).
+function realDeps() {
+  const { execFile } = require("child_process");
+  const path = require("path");
+  return {
+    jira: (key) => new Promise((resolve, reject) => execFile(process.execPath, [path.join(__dirname, "jira.js"), key], { timeout: 12000, maxBuffer: 1 << 20 }, (e, out) => (e && !out ? reject(e) : resolve(String(out || ""))))),
+    chargebee: () => require("./chargebeeClient").createChargebeeClient(),
+    hubspot: () => require("./hubspotClient").createHubspotClient(),
+  };
+}
+
+// Everything at once, capped at timeoutMs. Returns { kind, plan, email, fastLane, block, ms } or null.
+async function prefetch(text, { log = () => {}, timeoutMs = Number(process.env.PREFETCH_MAX_MS || 15000), decide, nova, lookup, capCheck, deps } = {}) {
   if (process.env.PREFETCH === "0") return null;
   const started = Date.now();
+  const D = { ...realDeps(), ...(deps || {}) };
   const L = lookup || require("./lookup");
   const novaRead = nova || L.novaRo;
   const email = customerEmail(text);
+  const keys = srchKeys(text);
   const got = {};
-  const kindP = classify(text, { decide, log, capCheck }).then((k) => { got.kind = k; });
+  const cut = (k, d) => Number(process.env[k] || d);
+  const planP = classify(text, { decide, log, capCheck }).then((p) => { got.plan = p; got.kind = p && p.kind; });
   const acctP = email
     ? L.lookupAccount(email, novaRead ? { nova: novaRead } : {}).then((r) => { got.account = r; got.accountText = L.format(r); }, (e) => { got.accountError = e.message; })
     : Promise.resolve();
-  const filesP = Promise.all([kindP, acctP]).then(async () => {
-    if (!got.kind || got.kind.type !== "files" || !got.account || !novaRead) return;
-    got.filesText = renderFiles(await recentFiles(got.account, novaRead));
-  }).catch((e) => log(`prefetch: recent files failed: ${e.message}`));
+  const jiraP = keys.length
+    ? Promise.all(keys.map((k) => D.jira(k).then((o) => o.trim().slice(0, 1500), (e) => `${k}: lookup failed (${e.message})`)))
+      .then((outs) => { got.jiraText = ["", "JIRA (jira.js, with production deploy status):", ...outs].join("\n"); })
+    : Promise.resolve();
+  // What the plan asks for, once the plan and the account are both in.
+  const followP = Promise.all([planP, acctP]).then(() => {
+    const p = got.plan || {};
+    const tasks = [];
+    if (got.kind && got.kind.type === "files" && got.account && novaRead) {
+      tasks.push(recentFiles(got.account, novaRead).then((r) => { got.filesText = renderFiles(r); }, (e) => log(`prefetch: recent files failed: ${e.message}`)));
+    }
+    const b = got.account && got.account.billing;
+    if (p.billing >= cut("PREFETCH_BILLING_MIN", 0.7) && b && b.kind === "one") {
+      tasks.push(Promise.resolve().then(() => D.chargebee().recentBilling(b.customer.id)).then((r) => { got.billingText = renderBilling(r); }, (e) => log(`prefetch: billing records failed: ${e.message}`)));
+    }
+    // A HubSpot ticket fetched into the prompt already carries the contact's other threads.
+    if (p.history >= cut("PREFETCH_HISTORY_MIN", 0.8) && email && !/EARLIER EMAILS/.test(text)) {
+      tasks.push(Promise.resolve().then(() => D.hubspot().contactHistoryByEmail(email, { limit: 12 })).then((r) => { got.historyText = renderHistory(r); }, (e) => log(`prefetch: email history failed: ${e.message}`)));
+    }
+    return Promise.all(tasks);
+  });
   let timer;
-  await Promise.race([filesP, new Promise((r) => { timer = setTimeout(r, timeoutMs); })]);
+  await Promise.race([Promise.all([followP, jiraP]), new Promise((r) => { timer = setTimeout(r, timeoutMs); })]);
   clearTimeout(timer);
   if (email && !got.accountText && !got.accountError) got.accountError = `not back within ${Math.round(timeoutMs / 1000)}s`;
   // 0.7: on 49 past requests, 42 of the 44 typed at 0.7+ matched a hand label (2026-10-14).
-  const minConfidence = Number(process.env.PREFETCH_TYPE_MIN || 0.7);
-  if (!got.kind && !email) return null;
+  const minConfidence = cut("PREFETCH_TYPE_MIN", 0.7);
+  if (!got.kind && !email && !got.jiraText) return null;
   const ms = Date.now() - started;
-  log(`prefetch: type ${got.kind ? `${got.kind.type} ${Math.round(got.kind.confidence * 100)}%` : "unknown"}${email ? `, account ${got.accountText ? "looked up" : "failed"}` : ", no customer email"}${got.filesText ? ", recent files" : ""} in ${(ms / 1000).toFixed(1)}s`);
-  rememberType(got.kind, ms);
-  return { kind: got.kind || null, email, ms, block: render({ kind: got.kind, minConfidence, email, accountText: got.accountText, accountError: got.accountError, filesText: got.filesText }) };
+  const p = got.plan || {};
+  // The fast lane needs Jev to be sure the record answers it, and the record itself.
+  const fastLane = p.lookupOnly >= cut("FAST_LANE_MIN", 0.85) && Boolean(email && got.accountText) && !keys.length;
+  const fetched = [got.accountText && "account", got.jiraText && "jira", got.billingText && "billing", got.historyText && "emails", got.filesText && "files"].filter(Boolean);
+  log(`prefetch: type ${got.kind ? `${got.kind.type} ${Math.round(got.kind.confidence * 100)}%` : "unknown"} · plan lookupOnly ${fmtP(p.lookupOnly)} billing ${fmtP(p.billing)} history ${fmtP(p.history)} · fetched ${fetched.join(", ") || "nothing"}${fastLane ? " · FAST LANE" : ""} in ${(ms / 1000).toFixed(1)}s`);
+  rememberType(got.kind, p, ms);
+  return {
+    kind: got.kind || null, plan: got.plan || null, email, ms, fastLane, accountText: got.accountText || null, account: got.account || null,
+    block: render({ kind: got.kind, plan: got.plan, minConfidence, email, accountText: got.accountText, accountError: got.accountError, filesText: got.filesText, jiraText: got.jiraText, billingText: got.billingText, historyText: got.historyText }),
+  };
 }
+const fmtP = (x) => (x == null ? "-" : `${Math.round(x * 100)}%`);
 
-// Keep the type with the run's usage row, so speed can be re-measured per type later.
-function rememberType(kind, ms) {
+// Keep the type and plan with the run's usage row, so speed can be re-measured per type later.
+function rememberType(kind, plan, ms) {
   const usageId = Number(process.env.MIODA_USAGE_ID || 0);
   if (!usageId || !kind) return;
   try {
     const path = require("path");
     const store = require("./store").createStore(process.env.STORE_PATH || path.join(__dirname, "..", "data", "state.db"));
-    try { store.setMeta(`itype:uid:${usageId}`, JSON.stringify({ type: kind.type, confidence: kind.confidence, ms })); } finally { store.close(); }
+    try { store.setMeta(`itype:uid:${usageId}`, JSON.stringify({ type: kind.type, confidence: kind.confidence, lookupOnly: plan.lookupOnly ?? null, billing: plan.billing ?? null, history: plan.history ?? null, ms })); } finally { store.close(); }
   } catch { /* best effort */ }
 }
 
@@ -182,4 +263,4 @@ function statusLine(r) {
   return `🧭 ${t ? `Looks like: ${t}` : "Type: general"}${r.email ? " · account looked up" : ""}`;
 }
 
-module.exports = { prefetch, classify, requestState, customerEmail, readKind, render, renderFiles, recentFiles, statusLine, TYPES, ROWS, QUESTION };
+module.exports = { prefetch, classify, requestState, customerEmail, srchKeys, readKind, readPlan, render, renderFiles, renderBilling, renderHistory, recentFiles, statusLine, TYPES, ROWS, QUESTION, PLAN };

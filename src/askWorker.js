@@ -86,6 +86,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
   try {
     let capturedSession = null;
     let usedTier = null;
+    let fastLane = null; // set when the answer came from the account lookup (src/fastLane.js)
     const toolTally = {};
     const onProgress = (a) => { if (a !== steps[steps.length - 1]) steps.push(a); };
     const onFallback = (t) => { usedTier = t; };
@@ -102,13 +103,15 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
       onSessionId: (sid) => { capturedSession = sid; },
       onFallback, onTool, onEvidence: evidence.onEvidence,
       videoFiles, onVideo: (b) => { videoSeen = b; },
+      onFastLane: (q) => { fastLane = q; },
     });
     // Codex second opinion on first-invoke answers, gated by the measure (reviewGate.js);
     // a clean answer adds no delay. Builds/repros are never reviewed (a revision would
     // re-run the build), nor are follow-up modes. A dispute RESUMES this claude session
     // with the critique, so the revision has everything it already checked in context.
     const REVIEWABLE = new Set(["answer", "chat", "community"]);
-    const reviewed = REVIEWABLE.has(mode) ? await runReviewLoop({
+    // A fast-lane answer is a value read off the account record: nothing for Codex to check.
+    const reviewed = REVIEWABLE.has(mode) && !fastLane ? await runReviewLoop({
       mode: "quick",
       question: prompt + videoSeen,
       answer: firstAnswer,
@@ -141,7 +144,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
     usage.finish(usageId, {
       status: "ok",
       duration_ms: Date.now() - usageStart,
-      model: usedTier ? usedTier.model : (process.env.MIOVA_MODEL || "sonnet"),
+      model: fastLane ? "fast-lane" : usedTier ? usedTier.model : (process.env.MIOVA_MODEL || "sonnet"),
       fallback_tier: usedTier ? usedTier.n : null,
     });
     if (usageId && Object.keys(toolTally).length) { try { const s = openStore(); s.setMeta("tools:uid:" + usageId, JSON.stringify(toolTally)); s.close(); } catch (e) { log("tools store failed: " + e.message); } }

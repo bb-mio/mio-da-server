@@ -47,6 +47,18 @@ function createChargebeeClient({ apiKey, site } = {}) {
   async function getSubscriptions(cid) {
     return ((await get("subscriptions", { "customer_id[is]": cid, limit: 10 })).list || []).map((x) => x.subscription);
   }
+  // Recent invoices and credit notes (refunds), newest first: "was I charged twice", "did the
+  // refund go through" (prefetch.js fetches this when Jev says a request needs billing records).
+  async function recentBilling(cid, { invoices = 6, credits = 5 } = {}) {
+    const [inv, cn] = await Promise.all([
+      get("invoices", { "customer_id[is]": cid, limit: invoices, "sort_by[desc]": "date" }),
+      get("credit_notes", { "customer_id[is]": cid, limit: credits, "sort_by[desc]": "date" }).catch(() => ({ list: [] })),
+    ]);
+    return {
+      invoices: (inv.list || []).map(({ invoice: i }) => ({ id: i.id, date: i.date, total: (i.total || 0) / 100, paid: (i.amount_paid || 0) / 100, due: (i.amount_due || 0) / 100, status: i.status, currency: i.currency_code, dunning: i.dunning_status || null })),
+      credits: (cn.list || []).map(({ credit_note: c }) => ({ id: c.id, date: c.date, total: (c.total || 0) / 100, refunded: (c.amount_refunded || 0) / 100, status: c.status, reason: c.create_reason_code || "", currency: c.currency_code, invoice: c.reference_invoice_id || null })),
+    };
+  }
   // Total spend = every PAID invoice combined (paginated across all pages).
   async function paidInvoiceTotal(cid) {
     let offset, cents = 0, pages = 0;
@@ -106,7 +118,7 @@ function createChargebeeClient({ apiKey, site } = {}) {
     catch { return null; }
   }
 
-  return { lookup, summarize, findCustomersByEmail, getCustomer, isCustomer, consoleUrl, site };
+  return { lookup, summarize, findCustomersByEmail, getCustomer, isCustomer, consoleUrl, site, recentBilling };
 }
 
 module.exports = { createChargebeeClient, summarizeSub, DEFAULT_SITE };

@@ -49,7 +49,14 @@ const fakeLookup = (delay = 10) => ({
 });
 const fileRow = (id, title, up, tc) => ({ fields: [["id", id], ["title", title], ["status_upload", up], ["status_transcode", tc], ["status_transcription", null], ["created_at", "2026-10-14 10:00:00"]].map(([attribute, value]) => ({ attribute, value })) });
 const nova = async (p) => { assert.match(p, /viaResource=teams&viaResourceId=7&/); return { resources: [fileRow(1, "Call recording", "media_uploading", null), fileRow(2, "Intro", "media_processed", "transcoding_processed"), fileRow(3, "From Vimeo", null, null)] }; };
-const decideAs = (choice, p = 0.88) => async (state, q) => { assert.ok(q.kind && q.kind.criteria.files); assert.doesNotMatch(state, /@/); return { kind: { choice, probabilities: { [choice]: p } } }; };
+const decideAs = (choice, p = 0.88, plan = {}) => async (state, q) => {
+  assert.ok(q.kind && q.kind.criteria.files);
+  for (const k of ["lookup_only", "billing", "history"]) assert.equal(q[k].type, "noul", `plan question ${k}`);
+  assert.doesNotMatch(state, /@/);
+  const a = { kind: { choice, probabilities: { [choice]: p } } };
+  for (const [k, v] of Object.entries(plan)) a[k] = { noul: v };
+  return a;
+};
 const capOk = () => true;
 
 test("prefetch: files type brings the account and the recent files, flagging unprocessed ones", async () => {
@@ -95,4 +102,54 @@ test("prefetch respects the daily cap (no Jev call past it)", async () => {
   const r = await prefetch("how do I post?", { decide: async () => { called = true; return null; }, capCheck: () => false });
   assert.equal(called, false);
   assert.equal(r, null);
+});
+
+// --- tool plan + fast lane (2026-10-16) ---
+const { srchKeys, readPlan } = require("./prefetch");
+const acctWithBilling = (delay = 10) => ({
+  lookupAccount: async (email) => { await new Promise((r) => setTimeout(r, delay)); return { email, teamHubs: [], billing: { kind: "one", customer: { id: "cus_1" } } }; },
+  format: (r) => `Account lookup for ${r.email}: fake`,
+});
+
+test("srchKeys and readPlan", () => {
+  assert.deepEqual(srchKeys("has SRCH-7674 shipped? also SRCH-7674 and SRCH-1, MIO-5"), ["SRCH-7674", "SRCH-1"]);
+  assert.deepEqual(readPlan({ kind: { choice: "billing", probabilities: { billing: 0.9 } }, lookup_only: { noul: 0.2 }, billing: { noul: 0.95 } }),
+    { kind: { type: "billing", confidence: 0.9, probs: { billing: 0.9 } }, lookupOnly: 0.2, billing: 0.95, history: null });
+});
+
+test("fast lane: only when Jev is sure, the account came back, and no SRCH key is involved", async () => {
+  const yes = await prefetch("is jo@studio.com on Scale?", { decide: decideAs("billing", 0.9, { lookup_only: 0.93 }), lookup: fakeLookup(), capCheck: capOk });
+  assert.equal(yes.fastLane, true);
+  assert.match(yes.accountText, /Account lookup for jo@studio\.com/);
+  const unsure = await prefetch("is jo@studio.com on Scale?", { decide: decideAs("billing", 0.9, { lookup_only: 0.6 }), lookup: fakeLookup(), capCheck: capOk });
+  assert.equal(unsure.fastLane, false);
+  const jira = await prefetch("is jo@studio.com affected by SRCH-7674?", { decide: decideAs("other", 0.9, { lookup_only: 0.95 }), lookup: fakeLookup(), capCheck: capOk, deps: { jira: async (k) => `${k} [Closed]` } });
+  assert.equal(jira.fastLane, false);
+  const failed = await prefetch("is jo@studio.com on Scale?", { decide: decideAs("billing", 0.9, { lookup_only: 0.95 }), lookup: { lookupAccount: async () => { throw new Error("Nova down"); }, format: () => "" }, capCheck: capOk });
+  assert.equal(failed.fastLane, false);
+});
+
+test("the plan pulls billing records and email history only when Jev asks for them", async () => {
+  const calls = [];
+  const deps = {
+    chargebee: () => ({ recentBilling: async (id) => { calls.push(`cb:${id}`); return { invoices: [{ id: "inv_9", date: 1791800000, total: 219, currency: "USD", status: "paid" }], credits: [{ id: "cn_1", date: 1791900000, total: 49, refunded: 49, status: "refunded", reason: "Product Unsatisfactory", invoice: "inv_8" }] }; } }),
+    hubspot: () => ({ contactHistoryByEmail: async (e) => { calls.push(`hs:${e}`); return { found: true, emails: [{ ts: Date.parse("2026-09-01"), direction: "INCOMING_EMAIL", subject: "Cancel please", text: "Please cancel my plan" }] }; } }),
+  };
+  const r = await prefetch("jo@studio.com says she was refunded twice", { decide: decideAs("billing", 0.9, { billing: 0.92, history: 0.81, lookup_only: 0.1 }), lookup: acctWithBilling(), capCheck: capOk, deps });
+  assert.deepEqual(calls.sort(), ["cb:cus_1", "hs:jo@studio.com"]);
+  assert.match(r.block, /Also fetched because the request needs them: billing records \(Jev 92%\), earlier emails \(Jev 81%\)/);
+  assert.match(r.block, /invoice inv_9 2026-10-1\d: 219 USD · paid/);
+  assert.match(r.block, /credit note cn_1 .*refunded 49 · Product Unsatisfactory · for invoice inv_8/);
+  assert.match(r.block, /2026-09-01 from them · "Cancel please": Please cancel my plan/);
+  calls.length = 0;
+  await prefetch("what plan is jo@studio.com on?", { decide: decideAs("billing", 0.9, { billing: 0.3, history: 0.2 }), lookup: acctWithBilling(), capCheck: capOk, deps });
+  assert.deepEqual(calls, []);
+  await prefetch("jo@studio.com refund. THIS CONTACT'S EARLIER EMAILS (OTHER threads): ...", { decide: decideAs("billing", 0.9, { history: 0.95 }), lookup: acctWithBilling(), capCheck: capOk, deps });
+  assert.deepEqual(calls, [], "a ticket that already carries the history isn't fetched twice");
+});
+
+test("a SRCH key gets its Jira status and deploy line, even with no email", async () => {
+  const r = await prefetch("has SRCH-7674 been resolved?", { decide: decideAs("other", 0.9), capCheck: capOk, deps: { jira: async (k) => `● ${k} [Closed]\nProduction deploy (deploy watch): LIVE, shipped in #962` } });
+  assert.match(r.block, /JIRA \(jira\.js, with production deploy status\):\n● SRCH-7674 \[Closed\]\nProduction deploy/);
+  assert.equal(r.fastLane, false);
 });

@@ -499,7 +499,7 @@ function killTree(child) {
 
 // One claude spawn. Rejects with a `.stalled` error if no output arrives for
 // STALL_MS (a hung first response) so the caller can retry.
-function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thinkTokens = MAX_THINKING, model = MODEL, stallMs = STALL_MS, resume, onSessionId, onTool, onEvidence, cwd, effort = process.env.MIOVA_EFFORT, configDir = process.env.MIOVA_CLAUDE_CONFIG_DIR, zapier = "off", devOnly = false } = {}) {
+function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thinkTokens = MAX_THINKING, model = MODEL, stallMs = STALL_MS, resume, onSessionId, onTool, onEvidence, cwd, extraArgs = [], effort = process.env.MIOVA_EFFORT, configDir = process.env.MIOVA_CLAUDE_CONFIG_DIR, zapier = "off", devOnly = false } = {}) {
   const { spawn } = require("child_process");
   return new Promise((resolve, reject) => {
     // Resume a prior claude session (a Slack thread's ongoing chat) when given an
@@ -514,7 +514,7 @@ function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thin
     // and removed when the run ends. Its args go last: --disallowedTools takes a list.
     const zap = require("./zapierMcp").zapierMcpArgs(zapier);
     console.log(new Date().toISOString(), `[mioda] spawn (model=${model}${effort ? ` effort=${effort}` : ""}${configDir ? " [BACKUP account]" : ""} MAX_THINKING_TOKENS=${thinkTokens}${resume ? ` resume=${String(resume).slice(0, 8)}…` : ""}${zap.mode !== "off" ? ` zapier=${zap.mode}` : ""})`);
-    const child = spawn("claude", ["-p", ...resumeArgs, ...effortArgs, "--dangerously-skip-permissions", "--model", model, "--output-format", "stream-json", "--verbose", "--include-partial-messages", ...zap.args], {
+    const child = spawn("claude", ["-p", ...resumeArgs, ...effortArgs, "--dangerously-skip-permissions", "--model", model, "--output-format", "stream-json", "--verbose", "--include-partial-messages", ...extraArgs, ...zap.args], {
       cwd: cwd || MIOVA_DIR, shell: true, env: (() => {
         // Auth: prefer the PRIMARY account's long-lived setup-token (CLAUDE_CODE_OAUTH_TOKEN)
         // — it bypasses the launchd-unreachable keychain and has no refresh token to rotate,
@@ -771,6 +771,14 @@ async function runMioVaAsk(text, opts = {}) {
   const video = await videoBlock(text, opts);
   const pre = prefetchP ? await prefetchP : null;
   if (pre && opts.onProgress) { const s = require("./prefetch").statusLine(pre); if (s) opts.onProgress(s); }
+  // A simple account question the lookup already answers: a small model replies from the
+  // record in seconds (src/fastLane.js). If it can't, the full run below carries on.
+  const fastLane = require("./fastLane");
+  if (fastLane.eligible(pre, text)) {
+    if (opts.onProgress) opts.onProgress("⚡ Answering from the account lookup…");
+    const quick = await fastLane.answer(text, pre, { run: runMioVaRaw, model: process.env.FAST_LANE_MODEL || SONNET, log: (m) => console.log(new Date().toISOString(), "[mioda]", m) });
+    if (quick) { if (opts.onFastLane) opts.onFastLane(quick); return quick.text; }
+  }
   const run = runMioVaRaw(withLessons(buildAskPrompt(text + video + (pre ? pre.block : ""), { mode: opts.mode }), scope), { ...opts, thinkTokens, timeoutMs, model, stallMs, fallbackText: text, noFallback, cwd: contextDirFor(opts.mode), zapier, devOnly: devRun });
   if (!isExec || devRun) return run;
   // Always hand the token back, success or failure. The agent may switch teams

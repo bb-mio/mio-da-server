@@ -307,18 +307,7 @@ function createHubspotClient({ token } = {}) {
     // thread, and hand back a dated timeline so the DA can reconstruct what happened.
     try {
       if (cid) {
-        const ca = await axios.get(`https://api.hubapi.com/crm/v4/objects/contacts/${cid}/associations/emails`, auth);
-        const cids = (ca.data.results || []).map((r) => r.toObjectId).filter(Boolean).filter((i) => !ticketEmailIds.has(String(i))).slice(-30);
-        if (cids.length) {
-          const cb = await axios.post("https://api.hubapi.com/crm/v3/objects/emails/batch/read",
-            { properties: ["hs_email_subject", "hs_email_text", "hs_email_from_email", "hs_email_direction", "hs_timestamp"], inputs: cids.map((i) => ({ id: String(i) })) },
-            { headers: { ...auth.headers, "Content-Type": "application/json" }, timeout: 20000 });
-          // hs_timestamp is an ISO string (e.g. "2026-03-18T…Z"), NOT epoch — Date.parse it.
-          const parseTs = (v) => (/^\d+$/.test(v) ? Number(v) : Date.parse(v)) || 0;
-          out.contactHistory = (cb.data.results || [])
-            .map((e) => { const p = e.properties || {}; return { from: p.hs_email_from_email || "", direction: p.hs_email_direction || "", subject: p.hs_email_subject || "", text: (p.hs_email_text || "").replace(/\s+\n/g, "\n").slice(0, 900), ts: parseTs(p.hs_timestamp) }; })
-            .sort((a, b) => a.ts - b.ts);
-        }
+        out.contactHistory = await contactEmails(cid, { exclude: ticketEmailIds });
       }
     } catch {}
     // 3. resolve signed URL + download each file — images go to `screenshots` (the DA Reads them)
@@ -344,6 +333,28 @@ function createHubspotClient({ token } = {}) {
   // verbatim instead of being regenerated.
   const writeHeaders = () => ({ Authorization: `Bearer ${token}`, "Content-Type": "application/json" });
 
+  // A contact's emails across all threads, oldest first (the last `limit`), minus `exclude`.
+  async function contactEmails(cid, { exclude = new Set(), limit = 30 } = {}) {
+    const axios = require("axios");
+    const auth = { headers: { Authorization: `Bearer ${token}` }, timeout: 20000 };
+    const ca = await axios.get(`https://api.hubapi.com/crm/v4/objects/contacts/${cid}/associations/emails`, auth);
+    const ids = (ca.data.results || []).map((r) => r.toObjectId).filter(Boolean).filter((i) => !exclude.has(String(i))).slice(-limit);
+    if (!ids.length) return [];
+    const cb = await axios.post("https://api.hubapi.com/crm/v3/objects/emails/batch/read",
+      { properties: ["hs_email_subject", "hs_email_text", "hs_email_from_email", "hs_email_direction", "hs_timestamp"], inputs: ids.map((i) => ({ id: String(i) })) },
+      { headers: { ...auth.headers, "Content-Type": "application/json" }, timeout: 20000 });
+    // hs_timestamp is an ISO string (e.g. "2026-03-18T…Z"), NOT epoch — Date.parse it.
+    const parseTs = (v) => (/^\d+$/.test(v) ? Number(v) : Date.parse(v)) || 0;
+    return (cb.data.results || [])
+      .map((e) => { const p = e.properties || {}; return { from: p.hs_email_from_email || "", direction: p.hs_email_direction || "", subject: p.hs_email_subject || "", text: (p.hs_email_text || "").replace(/\s+\n/g, "\n").slice(0, 900), ts: parseTs(p.hs_timestamp) }; })
+      .sort((a, b) => a.ts - b.ts);
+  }
+  // The same history starting from an email address (prefetch.js, when Jev says a request
+  // needs the customer's earlier conversations and no ticket carried them in).
+  async function contactHistoryByEmail(email, { limit = 12 } = {}) {
+    const cid = await findContactIdByEmail(email);
+    return cid ? { found: true, contactId: cid, emails: await contactEmails(cid, { limit }) } : { found: false, emails: [] };
+  }
   async function findContactIdByEmail(email) {
     if (!token) throw new Error("HUBSPOT_TOKEN not set");
     if (!email) return null;
@@ -371,7 +382,7 @@ function createHubspotClient({ token } = {}) {
     return { id: String(r.data.id) };
   }
 
-  return { fetchRecentTickets, fetchTicketsSince, fetchTicket, getTicketEmails, fetchTicketExtras, fetchOpenTickets, fetchOwners, fetchTierAcv, findContactIdByEmail, createTicket, createNote };
+  return { fetchRecentTickets, fetchTicketsSince, fetchTicket, getTicketEmails, fetchTicketExtras, fetchOpenTickets, fetchOwners, fetchTierAcv, findContactIdByEmail, contactEmails, contactHistoryByEmail, createTicket, createNote };
 }
 
 // Association type ids, read from /crm/v4/associations/{from}/{to}/labels rather
