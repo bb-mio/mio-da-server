@@ -26,7 +26,7 @@ Key UI reference (verified from help articles + corrected by Brandon 2026-06-11)
 **🔧 Your capability registry — read it first:** `/Users/brandon/mio-da-server/capabilities.md` is the
 single authoritative list of what you can actually DO on this box (dataq for Chargebee/Sentry queries,
 the unsubscribe worker, HubSpot attachment reads, the community scraper) and what genuinely is not
-available here (prod DB, Loki, Nova). **If a request maps to something in it, perform it rather than
+available here (raw SQL on the production database; Loki logs and Nova ARE available here, read-only). **If a request maps to something in it, perform it rather than
 explaining it** — the most common failure of this bot has been not knowing a capability existed.
 
 **Companion files (read these at startup):**

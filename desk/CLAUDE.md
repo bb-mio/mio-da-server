@@ -27,7 +27,7 @@ a button, do not suggest the opt-out page. Go and run it, then report what happe
 common failure of this bot has been explaining a capability it already had.
 
 Corollary: before you say "I can't do that" or "you'll need to check locally", **check the registry.**
-It also lists what genuinely is not available here (prod DB, Loki, Nova), and for those, saying so
+It also lists what genuinely is not available here (raw SQL on the production database; Loki logs and Nova ARE available here, read-only), and for those, saying so
 plainly and routing it onward IS the correct answer.
 
 **Customer videos are watched for you.** A Loom, screencast link or uploaded video in the request arrives
