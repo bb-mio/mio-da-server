@@ -15,7 +15,8 @@
 // _WORKSPACE_ID). SANDBOX ONLY — never point a customer hub at this container.
 
 const fs = require("fs"), crypto = require("crypto"), https = require("https"), path = require("path");
-const KEY = process.env.GTM_SA_KEY || path.join(process.env.HOME || "", "mio-da-server", "secrets", "gtm-sa.json");
+// The real home folder: DA runs set HOME to a keychain-less folder (d2a39c8), where this key isn't.
+const KEY = process.env.GTM_SA_KEY || path.join(require("os").userInfo().homedir, "mio-da-server", "secrets", "gtm-sa.json");
 const ACCOUNT = process.env.GTM_ACCOUNT_ID || "6361233323";
 const CONTAINER = process.env.GTM_CONTAINER_ID || "255688374";
 const WORKSPACE = process.env.GTM_WORKSPACE_ID || "2";
