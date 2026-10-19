@@ -31,6 +31,9 @@ test("names and companies: all-caps names tidied, junk company values dropped", 
   assert.equal(wl.tidyName("MERCEDES VAN DER BERG"), "Mercedes Van Der Berg");
   assert.equal(wl.tidyName("Adam G"), "Adam G");
   assert.equal(wl.tidyName("deShawn McKay"), "deShawn McKay");
+  assert.equal(wl.joinName("Sandra", "sandra"), "Sandra");
+  assert.equal(wl.joinName("Adam", ""), "Adam");
+  assert.equal(wl.joinName("Alex", "Rivera"), "Alex Rivera");
   assert.equal(wl.realCompany("1389"), "");
   assert.equal(wl.realCompany("Lumen Ceramics"), "Lumen Ceramics");
   assert.equal(wl.realCompany(null), "");
@@ -161,6 +164,13 @@ test("first pass: parent, then cards oldest-first in its thread; tally updated; 
   assert.deepEqual(await wl.runPass(d), { posted: 0 });
   assert.equal(d.web.posts.length, 3);
   assert.equal(hs.calls[1].toISOString(), "2026-10-13T10:00:00.000Z"); // cursor minus 48h
+});
+
+test("parent tally refreshes every 5 cards during a backfill, and once at the end", async () => {
+  const list = Array.from({ length: 7 }, (_, i) => email(String(i + 1), `2026-10-14T1${i}:00:00Z`, `p${i}@x.test`, "Admin"));
+  const d = deps({ hs: fakeHs(list) });
+  await wl.runPass(d);
+  assert.deepEqual(d.web.updates.map((u) => u.blocks[1].elements[0].text.split(" ·")[0]), ["5 replies", "7 replies"]);
 });
 
 test("model down → grey unlabelled card still posts", async () => {

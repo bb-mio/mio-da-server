@@ -18,6 +18,11 @@ const esc = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").
 const clip = (s, n) => String(s || "").replace(/\s+/g, " ").trim().slice(0, n);
 // "MERCEDES NOORDEN" → "Mercedes Noorden"; mixed-case names are left exactly as typed.
 const tidyName = (s) => (/[a-z]/.test(s) || !/[A-Z]/.test(s) ? s : s.toLowerCase().replace(/(^|[\s'-])\p{L}/gu, (m) => m.toUpperCase()));
+// Some contacts have the same value in first and last name ("Sandra Sandra"): show it once.
+const joinName = (first, last) => {
+  const f = String(first || "").trim(), l = String(last || "").trim();
+  return f && l && f.toLowerCase() === l.toLowerCase() ? f : [f, l].filter(Boolean).join(" ");
+};
 // HubSpot's company field sometimes holds junk like "1389"; a real name has letters.
 const realCompany = (s) => (/\p{L}{2,}/u.test(String(s || "")) ? clip(s, 60) : "");
 
@@ -119,7 +124,7 @@ function labelPrompt({ name, company, text }) {
     "reply: the reply with the sign-off name, signature block, contact details and social links removed.",
     "  Copy the customer's words EXACTLY. Do not fix spelling, rephrase, or translate.",
     "summary: one plain English sentence (max 25 words) saying what they would hand off or want.",
-    "  Refer to the person by first name or as \"they\". Never guess he/she. No em dashes.",
+    "  Use their first name and avoid pronouns where you can. Never guess he/she. No em dashes.",
     "quote: the single most telling sentence or phrase from the reply, copied exactly, max 160 characters.",
   ].join("\n");
 }
@@ -288,7 +293,7 @@ function createWaitlistHubspot({ token = process.env.HUBSPOT_TOKEN, http = requi
 
 async function prepare(e, meta, llm) {
   const c = meta.contact || {};
-  const name = tidyName(clip([c.firstname, c.lastname].filter(Boolean).join(" ") || [e.firstname, e.lastname].filter(Boolean).join(" ") || e.from || "Unknown sender", 80));
+  const name = tidyName(clip(joinName(c.firstname, c.lastname) || joinName(e.firstname, e.lastname) || e.from || "Unknown sender", 80));
   const cleaned = stripQuoted(e.text);
   const onFile = realCompany(c.company);
   const ai = cleaned ? parseAi(await llm(labelPrompt({ name, company: onFile, text: cleaned })), cleaned) : null;
@@ -363,6 +368,8 @@ async function runPass({ hs, web, store, llm, log = () => {}, channel, start, en
       setJ("counts", counts);
       if (!newest || Date.parse(e.ts) > Date.parse(newest)) { newest = e.ts; setJ("cursor", newest); }
       posted += 1;
+      // Keep the parent's tally moving during a long backfill, not only at the end.
+      if (posted % 5 === 0) { try { await refreshParent(); } catch {} }
       if (gapMs) await sleep(gapMs);
     } catch (err) {
       const n = Number(store.getMeta(failKey) || 0) + 1;
@@ -396,7 +403,7 @@ function depsFromEnv({ store, log = () => {} }) {
 
 module.exports = {
   SUBJECT_RE, COLORS, stripQuoted, unwrap, fallbackReply, isLong, truncate, isAutoReply, normalizeLabel, colourKey,
-  tidyName, realCompany, labelPrompt, isVerbatim, parseAi, tallyLine, parentBlocks, headerLine, buildCard, modalView, fmtEt,
+  tidyName, joinName, realCompany, labelPrompt, isVerbatim, parseAi, tallyLine, parentBlocks, headerLine, buildCard, modalView, fmtEt,
   createWaitlistHubspot, prepare, pollWaitlistOnce, runPass, depsFromEnv,
 };
 
