@@ -33,7 +33,8 @@ const chargebee = { lookup: async () => ({ kind: "one", customer: { id: "Az1", n
 
 test("finds the right records only (exact email), and reads in parallel", async () => {
   const f = fakeNova(routes);
-  const r = await lookupAccount("t@x.com", { nova: f.nova, chargebee, concurrency: 6 });
+  const hubspot = { contactByEmail: async (e, props) => { assert.deepEqual(props, ["n50__mechanical___tme_mastermind"]); return { id: "77", properties: { n50__mechanical___tme_mastermind: "Purchase;Monthly" } }; } };
+  const r = await lookupAccount("t@x.com", { nova: f.nova, chargebee, hubspot, concurrency: 6 });
   assert.deepEqual(r.owners.map((o) => o.user.id), [68110]);
   assert.deepEqual(r.memberships.map((m) => m.audience.id), [1, 2]);
   assert.equal(r.reads, 8); // + the owner hub's record and prices
@@ -47,7 +48,8 @@ test("finds the right records only (exact email), and reads in parallel", async 
   assert.match(text, /hub 43438: gateway "Freedom Within Reach, LLC" · domain none · created 2025-11-13 · content 15\.1 h/);
   assert.match(text, /what THEIR members pay them \(this hub's prices, not their own plan\): Free Access \(\$0 every month, recurring\) · Old Plan \(\$29 every month, recurring, INACTIVE\)/);
   // The levels come first: Tyler is a client on Summit (a TME bundle) and a TME hub member.
-  assert.match(text, /^WHO PAYS WHOM \(computed from everything below; read this first\):\n⭐ HIGH-TIER CUSTOMER: Summit Bundle \(TME\) plan in Chargebee; TME hub member/m);
+  assert.match(text, /^WHO PAYS WHOM \(computed from everything below; read this first\):\n⭐ HIGH-TIER CUSTOMER: Summit Bundle \(TME\) plan in Chargebee; TME member \(The Membership Experience hub\); Mastermind purchase in HubSpot \(TME Mastermind: Purchase, Monthly\)/m);
+  assert.match(text, /HUBSPOT: contact 77 · TME Mastermind tags: Purchase, Monthly/);
   assert.match(text, /• AS A CLIENT, what they pay membership\.io: Summit Bundle \(TME\), monthly \(\$297\)/);
   assert.match(text, /customer Az1 Tyler/);
   assert.match(text, /subscription S1: active · summit-full-USD-Monthly \(\$297\) · next billing 2026-10-15 · 2 subscriptions on file \(latest shown\)/);
@@ -55,7 +57,7 @@ test("finds the right records only (exact email), and reads in parallel", async 
 
 test("a failed read is shown, not swallowed, and the rest still comes back", async () => {
   const f = fakeNova([[/^\/nova-api\/users\?search/, () => { throw new Error("Nova: Unauthenticated."); }], ...routes.slice(1)]);
-  const r = await lookupAccount("t@x.com", { nova: f.nova, chargebee: { lookup: async () => ({ kind: "notfound" }) } });
+  const r = await lookupAccount("t@x.com", { nova: f.nova, chargebee: { lookup: async () => ({ kind: "notfound" }) }, hubspot: null });
   const text = format(r);
   assert.match(text, /⚠️ Nova: Unauthenticated\./);
   assert.match(text, /no user account with this email/);

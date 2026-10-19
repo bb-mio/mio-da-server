@@ -355,6 +355,18 @@ function createHubspotClient({ token } = {}) {
     const cid = await findContactIdByEmail(email);
     return cid ? { found: true, contactId: cid, emails: await contactEmails(cid, { limit }) } : { found: false, emails: [] };
   }
+  // One contact's properties by email (null when there's no such contact).
+  async function contactByEmail(email, properties = []) {
+    if (!token) throw new Error("HUBSPOT_TOKEN not set");
+    const axios = require("axios");
+    const r = await axios.post(
+      "https://api.hubapi.com/crm/v3/objects/contacts/search",
+      { filterGroups: [{ filters: [{ propertyName: "email", operator: "EQ", value: String(email) }] }], properties: ["email", ...properties], limit: 1 },
+      { headers: writeHeaders(), timeout: 15000 }
+    );
+    const hit = (r.data.results || [])[0];
+    return hit ? { id: String(hit.id), properties: hit.properties || {} } : null;
+  }
   async function findContactIdByEmail(email) {
     if (!token) throw new Error("HUBSPOT_TOKEN not set");
     if (!email) return null;
@@ -382,7 +394,7 @@ function createHubspotClient({ token } = {}) {
     return { id: String(r.data.id) };
   }
 
-  return { fetchRecentTickets, fetchTicketsSince, fetchTicket, getTicketEmails, fetchTicketExtras, fetchOpenTickets, fetchOwners, fetchTierAcv, findContactIdByEmail, contactEmails, contactHistoryByEmail, createTicket, createNote };
+  return { fetchRecentTickets, fetchTicketsSince, fetchTicket, getTicketEmails, fetchTicketExtras, fetchOpenTickets, fetchOwners, fetchTierAcv, findContactIdByEmail, contactByEmail, contactEmails, contactHistoryByEmail, createTicket, createNote };
 }
 
 // Association type ids, read from /crm/v4/associations/{from}/{to}/labels rather

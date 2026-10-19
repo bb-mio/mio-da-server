@@ -4,7 +4,10 @@
 //   1. AUDIENCE / CONTACTS pay a CLIENT for access to that client's hub (the client's own
 //      Stripe prices). They are our customers' customers, and they don't pay membership.io.
 //   2. CLIENTS (our customers) pay membership.io for the platform: their Chargebee plan.
-//   3. TME, ENTERPRISE and MASTERMIND: higher-tier customers who pay large sums.
+//   3. TME, ENTERPRISE and MASTERMIND: higher-tier customers who pay large sums. TME means a
+//      member of The Membership Experience hub (hub.themembershipexperience.com), not of TME's
+//      other hubs; Mastermind means the Connect Mastermind hub or a HubSpot "TME Mastermind"
+//      Purchase tag (Brandon, 2026-10-19).
 //
 // A model reading the raw lookup once took a client hub's member prices for the customer's own
 // plan. So the levels are worked out here, in code, and shown first wherever the lookup goes
@@ -12,8 +15,8 @@
 
 // Our own teams: membership in their hubs is a relationship with us, not with a client.
 const OUR_TEAMS = { 3001: "TME", 65314: "Membership.io Team", 5482: "Mio Templates" };
-const TME_TEAM = 3001;
-const MASTERMIND_HUB = 26466; // TME's "Connect Mastermind"
+const TME_HUB = 32452; // The Membership Experience™, hub.themembershipexperience.com
+const MASTERMIND_HUB = 26466; // Connect Mastermind
 
 // Chargebee plan item ids → plain names (catalog read 2026-10-16). Billing period suffixes
 // (-USD-Monthly, -Yearly, …) are stripped first.
@@ -68,10 +71,12 @@ function levels(a) {
       if (ownHubs.has(String(h.id)) || (team.id && ownTeams.has(String(team.id)))) continue;
       const row = { hub: h.f.title || String(h.id), hubId: h.id, team: team.id || null, teamName: team.label || "?" };
       if (OUR_TEAMS[row.team]) out.ours.push({ ...row, ours: OUR_TEAMS[row.team] }); else out.audience.push(row);
-      if (Number(h.id) === MASTERMIND_HUB) out.highTier.push("Connect Mastermind member (TME)");
-      else if (Number(row.team) === TME_TEAM && !out.highTier.some((x) => /TME hub/.test(x))) out.highTier.push(`TME hub member ("${row.hub}")`);
+      if (Number(h.id) === MASTERMIND_HUB) out.highTier.push("Connect Mastermind hub member");
+      else if (Number(h.id) === TME_HUB) out.highTier.push("TME member (The Membership Experience hub)");
     }
   }
+  const tags = (a && a.crm && a.crm.mastermind) || [];
+  if (tags.includes("Purchase")) out.highTier.push(`Mastermind purchase in HubSpot (TME Mastermind: ${tags.join(", ")})`);
   return out;
 }
 
@@ -95,4 +100,4 @@ function render(a) {
   return L.join("\n");
 }
 
-module.exports = { levels, render, planName, planFamily, OUR_TEAMS, TME_TEAM, MASTERMIND_HUB };
+module.exports = { levels, render, planName, planFamily, OUR_TEAMS, TME_HUB, MASTERMIND_HUB };

@@ -53,7 +53,11 @@ function hubHash(id) {
 
 const via = (target, parent, id, rel, type) => `/nova-api/${target}?viaResource=${parent}&viaResourceId=${id}&viaRelationship=${rel}&relationshipType=${type}&perPage=50`;
 
-async function lookupAccount(email, { nova = novaRo, chargebee = null, concurrency = Number(process.env.LOOKUP_CONCURRENCY || 6) } = {}) {
+// The HubSpot property that records TME Mastermind purchases (values: Purchase, Annual, Monthly,
+// Cancelled, Paused, Ascended, Partner). "Purchase" marks a Mastermind member (Brandon, 2026-10-19).
+const MASTERMIND_PROP = "n50__mechanical___tme_mastermind";
+
+async function lookupAccount(email, { nova = novaRo, chargebee = null, hubspot, concurrency = Number(process.env.LOOKUP_CONCURRENCY || 6) } = {}) {
   const started = Date.now();
   const limit = gate(concurrency);
   let reads = 0;
@@ -62,12 +66,17 @@ async function lookupAccount(email, { nova = novaRo, chargebee = null, concurren
   const enc = encodeURIComponent(email);
   const isThem = (r) => String(r.f.email || "").toLowerCase() === email.toLowerCase();
   const cb = chargebee || (() => { try { return require("./chargebeeClient").createChargebeeClient(); } catch { return null; } })();
+  // HubSpot (Mastermind purchase tags): pass null to skip; by default only when a token is set.
+  const hs = hubspot !== undefined ? hubspot : process.env.HUBSPOT_TOKEN ? require("./hubspotClient").createHubspotClient() : null;
 
   // 1. Everything that only needs the email, at once.
-  const [users, audiences, billing] = await Promise.all([
+  const [users, audiences, billing, crm] = await Promise.all([
     soft(read(`/nova-api/users?search=${enc}&perPage=25`)),
     soft(read(`/nova-api/audiences?search=${enc}&perPage=50`)),
     cb ? cb.lookup({ email }).catch((e) => ({ kind: "error", error: e.message })) : Promise.resolve({ kind: "error", error: "Chargebee not configured" }),
+    hs ? hs.contactByEmail(email, [MASTERMIND_PROP]).then(
+      (c) => (c ? { found: true, id: c.id, mastermind: String(c.properties[MASTERMIND_PROP] || "").split(";").map((x) => x.trim()).filter(Boolean) } : { found: false, mastermind: [] }),
+      (e) => ({ error: e.message })) : Promise.resolve(null),
   ]);
   const owners = Array.isArray(users) ? users.filter(isThem) : [];
   const members = Array.isArray(audiences) ? audiences.filter(isThem) : [];
@@ -97,7 +106,7 @@ async function lookupAccount(email, { nova = novaRo, chargebee = null, concurren
   return {
     email, ms: Date.now() - started, reads,
     errors: [users, audiences].filter((x) => x && x.error).map((x) => x.error),
-    owners: ownerTeams, teamHubs, hubDetails, memberships, billing,
+    owners: ownerTeams, teamHubs, hubDetails, memberships, billing, crm,
   };
 }
 
@@ -144,6 +153,7 @@ function format(r) {
     L.push(`• ${team} · audience ${a.id} ${a.f.name || ""} · ${NOVA_UI}/audiences/${a.id}`);
     L.push(`  hubs: ${m.hubs.map(hubLine).join(" · ")}`);
   }
+  if (r.crm) L.push("", r.crm.error ? `HUBSPOT: ⚠️ ${r.crm.error}` : !r.crm.found ? "HUBSPOT: no contact with this email" : `HUBSPOT: contact ${r.crm.id} · TME Mastermind tags: ${r.crm.mastermind.length ? r.crm.mastermind.join(", ") : "none"}`);
   L.push("", "CHARGEBEE: what they pay membership.io as a client:");
   const b = r.billing || {};
   if (b.kind === "one") {

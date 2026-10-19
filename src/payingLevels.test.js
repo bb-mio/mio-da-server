@@ -44,7 +44,7 @@ test("an audience member only: pays a client, not us", () => {
 test("high tier: Enterprise or TME plans, Connect Mastermind and TME hub members", () => {
   assert.match(render({ billing: sub("enterprise-USD-Yearly", 12000), teamHubs: [], memberships: [] }), /^⭐ HIGH-TIER CUSTOMER: Enterprise plan in Chargebee\./);
   const mm = levels({ billing: sub("summit-full-USD-Monthly", 297), teamHubs: [], memberships: [{ hubs: [hub(26466, "Connect Mastermind", { label: "TME Team", id: 3001 }), hub(32452, "The Membership Experience™", { label: "TME Team", id: 3001 })] }] });
-  assert.deepEqual(mm.highTier, ["Summit Bundle (TME) plan in Chargebee", "Connect Mastermind member (TME)", 'TME hub member ("The Membership Experience™")']);
+  assert.deepEqual(mm.highTier, ["Summit Bundle (TME) plan in Chargebee", "Connect Mastermind hub member", "TME member (The Membership Experience hub)"]);
   assert.equal(mm.audience.length, 0, "TME hubs are ours, not a client's");
   assert.equal(levels({ billing: sub("scale-USD-Monthly", 219), teamHubs: [], memberships: [] }).highTier.length, 0);
 });
@@ -59,4 +59,15 @@ test("an owner who is also a member of their own hubs isn't an audience member o
   const v = levels({ billing: sub("scale-USD-Monthly", 219), teamHubs: [{ team: { id: 78049, f: {} }, hubs: [hub(61646, "Heart Language Journey")] }],
     memberships: [{ hubs: [hub(61646, "Heart Language Journey")] }, { hubs: [hub(44569, "Ideas For 2026 - Recordings", { label: "Sylvia", id: 2973 })] }] });
   assert.deepEqual(v.audience.map((x) => x.hub), ["Ideas For 2026 - Recordings"]);
+});
+
+test("TME's other hubs (summits, workshops) are ours but not high-tier; Mastermind also comes from the HubSpot tag", () => {
+  const summit = levels({ billing: sub("scale-USD-Monthly", 219), teamHubs: [], memberships: [{ hubs: [hub(45987, "The Audience To Income Summit", { label: "TME Team", id: 3001 }), hub(35648, "The Membership Workshop", { label: "TME Team", id: 3001 })] }] });
+  assert.deepEqual(summit.highTier, []);
+  assert.equal(summit.ours.length, 2);
+  const tagged = levels({ billing: { kind: "notfound" }, teamHubs: [], memberships: [], crm: { found: true, id: "9", mastermind: ["Purchase", "Annual"] } });
+  assert.deepEqual(tagged.highTier, ["Mastermind purchase in HubSpot (TME Mastermind: Purchase, Annual)"]);
+  const lapsed = render({ billing: { kind: "notfound" }, teamHubs: [], memberships: [], crm: { found: true, id: "9", mastermind: ["Purchase", "Cancelled"] } });
+  assert.match(lapsed, /^⭐ HIGH-TIER CUSTOMER: Mastermind purchase in HubSpot \(TME Mastermind: Purchase, Cancelled\)/, "Cancelled stays visible");
+  assert.deepEqual(levels({ billing: { kind: "notfound" }, teamHubs: [], memberships: [], crm: { found: true, id: "9", mastermind: ["Cancelled"] } }).highTier, []);
 });
