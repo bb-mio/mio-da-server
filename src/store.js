@@ -46,6 +46,7 @@ function createStore(file) {
   const _set = db.prepare("INSERT OR REPLACE INTO thread_map (source, id, ts) VALUES (?, ?, ?)");
   const _has = db.prepare("SELECT 1 FROM seen WHERE kind = ? AND id = ?");
   const _mark = db.prepare("INSERT OR IGNORE INTO seen (kind, id) VALUES (?, ?)");
+  const _seenIds = db.prepare("SELECT id FROM seen WHERE kind = ?");
   const _getMeta = db.prepare("SELECT value FROM meta WHERE key = ?");
   const _setMeta = db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)");
   // Spam-training signals: agents "Mark as Spam" a ticket -> its sender/domain
@@ -101,6 +102,7 @@ function createStore(file) {
     set: (source, id, ts) => { _set.run(source, id, ts); },
     has: (kind, id) => !!_has.get(kind, id),
     mark: (kind, id) => { _mark.run(kind, id); },
+    seenIds: (kind) => _seenIds.all(kind).map((r) => r.id), // e.g. every reply the waitlist thread has posted
     getMeta: (key) => { const r = _getMeta.get(key); return r ? r.value : undefined; },
     setMeta: (key, value) => { _setMeta.run(key, value); },
     addSpamSignal: (kind, value) => { if (value) _addSig.run(kind, String(value), new Date().toISOString()); },

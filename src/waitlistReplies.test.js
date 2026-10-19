@@ -112,12 +112,13 @@ test("unlabelled card (model down): grey, no label, no summary; follow-up marked
 
 test("parent shows the colour key and the tally", () => {
   const b = wl.parentBlocks({ total: 3, feedback: 1, interested: 1, feature: 1, none: 0 }, new Date("2026-10-19T20:12:00Z"));
-  assert.deepEqual(b.map((x) => x.type), ["section", "rich_text", "section", "context"]);
+  assert.deepEqual(b.map((x) => x.type), ["section", "rich_text", "section", "context", "context"]);
   const runs = b[1].elements[0].elements[0];
   assert.equal(runs.text, "Runs from Oct 20, 2026 to Jan 31, 2027:");
   assert.deepEqual(runs.style, { italic: true, underline: true });
   assert.match(b[2].text.text, /^Colour key: :large_blue_square: feedback {3}:large_green_square: interested {3}:large_yellow_square: feature request$/);
-  assert.equal(b[3].elements[0].text, "3 replies · 1 feedback · 1 interested · 1 feature request · updated Oct 19, 4:12 PM ET");
+  assert.equal(b[4].elements[0].text, "3 replies · 1 feedback · 1 interested · 1 feature request · updated Oct 19, 4:12 PM ET");
+  assert.match(b[3].elements[0].text, /^Mention @DA in this thread: `stop` pauses it · `start` resumes it · `tally this up` for the counts/);
 });
 
 test("modal shows the full reply and a link button to the ticket", () => {
@@ -138,14 +139,16 @@ test("auto-replies are recognised; real answers are not", () => {
 
 function memStore() {
   const seen = new Set(), meta = new Map();
-  return { has: (k, id) => seen.has(`${k}|${id}`), mark: (k, id) => seen.add(`${k}|${id}`), getMeta: (k) => meta.get(k), setMeta: (k, v) => meta.set(k, v), meta };
+  return { has: (k, id) => seen.has(`${k}|${id}`), mark: (k, id) => seen.add(`${k}|${id}`), getMeta: (k) => meta.get(k), setMeta: (k, v) => meta.set(k, v), meta,
+    seenIds: (k) => [...seen].filter((x) => x.startsWith(`${k}|`)).map((x) => x.slice(k.length + 1)) };
 }
 function fakeWeb() {
-  const posts = [], updates = [];
+  const posts = [], updates = [], deletes = [];
   let n = 0;
-  return { posts, updates, chat: {
+  return { posts, updates, deletes, auth: { test: async () => ({ user_id: "UBOT" }) }, chat: {
     postMessage: async (m) => { posts.push(m); return { ts: `t${++n}`, channel: m.channel.startsWith("U") ? "D123" : m.channel }; },
     update: async (m) => { updates.push(m); },
+    delete: async (m) => { deletes.push(m); },
   } };
 }
 const email = (id, ts, from, text, subject = "Re: You’re in…") => ({ id, ts, from, text, subject, firstname: "", lastname: "" });
@@ -172,7 +175,7 @@ test("first pass: parent, then cards oldest-first in its thread; tally updated; 
   assert.equal(c1.attachments[0].blocks[1].text.text, '>"Admin"');
   assert.match(c2.attachments[0].blocks[0].text.text, /_feature request_ · _follow-up_$/);
   assert.equal(d.web.updates.length, 1);
-  assert.match(d.web.updates[0].blocks[3].elements[0].text, /^2 replies · 1 feedback · 0 interested · 1 feature request/);
+  assert.match(d.web.updates[0].blocks.at(-1).elements[0].text, /^2 replies · 1 feedback · 0 interested · 1 feature request/);
   assert.equal(JSON.parse(d.store.getMeta("waitlist:full:2")).ticketId, "T2");
   assert.deepEqual(await wl.runPass(d), { posted: 0 });
   assert.equal(d.web.posts.length, 3);
@@ -183,14 +186,14 @@ test("parent tally refreshes every 5 cards during a backfill, and once at the en
   const list = Array.from({ length: 7 }, (_, i) => email(String(i + 1), `2026-10-14T1${i}:00:00Z`, `p${i}@x.test`, "Admin"));
   const d = deps({ hs: fakeHs(list) });
   await wl.runPass(d);
-  assert.deepEqual(d.web.updates.map((u) => u.blocks[3].elements[0].text.split(" ·")[0]), ["5 replies", "7 replies"]);
+  assert.deepEqual(d.web.updates.map((u) => u.blocks.at(-1).elements[0].text.split(" ·")[0]), ["5 replies", "7 replies"]);
 });
 
 test("model down → grey unlabelled card still posts", async () => {
   const d = deps({ hs: fakeHs([email("1", "2026-10-14T10:00:00Z", "a@x.test", "Admin")]), llm: async () => null });
   await wl.runPass(d);
   assert.equal(d.web.posts[1].attachments[0].color, wl.COLORS.none);
-  assert.match(d.web.updates[0].blocks[3].elements[0].text, /1 unlabelled/);
+  assert.match(d.web.updates[0].blocks.at(-1).elements[0].text, /1 unlabelled/);
 });
 
 test("a failing email is retried next poll and DMs once after 3 failures", async () => {
@@ -229,4 +232,100 @@ test("overlapping ticks never run two passes at once", async () => {
   assert.deepEqual(await wl.pollWaitlistOnce(d), { skipped: "running" });
   release();
   assert.deepEqual(await first, { posted: 0 });
+});
+
+
+// ── Thread commands ────────────────────────────────────────────────────────────
+
+test("commands: stop / start / tally / help, everything else is a question", () => {
+  assert.deepEqual(wl.parseCommand("STOP"), { cmd: "stop" });
+  assert.deepEqual(wl.parseCommand("pause please"), { cmd: "stop" });
+  assert.deepEqual(wl.parseCommand("Start!"), { cmd: "start" });
+  assert.deepEqual(wl.parseCommand("resume"), { cmd: "start" });
+  assert.deepEqual(wl.parseCommand("Tally this up"), { cmd: "tally" });
+  assert.deepEqual(wl.parseCommand(""), { cmd: "help" });
+  assert.deepEqual(wl.parseCommand("Give us the most common feedback"), { cmd: "ask", question: "Give us the most common feedback" });
+  assert.deepEqual(wl.parseCommand("what made people stop using zapier?"), { cmd: "ask", question: "what made people stop using zapier?" });
+});
+
+test("parent shows the paused state and the bot's real mention", () => {
+  const b = wl.parentBlocks({ total: 1, feedback: 1, interested: 0, feature: 0, none: 0 }, new Date("2026-10-20T14:00:00Z"), { bot: "UBOT", paused: { by: "UAND", at: "2026-10-20T13:00:00Z" } });
+  assert.match(b[3].elements[0].text, /^Mention <@UBOT> in this thread/);
+  assert.match(b[4].elements[0].text, /^:double_vertical_bar: \*Paused\* by <@UAND> since Oct 20, 9:00 AM ET · 1 reply/);
+  const closed = wl.parentBlocks({ total: 1, feedback: 1, interested: 0, feature: 0, none: 0 }, new Date(), { closed: true, bot: "UBOT" });
+  assert.match(closed[3].elements[0].text, /^Ask <@UBOT> in this thread for `tally this up`/);
+});
+
+async function liveThread(list = [email("1", "2026-10-14T10:00:00Z", "a@x.test", "Admin"), email("2", "2026-10-15T10:00:00Z", "b@x.test", "Fix my schedule please")]) {
+  const d = deps({ hs: fakeHs(list), channel: "C01KAP77MSN" });
+  await wl.runPass(d);
+  return d;
+}
+const mention = (d, text, over = {}) => wl.handleMention({ web: d.web, store: d.store, channel: "C01KAP77MSN", threadTs: "t1", user: "UAND", text, end: d.end, now: d.now, ...over });
+
+test("mentions outside the waitlist thread are left to the normal DA flow", async () => {
+  const d = await liveThread();
+  assert.equal(await mention(d, "stop", { threadTs: "999.1" }), false);
+  assert.equal(await mention(d, "stop", { threadTs: undefined }), false);
+  assert.equal(await mention(d, "stop", { channel: "COTHER" }), false);
+});
+
+test("@DA stop pauses (poll posts nothing), @DA start resumes and posts the backlog", async () => {
+  const d = await liveThread();
+  assert.equal(await mention(d, "stop"), true);
+  assert.match(d.web.posts.at(-1).text, /^:double_vertical_bar: Paused by <@UAND>\./);
+  assert.match(d.web.updates.at(-1).blocks.at(-1).elements[0].text, /\*Paused\* by <@UAND>/);
+  await mention(d, "stop");
+  assert.match(d.web.posts.at(-1).text, /^Already paused by <@UAND>/);
+  d.hs = fakeHs([email("1", "2026-10-14T10:00:00Z", "a@x.test", "Admin"), email("3", "2026-10-16T10:00:00Z", "c@x.test", "Admin")]);
+  assert.deepEqual(await wl.runPass(d), { skipped: "paused" });
+  await mention(d, "start");
+  assert.match(d.web.posts.at(-1).text, /^:arrow_forward: Resumed by <@UAND>\./);
+  assert.deepEqual(await wl.runPass(d), { posted: 1 });
+  await mention(d, "start");
+  assert.match(d.web.posts.at(-1).text, /^It's already running/);
+});
+
+test("@DA tally this up answers from the exact counts, no model call", async () => {
+  const d = await liveThread();
+  await mention(d, "Tally this up", { surveyLlm: async () => { throw new Error("should not be called"); } });
+  assert.equal(d.web.posts.at(-1).text, "*Tally: 2 replies*\n:large_blue_square: feedback: 1 (50%)\n:large_green_square: interested: 0 (0%)\n:large_yellow_square: feature request: 1 (50%)");
+});
+
+test("@DA <question> surveys every stored reply with the exact totals; status message removed", async () => {
+  const d = await liveThread();
+  let prompt = "";
+  await mention(d, "Give us the most common feedback", { surveyLlm: async (p) => { prompt = p; return "**Admin work** — about 1 reply"; } });
+  assert.match(prompt, /A teammate in Slack asked: "Give us the most common feedback"/);
+  assert.match(prompt, /total 2, feedback 1, interested 0, feature request 1/);
+  assert.match(prompt, /1\. \[feedback\] Alex 1: Admin/);
+  assert.match(prompt, /2\. \[feature request\] Alex 2: Fix my schedule please/);
+  const last = d.web.posts.at(-1);
+  assert.equal(last.blocks[0].text.text, "*Admin work* — about 1 reply\n\n_Based on 2 replies in this thread._");
+  assert.match(d.web.posts.at(-2).text, /^:hourglass_flowing_sand: Reading all 2 replies…$/);
+  assert.equal(d.web.deletes.length, 1);
+});
+
+test("survey falls back to the tally when the model doesn't answer", async () => {
+  const d = await liveThread();
+  await mention(d, "what do people hate most?", { surveyLlm: async () => null });
+  assert.match(d.web.posts.at(-1).blocks[0].text.text, /^\*Tally: 2 replies\*[\s\S]*the model didn't answer/);
+});
+
+test("replies posted before records existed are read back from their card header", () => {
+  const store = memStore();
+  store.mark("waitlist:C1", "9");
+  store.setMeta("waitlist:full:9", JSON.stringify({ header: "*Jo &amp; Co* (Lumen) — _interested / feature request_ · _follow-up_", reply: "More please", ticketId: "T9" }));
+  store.mark("waitlist:C1", "10"); // an auto-reply: marked seen, never posted
+  assert.deepEqual(wl.loadRecords(store, "C1"), [{ id: "9", name: "Jo & Co", company: "Lumen", label: "interested / feature request", reply: "More please", ticketId: "T9" }]);
+});
+
+test("the live parent re-renders once after a layout change", async () => {
+  const d = await liveThread();
+  d.store.setMeta("waitlist:C01KAP77MSN:parentVersion", JSON.stringify("1"));
+  const before = d.web.updates.length;
+  await wl.runPass(d);
+  await wl.runPass(d);
+  assert.equal(d.web.updates.length, before + 1);
+  assert.equal(JSON.parse(d.store.getMeta("waitlist:C01KAP77MSN:parentVersion")), wl.PARENT_VERSION);
 });

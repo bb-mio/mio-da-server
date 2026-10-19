@@ -1106,6 +1106,12 @@ async function main() {
           const effectiveAsk = ask || forwarded;
           const channel = event.channel;
           const rootTs = event.thread_ts || event.ts;
+          // V3 waitlist thread: "@DA stop | start | tally this up | <question>" belongs to the
+          // waitlist module (src/waitlistReplies.js), not the support-request flow below.
+          if (event.thread_ts && !fromAllowedBot) {
+            const wl = require("./waitlistReplies");
+            if (await wl.handleMention({ ...wl.depsFromEnv({ store, log }), web: client, channel, threadTs: event.thread_ts, user: event.user, text: effectiveAsk })) return;
+          }
           // Guest-accessible channels (DA_EPHEMERAL_CHANNELS): a single-channel guest can't
           // DM the DA, so they @mention it here — but answers must stay PRIVATE to the asker.
           // Reply ephemerally ("Only visible to you"); the worker renders actions as text.
