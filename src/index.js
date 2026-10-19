@@ -1280,6 +1280,17 @@ async function main() {
         } catch (e) { log("show_body error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
 
+      // V3 waitlist "Show more" -> the full cleaned reply in a modal (src/waitlistReplies.js).
+      boltApp.action("waitlist_show_more", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const raw = store.getMeta && store.getMeta(`waitlist:full:${body.actions[0].value}`);
+          await client.views.open({ trigger_id: body.trigger_id, view: require("./waitlistReplies").modalView(raw ? JSON.parse(raw) : null) });
+        } catch (e) { log("waitlist_show_more error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+      // The modal's "Open ticket in HubSpot" is a link button; Slack still sends a payload to ack.
+      boltApp.action("waitlist_open_ticket", async ({ ack }) => { await ack(); });
+
       // "Show full findings" → open a modal with the complete engineer investigation
       // (stored in meta by the engineer worker when it's too long for the thread).
       boltApp.action("show_findings", async ({ ack, body, client }) => {
@@ -2131,6 +2142,13 @@ async function main() {
         } catch (e) {
           log("bug report poll error:", e.message);
         }
+      }
+      // V3 waitlist replies -> one Slack thread (src/waitlistReplies.js). Deliberately NOT
+      // awaited: the first-run backfill takes ~15 min and must not hold up the other polls.
+      // Its own in-flight guard stops overlapping ticks from double-posting.
+      if (process.env.WAITLIST_REPLIES !== "0" && process.env.WAITLIST_CHANNEL) {
+        const wl = require("./waitlistReplies");
+        wl.pollWaitlistOnce(wl.depsFromEnv({ store, log })).catch((e) => log("waitlist poll error:", e.message));
       }
     }
   };

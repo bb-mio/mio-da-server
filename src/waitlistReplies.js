@@ -1,0 +1,426 @@
+// V3 waitlist replies → one Slack thread (docs/plans/2026-10-19-waitlist-replies-design.md).
+// Replies to the "You're in…" waitlist email land in HubSpot as incoming emails with subject
+// "Re: You’re in…". Each poll searches those emails, cleans each reply, labels it with one small
+// model call, and posts a coloured card as a reply under ONE parent message. Read-only on HubSpot.
+// Runs until WAITLIST_END (end of Jan 31 2027 ET), then leaves a closing note and goes idle.
+
+const API = "https://api.hubapi.com";
+const PORTAL_ID = process.env.HUBSPOT_PORTAL_ID || "23365482";
+const ticketUrl = (id) => `https://app.hubspot.com/contacts/${PORTAL_ID}/record/0-5/${id}`;
+
+// Bar colours match Slack's own :large_blue_square: / green / yellow so the parent's key reads true.
+const COLORS = { feedback: "#55ACEE", interested: "#78B159", feature: "#FDCB58", none: "#9A9B9E" };
+const LABELS = ["feedback", "interested", "feature request"];
+const LONG_CHARS = 180; // "over 2 lines" in a thread pane, roughly
+const SUBJECT_RE = /^\s*(?:(?:re|aw|sv|antw|odp|rif|vs|r)\s*:\s*)+you['’`]?re\s+in\b/i;
+
+const esc = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const clip = (s, n) => String(s || "").replace(/\s+/g, " ").trim().slice(0, n);
+// "MERCEDES NOORDEN" → "Mercedes Noorden"; mixed-case names are left exactly as typed.
+const tidyName = (s) => (/[a-z]/.test(s) || !/[A-Z]/.test(s) ? s : s.toLowerCase().replace(/(^|[\s'-])\p{L}/gu, (m) => m.toUpperCase()));
+// HubSpot's company field sometimes holds junk like "1389"; a real name has letters.
+const realCompany = (s) => (/\p{L}{2,}/u.test(String(s || "")) ? clip(s, 60) : "");
+
+// ── Cleanup ────────────────────────────────────────────────────────────────────
+
+// Cut the quoted original email and phone/Outlook footers. Keeps everything the customer wrote
+// above the quote (a forwarded story like "copied below for reference" stays in).
+function stripQuoted(text) {
+  let t = String(text || "").replace(/\r\n?/g, "\n").replace(/[ ͏​ ]/g, " ");
+  const cuts = [
+    t.search(/^[ \t]*On\b.{0,200}(?:\n.{0,200})?\bwrote:[ \t]*$/m), // may wrap onto a 2nd line
+    t.search(/^[ \t]*Le .{0,200}a écrit ?:[ \t]*$/m),
+    t.search(/^[ \t]*Am .{0,200}schrieb.{0,100}:[ \t]*$/m),
+    t.search(/^[ \t]*Op .{0,200}schreef.{0,100}:[ \t]*$/m),
+    t.search(/^[ \t]*-{2,}[ \t]*Original Message[ \t]*-{2,}/mi),
+    t.search(/^[ \t]*_{10,}[ \t]*$/m),
+    t.search(/^[ \t]*From:[ \t].+\n[ \t]*(?:Sent|Date):[ \t]/mi),
+    t.search(/^>/m),
+  ].filter((i) => i >= 0);
+  if (cuts.length) t = t.slice(0, Math.min(...cuts));
+  t = t.split("\n")
+    .filter((l) => !/^\s*(?:Sent from (?:my )?(?:iPhone|iPad|Android|Samsung|mobile|phone|Outlook|Mail for Windows|Yahoo)|Get Outlook for (?:iOS|Android))/i.test(l))
+    .join("\n");
+  return t.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+// Email plaintext is hard-wrapped at ~76 chars. Join a break only after a long line (a wrap),
+// keep breaks after short lines (a real list or sign-off) and keep paragraph breaks.
+function unwrap(text) {
+  return String(text || "").split(/\n{2,}/).map((para) => {
+    const lines = para.split("\n").map((l) => l.trim()).filter(Boolean);
+    let out = "";
+    lines.forEach((l, i) => { out += i === 0 ? l : (lines[i - 1].length >= 60 ? " " : "\n") + l; });
+    return out;
+  }).filter(Boolean).join("\n\n");
+}
+
+// Deterministic fallback when no model answered: drop a "-- " signature block.
+function fallbackReply(cleaned) {
+  const i = cleaned.search(/^--\s*$/m);
+  return (i > 0 ? cleaned.slice(0, i) : cleaned).trim();
+}
+
+function isLong(reply) {
+  const t = String(reply || "");
+  return t.length > LONG_CHARS || t.split("\n").length > 2;
+}
+
+function truncate(text, n = 170) {
+  const t = String(text || "").replace(/\s+/g, " ").trim();
+  if (t.length <= n) return t;
+  const cut = t.slice(0, n);
+  return cut.slice(0, Math.max(cut.lastIndexOf(" "), n - 20)).replace(/[\s,.;:!-]+$/, "") + "…";
+}
+
+function isAutoReply(e) {
+  const head = String(e.text || "").slice(0, 400);
+  return head.length < 400 && /out of (?:the )?office|auto(?:matic)?[- ]?reply|I(?:'| a)m (?:currently )?(?:away|out of)|on (?:annual )?leave until/i.test(head)
+    && !/task|wish|never/i.test(head);
+}
+
+// ── Labels ─────────────────────────────────────────────────────────────────────
+
+function normalizeLabel(raw) {
+  const s = String(raw || "").toLowerCase();
+  const found = LABELS.filter((l) => (l === "feature request" ? /feature/.test(s) : s.includes(l)));
+  return found.length ? found.join(" / ") : null;
+}
+
+// A pair takes the colour of the more specific label.
+function colourKey(label) {
+  if (!label) return "none";
+  if (label.includes("feature")) return "feature";
+  if (label.includes("interested")) return "interested";
+  return "feedback";
+}
+
+// ── Model ──────────────────────────────────────────────────────────────────────
+
+function labelPrompt({ name, company, text }) {
+  return [
+    "You sort replies to a membership.io email. The email told people they are on the waitlist for a",
+    'new version and asked: "What\'s one task you wish you never had to do again in your business?"',
+    "",
+    `REPLY from ${name}${company ? ` (company on file: ${company})` : ""}:`,
+    "<<<",
+    text.slice(0, 6000),
+    ">>>",
+    "",
+    "Reply with ONLY a JSON object, nothing else:",
+    '{"label":"...","company":"...","reply":"...","summary":"...","quote":"..."}',
+    "",
+    'label: "feedback", "interested", "feature request", or two joined with " / " (e.g. "interested / feature request").',
+    "  feedback = names a task or pain point.",
+    "  interested = says they are excited or curious about what is coming, or want to see it.",
+    "  feature request = asks for a specific capability, or describes exactly what they want it to do.",
+    '  A reply that is only thanks, or does not answer the question, is "feedback".',
+    'company: their business name if the signature shows one, else "".',
+    "reply: the reply with the sign-off name, signature block, contact details and social links removed.",
+    "  Copy the customer's words EXACTLY. Do not fix spelling, rephrase, or translate.",
+    "summary: one plain English sentence (max 25 words) saying what they would hand off or want.",
+    "  Refer to the person by first name or as \"they\". Never guess he/she. No em dashes.",
+    "quote: the single most telling sentence or phrase from the reply, copied exactly, max 160 characters.",
+  ].join("\n");
+}
+
+const norm = (s) => String(s || "").toLowerCase().replace(/[‘’`]/g, "'").replace(/[“”]/g, '"').replace(/[*_]/g, "").replace(/\s+/g, " ").trim();
+// Verbatim = every line of `part` appears in `source` (lines may be dropped, never invented).
+function isVerbatim(part, source) {
+  const src = norm(source);
+  const lines = String(part || "").split(/\n+/).map(norm).filter(Boolean);
+  return lines.length > 0 && lines.every((l) => src.includes(l.replace(/^["']|["']$/g, "")));
+}
+
+function parseAi(raw, source) {
+  if (!raw || /usage limit reached|weekly limit/i.test(raw)) return null;
+  const m = String(raw).match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  let o; try { o = JSON.parse(m[0]); } catch { return null; }
+  const reply = typeof o.reply === "string" && isVerbatim(o.reply, source) ? o.reply.trim() : null;
+  const quote = typeof o.quote === "string" && isVerbatim(o.quote, source) ? clip(o.quote, 200).replace(/^["“]|["”]$/g, "") : "";
+  const company = typeof o.company === "string" && o.company.trim() && isVerbatim(o.company, source) ? clip(o.company, 60) : "";
+  const summary = clip(o.summary, 220).replace(/\s*[—–]\s*/g, ", ");
+  return { label: normalizeLabel(o.label) || "feedback", reply, quote, company, summary };
+}
+
+// One Haiku call, same plumbing as lessons.js (config dir, file credential, egress guard).
+function claudeHaiku(prompt, { timeoutMs = 90000 } = {}) {
+  const { spawn } = require("child_process");
+  return new Promise((resolve) => {
+    let out = "", done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    let child;
+    try {
+      const CONFIG_DIR = process.env.MIOVA_CLAUDE_CONFIG_DIR;
+      const env = { ...process.env, ...(CONFIG_DIR ? { CLAUDE_CONFIG_DIR: CONFIG_DIR } : {}) };
+      require("./claudeAuthEnv")(env, { configDir: CONFIG_DIR });
+      env.HOME = process.env.MIODA_CLAUDE_HOME || "/Users/brandon/.mioda-home";
+      require("../egress-proxy/egress-env")(env);
+      const model = process.env.WAITLIST_MODEL || process.env.MIOVA_HAIKU_MODEL || "haiku";
+      child = spawn("claude", ["-p", "--dangerously-skip-permissions", "--model", model], { shell: true, env });
+    } catch { return finish(null); }
+    const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} finish(null); }, timeoutMs);
+    child.stdout.on("data", (d) => { out += d; });
+    child.on("error", () => { clearTimeout(timer); finish(null); });
+    child.on("close", () => { clearTimeout(timer); finish(out); });
+    try { child.stdin.write(prompt); child.stdin.end(); } catch { clearTimeout(timer); finish(null); }
+  });
+}
+
+// Haiku first, then the DA's backup tiers (Gemini / Ollama). null = every tier failed.
+async function defaultLlm(prompt, log = () => {}) {
+  const t = await claudeHaiku(prompt);
+  if (t && /\{/.test(t) && !/usage limit reached|weekly limit/i.test(t)) return t;
+  try {
+    const { runFallback } = require("./fallbackLlm");
+    const r = await runFallback(prompt, prompt, { log });
+    return (r && r.text) || null;
+  } catch (e) { log(`waitlist: all model tiers failed — ${e.message.slice(0, 160)}`); return null; }
+}
+
+// ── Slack content ──────────────────────────────────────────────────────────────
+
+const ET = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const fmtEt = (d) => `${ET.format(new Date(d)).replace(/[  ]/g, " ")} ET`; // ICU puts a narrow nbsp before PM
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+function tallyLine(c, now) {
+  const parts = [plural(c.total, "reply", "replies"), `${c.feedback} feedback`, `${c.interested} interested`, plural(c.feature, "feature request", "feature requests")];
+  if (c.none) parts.push(`${c.none} unlabelled`);
+  return `${parts.join(" · ")} · updated ${fmtEt(now)}`;
+}
+
+function parentBlocks(counts, now, { closed = false } = {}) {
+  return [
+    { type: "section", text: { type: "mrkdwn", text: [
+      "*:mailbox_with_mail: V3 Waitlist: \"What's one task you wish you never had to do again?\"*",
+      closed
+        ? "This thread is closed. It collected every reply to the \"You're in…\" email until Jan 31."
+        : "Replies to the \"You're in…\" email are added to this thread as they arrive. Each one links to its HubSpot ticket.",
+      "Colour key: :large_blue_square: feedback   :large_green_square: interested   :large_yellow_square: feature request",
+    ].join("\n") } },
+    { type: "context", elements: [{ type: "mrkdwn", text: tallyLine(counts, now) }] },
+  ];
+}
+
+// r = { emailId, ticketId, name, company, label|null, followUp, summary, quote, reply, ts }
+function headerLine(r) {
+  const who = `*${esc(r.name)}*${r.company ? ` (${esc(r.company)})` : ""}`;
+  return `${who}${r.label ? ` — _${esc(r.label)}_` : ""}${r.followUp ? " · _follow-up_" : ""}`;
+}
+
+function buildCard(r) {
+  const long = isLong(r.reply);
+  const quote = long ? (r.quote || truncate(r.reply)) : r.reply;
+  const lines = [headerLine(r)];
+  if (long && r.summary && r.label) lines.push(esc(r.summary));
+  lines.push(`"${esc(quote)}"`);
+  const blocks = [
+    { type: "section", text: { type: "mrkdwn", text: lines.join("\n") } },
+    { type: "context", elements: [{ type: "mrkdwn", text: `${r.ticketId ? `<${ticketUrl(r.ticketId)}|Ticket #${r.ticketId}> · ` : ""}${fmtEt(r.ts)}` }] },
+  ];
+  if (long) blocks.push({ type: "actions", elements: [{ type: "button", text: { type: "plain_text", text: "Show more" }, action_id: "waitlist_show_more", value: String(r.emailId) }] });
+  return { color: COLORS[colourKey(r.label)], fallback: `${r.name}${r.label ? ` — ${r.label}` : ""}: ${truncate(r.reply, 120)}`, blocks };
+}
+
+// Modal for "Show more". entry = { header, reply, ticketId } (stored at post time).
+function modalView(entry) {
+  const blocks = [];
+  if (!entry) {
+    blocks.push({ type: "section", text: { type: "mrkdwn", text: "The full reply isn't stored any more. Open the ticket in HubSpot to read it." } });
+  } else {
+    blocks.push({ type: "section", text: { type: "mrkdwn", text: entry.header } });
+    const body = esc(entry.reply || "(empty reply)");
+    for (let i = 0; i < body.length && blocks.length < 45; i += 2900) blocks.push({ type: "section", text: { type: "mrkdwn", text: body.slice(i, i + 2900) } });
+    if (entry.ticketId) blocks.push({ type: "actions", elements: [{ type: "button", text: { type: "plain_text", text: "Open ticket in HubSpot" }, url: ticketUrl(entry.ticketId), action_id: "waitlist_open_ticket" }] });
+  }
+  return { type: "modal", title: { type: "plain_text", text: "Full reply" }, close: { type: "plain_text", text: "Close" }, blocks };
+}
+
+// ── HubSpot (read-only) ────────────────────────────────────────────────────────
+
+function createWaitlistHubspot({ token = process.env.HUBSPOT_TOKEN, http = require("axios") } = {}) {
+  const auth = () => ({ headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, timeout: 20000 });
+
+  async function searchReplies(since) {
+    const out = [];
+    let after;
+    do {
+      const r = await http.post(`${API}/crm/v3/objects/emails/search`, {
+        query: "You’re in",
+        filterGroups: [{ filters: [
+          { propertyName: "hs_email_direction", operator: "EQ", value: "INCOMING_EMAIL" },
+          { propertyName: "hs_timestamp", operator: "GTE", value: new Date(since).toISOString() },
+        ] }],
+        properties: ["hs_email_subject", "hs_timestamp", "hs_email_text", "hs_email_from_email", "hs_email_from_firstname", "hs_email_from_lastname"],
+        sorts: [{ propertyName: "hs_timestamp", direction: "ASCENDING" }],
+        limit: 100,
+        ...(after ? { after } : {}),
+      }, auth());
+      for (const e of (r.data && r.data.results) || []) {
+        const p = e.properties || {};
+        out.push({ id: String(e.id), subject: p.hs_email_subject || "", ts: p.hs_timestamp, text: p.hs_email_text || "",
+          from: String(p.hs_email_from_email || "").toLowerCase(), firstname: p.hs_email_from_firstname || "", lastname: p.hs_email_from_lastname || "" });
+      }
+      after = r.data && r.data.paging && r.data.paging.next && r.data.paging.next.after;
+    } while (after && out.length < 5000);
+    return out;
+  }
+
+  async function details(emailId) {
+    const r = await http.get(`${API}/crm/v3/objects/emails/${emailId}?associations=contacts,tickets`, auth());
+    const a = (r.data && r.data.associations) || {};
+    const first = (k) => (a[k] && a[k].results && a[k].results[0] ? String(a[k].results[0].id) : null);
+    const ticketId = first("tickets"), contactId = first("contacts");
+    let contact = null;
+    if (contactId) {
+      const c = await http.get(`${API}/crm/v3/objects/contacts/${contactId}?properties=firstname,lastname,company,email`, auth());
+      contact = { id: contactId, ...((c.data && c.data.properties) || {}) };
+    }
+    return { ticketId, contact };
+  }
+
+  return { searchReplies, details };
+}
+
+// ── One reply → card data ──────────────────────────────────────────────────────
+
+async function prepare(e, meta, llm) {
+  const c = meta.contact || {};
+  const name = tidyName(clip([c.firstname, c.lastname].filter(Boolean).join(" ") || [e.firstname, e.lastname].filter(Boolean).join(" ") || e.from || "Unknown sender", 80));
+  const cleaned = stripQuoted(e.text);
+  const onFile = realCompany(c.company);
+  const ai = cleaned ? parseAi(await llm(labelPrompt({ name, company: onFile, text: cleaned })), cleaned) : null;
+  const reply = unwrap((ai && ai.reply) || fallbackReply(cleaned)) || "(empty reply)";
+  return {
+    emailId: e.id, ticketId: meta.ticketId, ts: e.ts, name,
+    company: onFile || (ai && ai.company) || "",
+    label: ai ? ai.label : null,
+    summary: ai ? ai.summary : "",
+    quote: ai ? ai.quote : "",
+    reply,
+    sender: c.id ? `contact:${c.id}` : `email:${e.from}`,
+  };
+}
+
+// ── The poll ───────────────────────────────────────────────────────────────────
+
+let running = false;
+async function pollWaitlistOnce(deps) {
+  if (running) return { skipped: "running" };
+  running = true;
+  try { return await runPass(deps); } finally { running = false; }
+}
+
+async function runPass({ hs, web, store, llm, log = () => {}, channel, start, end, dmTo, gapMs = 0, sleep = async () => {}, now = () => new Date() }) {
+  if (!channel) return { skipped: "no channel" };
+  const ns = `waitlist:${channel}`;
+  const getJ = (k, d) => { try { const v = JSON.parse(store.getMeta(`${ns}:${k}`) || "null"); return v == null ? d : v; } catch { return d; } };
+  const setJ = (k, v) => store.setMeta(`${ns}:${k}`, JSON.stringify(v));
+  if (getJ("closed", false)) return { skipped: "closed" };
+
+  let parent = getJ("parent", null);
+  const counts = { total: 0, feedback: 0, interested: 0, feature: 0, none: 0, ...getJ("counts", {}) };
+  const refreshParent = (opts) => parent && web.chat.update({ channel: parent.channel, ts: parent.ts, text: "V3 Waitlist replies", blocks: parentBlocks(counts, now(), opts) });
+
+  if (now() >= end) {
+    if (parent) {
+      await web.chat.postMessage({ channel: parent.channel, thread_ts: parent.ts, text: `Thread closed on Jan 31: ${plural(counts.total, "reply", "replies")} collected.` });
+      await refreshParent({ closed: true });
+    }
+    setJ("closed", true);
+    log(`waitlist: closed (${counts.total} replies)`);
+    return { closed: true };
+  }
+
+  const cursor = getJ("cursor", null);
+  const since = cursor ? new Date(Date.parse(cursor) - 48 * 3600e3) : start; // 48h lookback: HubSpot indexes late
+  const found = await hs.searchReplies(since);
+  const todo = found.filter((e) => SUBJECT_RE.test(e.subject) && !store.has(ns, e.id)).sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+  if (!todo.length) return { posted: 0 };
+
+  if (!parent) {
+    const r = await web.chat.postMessage({ channel, text: "V3 Waitlist replies", blocks: parentBlocks(counts, now()) });
+    parent = { channel: r.channel, ts: r.ts };
+    setJ("parent", parent);
+    log(`waitlist: parent posted in ${parent.channel} (${parent.ts})`);
+  }
+
+  let posted = 0, newest = cursor;
+  for (const e of todo) {
+    const failKey = `waitlist:fail:${e.id}`;
+    try {
+      if (isAutoReply(e)) { store.mark(ns, e.id); log(`waitlist: skipped auto-reply ${e.id}`); continue; }
+      const r = await prepare(e, await hs.details(e.id), llm);
+      r.followUp = store.has(`waitlist_sender:${channel}`, r.sender);
+      await web.chat.postMessage({ channel: parent.channel, thread_ts: parent.ts, attachments: [buildCard(r)], unfurl_links: false, unfurl_media: false });
+      store.mark(ns, e.id);
+      store.mark(`waitlist_sender:${channel}`, r.sender);
+      store.setMeta(`waitlist:full:${e.id}`, JSON.stringify({ header: headerLine(r), reply: r.reply, ticketId: r.ticketId }));
+      counts[colourKey(r.label)] += 1;
+      counts.total += 1;
+      setJ("counts", counts);
+      if (!newest || Date.parse(e.ts) > Date.parse(newest)) { newest = e.ts; setJ("cursor", newest); }
+      posted += 1;
+      if (gapMs) await sleep(gapMs);
+    } catch (err) {
+      const n = Number(store.getMeta(failKey) || 0) + 1;
+      store.setMeta(failKey, String(n));
+      log(`waitlist: email ${e.id} failed (attempt ${n}): ${err.message}`);
+      if (n === 3 && dmTo) {
+        await web.chat.postMessage({ channel: dmTo, text: `Waitlist replies: email ${e.id} has failed 3 polls in a row and hasn't been posted. Last error: ${clip(err.message, 200)}` }).catch(() => {});
+      }
+    }
+  }
+  if (posted) { try { await refreshParent(); } catch (e) { log(`waitlist: tally update failed: ${e.message}`); } }
+  log(`waitlist: posted ${posted} of ${todo.length}`);
+  return { posted };
+}
+
+function depsFromEnv({ store, log = () => {} }) {
+  const { WebClient } = require("@slack/web-api");
+  return {
+    hs: createWaitlistHubspot(),
+    web: new WebClient(process.env.SLACK_BOT_TOKEN),
+    store, log,
+    llm: (p) => defaultLlm(p, log),
+    channel: process.env.WAITLIST_CHANNEL || "",
+    start: new Date(process.env.WAITLIST_START || "2026-10-13T00:00:00Z"),
+    end: new Date(process.env.WAITLIST_END || "2027-02-01T00:00:00-05:00"),
+    dmTo: process.env.USAGE_REPORT_DM || null,
+    gapMs: Number(process.env.WAITLIST_GAP_MS || 3000),
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  };
+}
+
+module.exports = {
+  SUBJECT_RE, COLORS, stripQuoted, unwrap, fallbackReply, isLong, truncate, isAutoReply, normalizeLabel, colourKey,
+  tidyName, realCompany, labelPrompt, isVerbatim, parseAi, tallyLine, parentBlocks, headerLine, buildCard, modalView, fmtEt,
+  createWaitlistHubspot, prepare, pollWaitlistOnce, runPass, depsFromEnv,
+};
+
+// Dry run: prints every card the backfill would post. Posts nothing, saves nothing.
+//   node src/waitlistReplies.js --dry-run [--limit=5] [--no-llm]
+if (require.main === module) {
+  require("./env");
+  if (!process.argv.includes("--dry-run")) { console.log("usage: node src/waitlistReplies.js --dry-run [--limit=N] [--no-llm]"); process.exit(2); }
+  const limit = Number((process.argv.find((a) => a.startsWith("--limit=")) || "").split("=")[1]) || Infinity;
+  const noLlm = process.argv.includes("--no-llm");
+  (async () => {
+    const hs = createWaitlistHubspot();
+    const start = new Date(process.env.WAITLIST_START || "2026-10-13T00:00:00Z");
+    const all = (await hs.searchReplies(start)).filter((e) => SUBJECT_RE.test(e.subject)).slice(0, limit);
+    const seen = new Set();
+    const tally = { total: 0, feedback: 0, interested: 0, feature: 0, none: 0 };
+    for (const e of all) {
+      if (isAutoReply(e)) { console.log(`\n[skip auto-reply ${e.id}]`); continue; }
+      const r = await prepare(e, await hs.details(e.id), noLlm ? async () => null : (p) => defaultLlm(p, (s) => console.error("  ·", s)));
+      r.followUp = seen.has(r.sender); seen.add(r.sender);
+      const card = buildCard(r);
+      tally[colourKey(r.label)] += 1; tally.total += 1;
+      console.log(`\n[${colourKey(r.label)}] ${card.blocks[0].text.text}\n  ${card.blocks[1].elements[0].text}${card.blocks[2] ? "\n  [Show more]" : ""}`);
+    }
+    console.log(`\n${tallyLine(tally, new Date())}`);
+  })().catch((e) => { console.error("dry run failed:", e.message); process.exit(1); });
+}
