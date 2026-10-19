@@ -81,31 +81,43 @@ const base = { emailId: "e1", ticketId: "4900", name: "Alex Rivera", company: "L
 test("short card: header, whole reply as the quote, ticket link + ET time, no summary, no button", () => {
   const c = wl.buildCard({ ...base, reply: "Chasing late invoices." });
   assert.equal(c.color, wl.COLORS.feedback);
-  assert.equal(c.blocks.length, 2);
-  assert.equal(c.blocks[0].text.text, '*Alex Rivera* (Lumen Ceramics) — _feedback_\n"Chasing late invoices."');
-  assert.equal(c.blocks[1].elements[0].text, "<https://app.hubspot.com/contacts/23365482/record/0-5/4900|Ticket #4900> · Oct 14, 3:56 PM ET");
+  assert.deepEqual(c.blocks.map((b) => b.type), ["section", "section", "context"]);
+  assert.equal(c.blocks[0].text.text, "*Alex Rivera* (Lumen Ceramics) — _feedback_");
+  assert.equal(c.blocks[1].text.text, '>"Chasing late invoices."');
+  assert.equal(c.blocks[2].elements[0].text, "<https://app.hubspot.com/contacts/23365482/record/0-5/4900|Ticket #4900> · Oct 14, 3:56 PM ET");
 });
 
 test("long card: summary + excerpt + Show more; falls back to a truncated start when no quote", () => {
   const reply = "Rebuilding the class schedule. ".repeat(10).trim();
   const c = wl.buildCard({ ...base, label: "interested / feature request", quote: "Rebuilding the class schedule.", reply });
   assert.equal(c.color, wl.COLORS.feature);
-  assert.match(c.blocks[0].text.text, /^\*Alex Rivera\* \(Lumen Ceramics\) — _interested \/ feature request_\nChasing invoices is what Alex would hand off\.\n"Rebuilding the class schedule\."$/);
-  assert.deepEqual(c.blocks[2].elements[0], { type: "button", text: { type: "plain_text", text: "Show more" }, action_id: "waitlist_show_more", value: "e1" });
+  assert.deepEqual(c.blocks.map((b) => b.type), ["section", "section", "section", "context", "actions"]);
+  assert.equal(c.blocks[0].text.text, "*Alex Rivera* (Lumen Ceramics) — _interested / feature request_");
+  assert.equal(c.blocks[1].text.text, "_Chasing invoices is what Alex would hand off._");
+  assert.equal(c.blocks[2].text.text, '>"Rebuilding the class schedule."');
+  assert.deepEqual(c.blocks[4].elements[0], { type: "button", text: { type: "plain_text", text: "Show more" }, action_id: "waitlist_show_more", value: "e1" });
   const t = wl.buildCard({ ...base, quote: "", reply });
-  assert.match(t.blocks[0].text.text, /"Rebuilding the class schedule\. .*…"$/);
+  assert.match(t.blocks[2].text.text, /^>"Rebuilding the class schedule\. .*…"$/);
+  const multi = wl.buildCard({ ...base, reply: "Email\nAds" });
+  assert.equal(multi.blocks[1].text.text, '>"Email\n>Ads"');
 });
 
 test("unlabelled card (model down): grey, no label, no summary; follow-up marked; text escaped", () => {
   const c = wl.buildCard({ ...base, label: null, followUp: true, company: "", name: "Jo <Jo>", reply: "A & B" });
   assert.equal(c.color, wl.COLORS.none);
-  assert.equal(c.blocks[0].text.text, '*Jo &lt;Jo&gt;* · _follow-up_\n"A &amp; B"');
+  assert.equal(c.blocks[0].text.text, "*Jo &lt;Jo&gt;* · _follow-up_");
+  assert.equal(c.blocks[1].text.text, '>"A &amp; B"');
+  assert.equal(c.blocks.length, 3);
 });
 
 test("parent shows the colour key and the tally", () => {
   const b = wl.parentBlocks({ total: 3, feedback: 1, interested: 1, feature: 1, none: 0 }, new Date("2026-10-19T20:12:00Z"));
-  assert.match(b[0].text.text, /Colour key: :large_blue_square: feedback {3}:large_green_square: interested {3}:large_yellow_square: feature request/);
-  assert.equal(b[1].elements[0].text, "3 replies · 1 feedback · 1 interested · 1 feature request · updated Oct 19, 4:12 PM ET");
+  assert.deepEqual(b.map((x) => x.type), ["section", "rich_text", "section", "context"]);
+  const runs = b[1].elements[0].elements[0];
+  assert.equal(runs.text, "Runs from Oct 20, 2026 to Jan 31, 2027:");
+  assert.deepEqual(runs.style, { italic: true, underline: true });
+  assert.match(b[2].text.text, /^Colour key: :large_blue_square: feedback {3}:large_green_square: interested {3}:large_yellow_square: feature request$/);
+  assert.equal(b[3].elements[0].text, "3 replies · 1 feedback · 1 interested · 1 feature request · updated Oct 19, 4:12 PM ET");
 });
 
 test("modal shows the full reply and a link button to the ticket", () => {
@@ -156,10 +168,11 @@ test("first pass: parent, then cards oldest-first in its thread; tally updated; 
   assert.equal(parent.channel, "U07EHN238HZ");
   assert.equal(parent.thread_ts, undefined);
   assert.deepEqual([c1.channel, c1.thread_ts, c2.thread_ts], ["D123", "t1", "t1"]); // threaded under the parent, in the DM's channel id
-  assert.match(c1.attachments[0].blocks[0].text.text, /^\*Alex 1\* — _feedback_\n"Admin"$/);
-  assert.match(c2.attachments[0].blocks[0].text.text, /_feature request_ · _follow-up_/);
+  assert.equal(c1.attachments[0].blocks[0].text.text, "*Alex 1* — _feedback_");
+  assert.equal(c1.attachments[0].blocks[1].text.text, '>"Admin"');
+  assert.match(c2.attachments[0].blocks[0].text.text, /_feature request_ · _follow-up_$/);
   assert.equal(d.web.updates.length, 1);
-  assert.match(d.web.updates[0].blocks[1].elements[0].text, /^2 replies · 1 feedback · 0 interested · 1 feature request/);
+  assert.match(d.web.updates[0].blocks[3].elements[0].text, /^2 replies · 1 feedback · 0 interested · 1 feature request/);
   assert.equal(JSON.parse(d.store.getMeta("waitlist:full:2")).ticketId, "T2");
   assert.deepEqual(await wl.runPass(d), { posted: 0 });
   assert.equal(d.web.posts.length, 3);
@@ -170,14 +183,14 @@ test("parent tally refreshes every 5 cards during a backfill, and once at the en
   const list = Array.from({ length: 7 }, (_, i) => email(String(i + 1), `2026-10-14T1${i}:00:00Z`, `p${i}@x.test`, "Admin"));
   const d = deps({ hs: fakeHs(list) });
   await wl.runPass(d);
-  assert.deepEqual(d.web.updates.map((u) => u.blocks[1].elements[0].text.split(" ·")[0]), ["5 replies", "7 replies"]);
+  assert.deepEqual(d.web.updates.map((u) => u.blocks[3].elements[0].text.split(" ·")[0]), ["5 replies", "7 replies"]);
 });
 
 test("model down → grey unlabelled card still posts", async () => {
   const d = deps({ hs: fakeHs([email("1", "2026-10-14T10:00:00Z", "a@x.test", "Admin")]), llm: async () => null });
   await wl.runPass(d);
   assert.equal(d.web.posts[1].attachments[0].color, wl.COLORS.none);
-  assert.match(d.web.updates[0].blocks[1].elements[0].text, /1 unlabelled/);
+  assert.match(d.web.updates[0].blocks[3].elements[0].text, /1 unlabelled/);
 });
 
 test("a failing email is retried next poll and DMs once after 3 failures", async () => {

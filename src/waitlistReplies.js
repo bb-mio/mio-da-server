@@ -196,15 +196,21 @@ function tallyLine(c, now) {
   return `${parts.join(" · ")} · updated ${fmtEt(now)}`;
 }
 
-function parentBlocks(counts, now, { closed = false } = {}) {
+// "Jan 31, 2027" for an end of Feb 1 00:00 ET: the label names the last day it runs.
+const DAY = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric" });
+const RUNS_FROM = process.env.WAITLIST_RUNS_FROM || "Oct 20, 2026";
+
+// Title / "Runs from…" line / colour key as separate blocks so Slack spaces them out.
+function parentBlocks(counts, now, { closed = false, end = new Date("2027-02-01T05:00:00Z") } = {}) {
   return [
-    { type: "section", text: { type: "mrkdwn", text: [
-      "*:mailbox_with_mail: V3 Waitlist: \"What's one task you wish you never had to do again?\"*",
-      closed
-        ? "This thread is closed. It collected every reply to the \"You're in…\" email until Jan 31."
-        : "Replies to the \"You're in…\" email are added to this thread as they arrive. Each one links to its HubSpot ticket.",
-      "Colour key: :large_blue_square: feedback   :large_green_square: interested   :large_yellow_square: feature request",
-    ].join("\n") } },
+    { type: "section", text: { type: "mrkdwn", text: "*:mailbox_with_mail: V3 Waitlist: \"What's one task you wish you never had to do again?\"*" } },
+    { type: "rich_text", elements: [{ type: "rich_text_section", elements: [
+      { type: "text", text: `Runs from ${RUNS_FROM} to ${DAY.format(new Date(end.getTime() - 1000))}:`, style: { italic: true, underline: true } },
+      { type: "text", text: closed
+        ? " This thread is closed. It collected every reply to the \"You're in…\" email."
+        : " Replies to the \"You're in…\" email are added to this thread as they arrive. Each one links to its HubSpot ticket." },
+    ] }] },
+    { type: "section", text: { type: "mrkdwn", text: "Colour key: :large_blue_square: feedback   :large_green_square: interested   :large_yellow_square: feature request" } },
     { type: "context", elements: [{ type: "mrkdwn", text: tallyLine(counts, now) }] },
   ];
 }
@@ -215,16 +221,18 @@ function headerLine(r) {
   return `${who}${r.label ? ` — _${esc(r.label)}_` : ""}${r.followUp ? " · _follow-up_" : ""}`;
 }
 
+// Each line of the quote gets Slack's ">" so a multi-line reply stays one grey quote block.
+const blockquote = (text) => `"${esc(text)}"`.split("\n").map((l) => `>${l}`).join("\n");
+const mrk = (text) => ({ type: "section", text: { type: "mrkdwn", text } });
+
+// Header, italic summary (long replies only), quote block, ticket line: separate blocks for spacing.
 function buildCard(r) {
   const long = isLong(r.reply);
   const quote = long ? (r.quote || truncate(r.reply)) : r.reply;
-  const lines = [headerLine(r)];
-  if (long && r.summary && r.label) lines.push(esc(r.summary));
-  lines.push(`"${esc(quote)}"`);
-  const blocks = [
-    { type: "section", text: { type: "mrkdwn", text: lines.join("\n") } },
-    { type: "context", elements: [{ type: "mrkdwn", text: `${r.ticketId ? `<${ticketUrl(r.ticketId)}|Ticket #${r.ticketId}> · ` : ""}${fmtEt(r.ts)}` }] },
-  ];
+  const blocks = [mrk(headerLine(r))];
+  if (long && r.summary && r.label) blocks.push(mrk(`_${esc(r.summary).replace(/_/g, " ")}_`));
+  blocks.push(mrk(blockquote(quote)));
+  blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: `${r.ticketId ? `<${ticketUrl(r.ticketId)}|Ticket #${r.ticketId}> · ` : ""}${fmtEt(r.ts)}` }] });
   if (long) blocks.push({ type: "actions", elements: [{ type: "button", text: { type: "plain_text", text: "Show more" }, action_id: "waitlist_show_more", value: String(r.emailId) }] });
   return { color: COLORS[colourKey(r.label)], fallback: `${r.name}${r.label ? ` — ${r.label}` : ""}: ${truncate(r.reply, 120)}`, blocks };
 }
@@ -327,7 +335,7 @@ async function runPass({ hs, web, store, llm, log = () => {}, channel, start, en
 
   let parent = getJ("parent", null);
   const counts = { total: 0, feedback: 0, interested: 0, feature: 0, none: 0, ...getJ("counts", {}) };
-  const refreshParent = (opts) => parent && web.chat.update({ channel: parent.channel, ts: parent.ts, text: "V3 Waitlist replies", blocks: parentBlocks(counts, now(), opts) });
+  const refreshParent = (opts) => parent && web.chat.update({ channel: parent.channel, ts: parent.ts, text: "V3 Waitlist replies", blocks: parentBlocks(counts, now(), { ...opts, end }) });
 
   if (now() >= end) {
     if (parent) {
@@ -346,7 +354,7 @@ async function runPass({ hs, web, store, llm, log = () => {}, channel, start, en
   if (!todo.length) return { posted: 0 };
 
   if (!parent) {
-    const r = await web.chat.postMessage({ channel, text: "V3 Waitlist replies", blocks: parentBlocks(counts, now()) });
+    const r = await web.chat.postMessage({ channel, text: "V3 Waitlist replies", blocks: parentBlocks(counts, now(), { end }) });
     parent = { channel: r.channel, ts: r.ts };
     setJ("parent", parent);
     log(`waitlist: parent posted in ${parent.channel} (${parent.ts})`);
@@ -426,7 +434,8 @@ if (require.main === module) {
       r.followUp = seen.has(r.sender); seen.add(r.sender);
       const card = buildCard(r);
       tally[colourKey(r.label)] += 1; tally.total += 1;
-      console.log(`\n[${colourKey(r.label)}] ${card.blocks[0].text.text}\n  ${card.blocks[1].elements[0].text}${card.blocks[2] ? "\n  [Show more]" : ""}`);
+      const text = card.blocks.map((b) => (b.text ? b.text.text : b.elements && b.elements[0].text ? b.elements[0].text : "[Show more]")).join("\n");
+      console.log(`\n[${colourKey(r.label)}]\n${text}`);
     }
     console.log(`\n${tallyLine(tally, new Date())}`);
   })().catch((e) => { console.error("dry run failed:", e.message); process.exit(1); });
