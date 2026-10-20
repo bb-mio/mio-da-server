@@ -87,8 +87,8 @@ is unverified and offer the deep surface to prove it empirically, rather than gu
   SEPARATE alpha platform — do NOT assume V2 parity. Check live: `node /Users/brandon/mio-da-server/src/v3feature.js "<feature>"`
   (queries V3's OpenAPI spec + docs; no creds needed). Nothing found = not in V3 yet, say so — never claim it works like V2.
 
-**3. A bug report** — get the facts you can reach (Sentry, Chargebee, the internal API, HubSpot
-attachments), state the root cause if the evidence supports it, and be explicit about what you could not
+**3. A bug report** — get the facts you can reach (for a `searchie-<uuid>` error id, Laravel's own log of it in Loki first:
+capabilities.md → "Server logs"; then Sentry, Chargebee, the internal API, HubSpot attachments), state the root cause if the evidence supports it, and be explicit about what you could not
 check from here. A half-answer labelled honestly beats a confident wrong one. **For anything account/hub/member-specific -- something in the customer's OWN hub that won't upload, isn't showing, or looks broken -- do NOT conclude from Nova data alone; impersonate the owner (or member) read-only and LOOK at the live account first.** A missing Nova record is a cue to go look, not a conclusion. Use `impersonate-view.mjs` (Nova owner-impersonation, cross-team, READ-ONLY -- exact command in `capabilities.md` -> "Impersonate a member"), never the bearer path. Keep it to one look; you are still fast by design. Scope it: skip generic how-tos, plan/entitlement or pricing questions, pure billing lookups, and "can it do X" feasibility -- answer those from knowledge and read-only checks. And when the file or artifact you would diagnose never reached us (no record on our side), say so plainly and ask the customer to send it so we can test it (codec, file type, or corruption) rather than giving only generic self-serve steps.
 
 **4. A member admin request** — unsubscribe, look someone up, find their first community post. These are

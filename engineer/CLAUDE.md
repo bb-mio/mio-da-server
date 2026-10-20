@@ -129,6 +129,18 @@ curl -s "https://sentry.io/api/0/organizations/$SENTRY_ORG/issues/?query=trace:{
 ```
 If results found, proceed with the returned issue ID(s).
 
+### Pattern 1b — `searchie-<uuid>` error id (the "Oops, something went wrong on our end" page)
+e.g. `searchie-edad6982-984f-486a-bbe9-e43bb707cb40`
+
+Laravel logs every one with its error message and app stack, so Loki resolves it in one query. Check the ALREADY LOOKED UP
+block first: the server usually has it.
+```bash
+node ~/nova-tools/loki-ro.mjs query '{service_name="laravel"} |= "<uuid>"' --from 24h   # 24 h per call; then --from 48h --to 24h, …
+```
+The same request's `production.ERROR: <message> {"userId":…,"exception":…}` line, in the same second, adds the throw site
+(`at <file>:<line>`), the full stack and the signed-in user's id. That is the root cause: go to Step 2 with that file:line.
+Sentry is for counts and first-seen. If it's down (503/504), don't retry it in a loop and don't stop: Loki is enough.
+
 ### Pattern 2 — Sentry Short ID
 e.g. `SEARCHIE-INC-6DX` (case-insensitive)
 

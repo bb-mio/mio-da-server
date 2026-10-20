@@ -265,15 +265,25 @@ sapi () {  # secondary-account API — sapi <METHOD> <path> [curl args...]
 
 ---
 
-## 🛰️ Diagnose errors via Sentry (read-only)
+## 🛰️ Diagnose errors: Loki for a `searchie-<uuid>`, then Sentry (read-only)
 
-For a troubleshooting ticket — a 500 / "Server Error", a 32-char trace id, a `searchie-XXXX` / job UUID, a `SEARCHIE-INC-XXX` short id, a Sentry link, or just the error text — resolve it to a concrete diagnosis:
+For a troubleshooting ticket — a 500 / "Server Error", a 32-char trace id, a `searchie-XXXX` / job UUID, a `SEARCHIE-INC-XXX` short id, a Sentry link, or just the error text — resolve it to a concrete diagnosis.
+
+**A `searchie-<uuid>` (the id on the "Oops, something went wrong on our end" page) is in Laravel's own logs** with its error message and stack, so Loki answers it in one query. Check the ALREADY LOOKED UP block first: the server looks these up before you start.
+
+```bash
+node ~/nova-tools/loki-ro.mjs query '{service_name="laravel"} |= "<uuid>"' --from 24h     # 24 h per call; then --from 48h --to 24h, …
+```
+
+The same request also logs a `production.ERROR: <message> {"userId":…,"exception":…}` line in the same second: it adds where the error was thrown, the full stack, and the signed-in user's id (no `userId` = no one signed in). Then Sentry, for counts, first seen and release, and for the other kinds of id:
 
 ```bash
 node ~/mio-da-server/src/sentry.js "<trace-id | SEARCHIE-INC-XXX | issue-url | numeric-id | error text>"
 ```
 
 Returns the issue title, culprit (file + method), level, occurrence count, first/last seen, release SHA, and the in-app stack trace. LEAD your answer with this, not "go check Sentry". Read-only (GET only; token `SENTRY_AUTH_TOKEN` in `.env`, org `searchie-inc`).
+
+**If Sentry or Loki is down or finds nothing, use the other one: an outage is never where the investigation stops.** (2026-10-20: the DA retried Sentry 9 times through a 503/504 gateway outage and answered with a guess; Loki had the exact error.)
 
 Also surface the dashboard links for a job/exception UUID so a human can open them: Horizon = `https://app.membership.io/horizon/failed/{uuid}`, Telescope = `https://app.membership.io/telescope/exceptions/{uuid}` (or `/requests/{uuid}`).
 

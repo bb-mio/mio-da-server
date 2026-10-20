@@ -153,3 +153,97 @@ test("a SRCH key gets its Jira status and deploy line, even with no email", asyn
   assert.match(r.block, /JIRA \(jira\.js, with production deploy status\):\n● SRCH-7674 \[Closed\]\nProduction deploy/);
   assert.equal(r.fastLane, false);
 });
+
+// Laravel's two lines for one "Oops" error, as loki-ro prints them (2026-10-20, a team-invite accept).
+const T_ID = "edad6982-984f-486a-bbe9-e43bb707cb40";
+const HIT = String.raw`# 1 lines · 24.0h window · limit 5 (read-only, redacted)
+2026-10-20T18:22:40.345Z [2026-10-20 18:22:40] production.ERROR: array (
+  'error_id' => 'searchie-edad6982-984f-486a-bbe9-e43bb707cb40',
+  'message' => 'Call to undefined method App\\Services\\Chargebee\\ChargebeeSubscriptionService::subscribe()',
+  'trace' => 
+  array (
+    0 => '/var/www/webapp/releases/build-969/app/Http/Controllers/Api/TeamUserInvitationController.php:201    App\\Http\\Controllers\\Api\\TeamUserInvitationController->assignFreePlan',
+    9 => '/var/www/webapp/releases/build-969/app/Http/Middleware/SearchieDevTool.php:59    Illuminate\\Pipeline\\Pipeline->Illuminate\\Pipeline\\{closure}',
+  ),
+)  
+`;
+// The request lines around it: the same error from another request half a second later (signed in), then ours.
+const NEAR = String.raw`# 3 lines · 0.0h window · limit 100 (read-only, redacted)
+2026-10-20T18:22:40.900Z [2026-10-20 18:22:40] production.ERROR: Call to undefined method App\Services\Chargebee\ChargebeeSubscriptionService::subscribe() {"userId":17920,"exception":"[object] (Error(code: 0): Call to undefined method App\\Services\\Chargebee\\ChargebeeSubscriptionService::subscribe() at /var/www/webapp/releases/build-969/app/Http/Controllers/Api/TeamUserInvitationController.php:371)
+[stacktrace]
+#0 /var/www/webapp/releases/build-969/app/Http/Controllers/Api/TeamUserInvitationController.php(201): App\\Http\\Controllers\\Api\\TeamUserInvitationController->assignFreePlan()
+2026-10-20T18:22:40.345Z [2026-10-20 18:22:40] production.ERROR: Call to undefined method App\Services\Chargebee\ChargebeeSubscriptionService::subscribe() {"exception":"[object] (Error(code: 0): Call to undefined method App\\Services\\Chargebee\\ChargebeeSubscriptionService::subscribe() at /var/www/webapp/releases/build-969/app/Http/Controllers/Api/TeamUserInvitationController.php:371)
+[stacktrace]
+#0 /var/www/webapp/releases/build-969/app/Http/Controllers/Api/TeamUserInvitationController.php(201): App\\Http\\Controllers\\Api\\TeamUserInvitationController->assignFreePlan()
+#1 /var/www/webapp/releases/build-969/vendor/laravel/framework/src/Illuminate/Routing/Controller.php(54): App\\Http\\Controllers\\Api\\TeamUserInvitationController->accept()
+#2 /var/www/webapp/releases/build-969/vendor/laravel/framework/src/Illuminate/Routing/ControllerDispatcher.php(45): Illuminate\\Routing\\Controller->callAction()
+#9 /var/www/webapp/releases/build-969/vendor/laravel/framework/src/Illuminate/Pipeline/Pipeline.php(180): App\\Http\\Middleware\\SearchieDevTool->handle()
+#63 /var/www/webapp/releases/build-969/public/index.php(52): App\\Http\\Kernel->handle()
+2026-10-20T18:22:40.345Z [2026-10-20 18:22:40] production.ERROR: array (
+  'error_id' => 'searchie-edad6982-984f-486a-bbe9-e43bb707cb40',
+  'message' => 'Call to undefined method App\\Services\\Chargebee\\ChargebeeSubscriptionService::subscribe()',
+)
+`;
+const NONE = "# 0 lines · 24.0h window · limit 5 (read-only, redacted)\n";
+const fakeLoki = (calls, { found = true } = {}) => async (a) => {
+  calls.push(a);
+  if (a[1].includes("production.ERROR")) return NEAR;
+  return found && a[3] === "24h" && !a.includes("--to") ? HIT : NONE;
+};
+const { traceIds, lookupTrace, renderTraces } = require("./prefetch");
+
+test("traceIds: the searchie-<uuid> error ids a request names, at most two", () => {
+  assert.deepEqual(traceIds(`trace ID searchie-EDAD6982-984f-486a-bbe9-e43bb707cb40, again searchie-${T_ID}; job uuid ${T_ID}`), [T_ID]);
+  assert.deepEqual(traceIds("searchie-11111111-1111-1111-1111-111111111111 searchie-22222222-2222-2222-2222-222222222222 searchie-33333333-3333-3333-3333-333333333333").length, 2);
+  assert.deepEqual(traceIds("searchie-inc and SEARCHIE-INC-6DX are not error ids"), []);
+});
+
+test("a trace: Laravel's error, where it was thrown, the app calls and who was signed in, from that request's own line", async () => {
+  const calls = [];
+  const t = await lookupTrace(T_ID, { loki: fakeLoki(calls), days: 3 });
+  assert.deepEqual(calls.slice(0, 3).map((a) => a.slice(2).join(" ")), ["--from 24h --limit 5", "--from 48h --to 24h --limit 5", "--from 72h --to 48h --limit 5"], "three days, a day per query, side by side");
+  assert.equal(calls[0][1], `{service_name="laravel"} |= "${T_ID}"`);
+  assert.deepEqual(calls[3].slice(2), ["--from", "2026-10-20T18:22:38.345Z", "--to", "2026-10-20T18:22:42.345Z", "--limit", "100"]);
+  assert.equal(renderTraces([t]).split("\n").slice(2, 8).join("\n"), [
+    `• searchie-${T_ID} · 2026-10-20 18:22:40 UTC · build-969`,
+    "  error: Call to undefined method App\\Services\\Chargebee\\ChargebeeSubscriptionService::subscribe()",
+    "  thrown at: app/Http/Controllers/Api/TeamUserInvitationController.php:371",
+    "  app calls, innermost first: TeamUserInvitationController->assignFreePlan ← TeamUserInvitationController->accept",
+    "  signed in: no app user (no userId on the request's error line)",
+    "Next: read the code at that line (github-ro.mjs file searchie <path>) and count how often it happens: loki-ro count '{service_name=\"laravel\"} |= \"<the start of the error text>\"' --from 7d.",
+  ].join("\n"));
+  assert.match(renderTraces([t]), /this IS the error the person hit: lead with it\. Sentry only adds counts and first-seen; if Sentry is down, this is enough/);
+});
+
+test("a trace Loki doesn't have, or can't answer in time, says how to look further", async () => {
+  const t = await lookupTrace(T_ID, { loki: fakeLoki([], { found: false }), days: 3 });
+  assert.match(renderTraces([t]), /not in Laravel's logs for the last 72 h\. Older: loki-ro query '\{service_name="laravel"\} \|= "edad6982-984f-486a-bbe9-e43bb707cb40"' --from 96h --to 72h, and further back 24 h at a time/);
+  const broken = await lookupTrace(T_ID, { loki: async () => { throw new Error("local rate limit (20/min)"); }, days: 2 });
+  assert.match(renderTraces([broken]), /last 48 h \(part of the search failed: local rate limit \(20\/min\)\)/);
+  assert.match(renderTraces([{ uuid: T_ID, timedOut: true }]), /wasn't back in time\. Run it yourself: .* --from 24h/);
+});
+
+test("prefetch: an error id in the request is looked up first, never goes to the fast lane, and shows on the card", async () => {
+  const calls = [];
+  const r = await prefetch(`jo@studio.com can't accept the invite: "Oops, something went wrong on our end." searchie-${T_ID}`, { decide: decideAs("other", 0.9, { lookup_only: 0.95 }), lookup: fakeLookup(), capCheck: capOk, deps: { loki: fakeLoki(calls) } });
+  assert.ok(r.block.indexOf("ERROR TRACES") < r.block.indexOf("--- END"), "inside the block");
+  assert.match(r.block, /error: Call to undefined method App\\Services\\Chargebee/);
+  assert.equal(r.fastLane, false);
+  assert.equal(r.traces, 1);
+  assert.match(statusLine(r), / · error trace found in the logs$/);
+  const slow = await prefetch(`Oops searchie-${T_ID}`, { decide: decideAs("other", 0.9), capCheck: capOk, timeoutMs: 20, traceTimeoutMs: 60, deps: { loki: () => new Promise(() => {}) } });
+  assert.match(slow.block, /wasn't back in time/);
+});
+
+test("a trace found in the newest day stops the older searches", async () => {
+  const signals = [];
+  const loki = async (a, { signal } = {}) => {
+    if (a[1].includes("production.ERROR")) return NEAR;
+    signals.push(signal);
+    if (a[3] === "24h") return HIT;
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted"))));
+  };
+  const t = await lookupTrace(T_ID, { loki, days: 3 });
+  assert.equal(t.message, "Call to undefined method App\\Services\\Chargebee\\ChargebeeSubscriptionService::subscribe()");
+  assert.deepEqual(signals.map((s) => s.aborted), [false, true, true]);
+});

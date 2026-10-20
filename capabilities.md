@@ -166,6 +166,8 @@ the refund" or "deny it."
 
 ### A single Sentry issue's stack trace
 `node ~/mio-da-server/src/sentry.js <issueId>` — full detail for one issue (dataq searches/counts, this drills in).
+Sentry's API sometimes times out (503/504). A `searchie-<uuid>` doesn't need it: Laravel's log in Loki has the error and stack
+("Server logs" → "A searchie-<uuid> error id"). An outage is never where an investigation stops.
 
 ### Jira — is this a KNOWN, TRACKED bug? — `jira.js` (read-only) ✅ desk + deep
 Before you diagnose a bug from scratch OR tell a customer "I'll escalate this", **check whether
@@ -329,6 +331,18 @@ node ~/nova-tools/loki-ro.mjs labels                        # discover indexed l
 node ~/nova-tools/loki-ro.mjs label_values service_name     # values for a label
 node ~/nova-tools/loki-ro.mjs query '{service_name="laravel"} |= "cus_ABC123"' --from 6h --limit 200
 ```
+**A `searchie-<uuid>` error id (the "Oops, something went wrong on our end" page) → the exact error, in one query.**
+Laravel logs every one as an array dump with `'error_id'`, `'message'` and the app frames of `'trace'`:
+```bash
+node ~/nova-tools/loki-ro.mjs query '{service_name="laravel"} |= "<uuid>"' --from 24h     # 24 h per call: then --from 48h --to 24h, …
+```
+The same request logs a second line in the same second: `production.ERROR: <message> {"userId":…,"exception":"… at <file>:<line>)`
+plus the full `[stacktrace]`, giving where it was thrown, every call, and the signed-in user's id (no `userId` = no one signed in).
+Find it with `query '{service_name="laravel"} |= "production.ERROR"' --from <ts minus 2 s> --to <ts plus 2 s>` and take the line with
+the same message nearest in time (two can share a second). The server runs both for any id in the request, so check the ALREADY
+LOOKED UP block before you search. This is the root cause to lead with. Sentry adds counts and first-seen; its API sometimes
+times out (503/504), and that is never a reason to stop: Loki is enough.
+
 **Counting ("what's erroring", "how many", "how often", "top …"): let Loki count, in ONE call.** Never page raw
 lines and count them yourself: at today's volume a 1,000-line pull covers about 5 minutes of an hour, and
 counting it by hand took the DA 10 turns (2026-10-20). These return exact counts for the whole window in ~2 s:
@@ -686,8 +700,9 @@ node ~/nova-tools/hub-template.mjs test --reuse <copyHash> --css fixed.css --out
 it returns. When you impersonate a member to reproduce a bug, the JSON it prints carries:
 - **`traces`** — every `searchie-<uuid>` id seen on the page, in the console, or in any failing API body.
   This is the customer-visible failure id that ties the error to the backend. **When `traces` is non-empty,
-  look each one up:** `node ~/mio-da-server/src/sentry.js <issueId>` (or `dataq sentry issues "searchie-<uuid>"`)
-  and the Horizon failed-jobs view (`.../horizon/api/jobs/failed`). That lookup is the root cause — do it
+  look each one up:** in Loki first (`loki-ro query '{service_name="laravel"} |= "<uuid>"' --from 24h`: Laravel logs
+  every one with its error and stack; see "Server logs" → "A searchie-<uuid> error id"), then Sentry for counts
+  (`node ~/mio-da-server/src/sentry.js <issueId>` or `dataq sentry issues "searchie-<uuid>"`) and the Horizon failed-jobs view (`.../horizon/api/jobs/failed`). That lookup is the root cause — do it
   before you speculate.
 - **`errors`** — the failing requests (`{status,url,trace,message}`), so you can name the exact endpoint that 500'd.
 - **`downloads`** — files you asked it to pull. Add `--download <url>` (repeatable) to fetch an

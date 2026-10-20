@@ -6,8 +6,9 @@
 // batch by investigation type" in desk/, engineer/ and mio-va/CLAUDE.md), and three yes/no
 // questions: does the account record alone answer this (then src/fastLane.js answers it in
 // seconds), does it need billing records, does it need earlier emails. Meanwhile the account
-// lookup (src/lookup.js) runs for the customer email the request names, and any SRCH key gets
-// its Jira status and production deploy (jira.js). What Jev asks for comes next: Chargebee
+// lookup (src/lookup.js) runs for the customer email the request names, any SRCH key gets
+// its Jira status and production deploy (jira.js), and any searchie-<uuid> error id gets the
+// error Laravel logged for it (Loki, below). What Jev asks for comes next: Chargebee
 // invoices and refunds, HubSpot email history, or the owner's newest files for an upload
 // ticket. Things plain text already shows (an email, a SRCH key) are matched, not asked.
 //
@@ -77,6 +78,8 @@ function customerEmail(text) {
 
 // Pure: the SRCH keys a request names (at most 3).
 const srchKeys = (text) => [...new Set(String(text || "").match(/\bSRCH-\d+\b/g) || [])].slice(0, 3);
+// Pure: the searchie-<uuid> error ids a request names (at most 2), as bare lowercase uuids.
+const traceIds = (text) => [...new Set((String(text || "").match(/\bsearchie-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi) || []).map((s) => s.slice(9).toLowerCase()))].slice(0, 2);
 
 // Pure: Jev's answer → { type, confidence, probs }.
 function readKind(answers) {
@@ -162,8 +165,89 @@ function renderHistory(h) {
   return L.join("\n");
 }
 
+// ---------- error traces ----------
+// A searchie-<uuid> is the id on the "Oops, something went wrong on our end" page. Laravel logs each
+// one as an array dump ('error_id', 'message', 'trace'), next to the exception's own line, which adds
+// where it was thrown, the full stack and the signed-in user's id. So Loki answers it in one query.
+// (Brandon, 2026-10-20: the DA retried Sentry 9 times through a gateway outage and never looked in
+// Loki, which had the exact error.) A 24 h search takes about 8 s, so the days run side by side.
+const RELEASE = /\/var\/www\/webapp\/releases\/(build-\d+)\//;
+const logEntries = (out) => String(out || "").split(/\n(?=\d{4}-\d\d-\d\dT[\d:.]+Z )/).filter((e) => /^\d{4}-\d\d-\d\dT/.test(e));
+const unslash = (s) => String(s).replace(/\\\\/g, "\\").replace(/\\'/g, "'");
+const shortFn = (f) => String(f).replace(/\(\)$/, "").split("\\").pop(); // App\Http\…\Controller->fn → Controller->fn
+const entryTs = (e) => e.slice(0, e.indexOf(" "));
+
+// Pure: the logged error for one uuid in a loki-ro query's output, or null.
+function parseTraceHit(out, uuid) {
+  const e = logEntries(out).find((x) => x.includes(uuid)); if (!e) return null;
+  const msg = e.match(/'message' => '((?:[^'\\]|\\.)*)'/) || e.match(/"(?:message|error)":"((?:[^"\\]|\\.)*)"/);
+  const f = e.match(/=> '\/var\/www\/webapp\/releases\/build-\d+\/(\S+?):(\d+)\s+([^']+)'/);
+  return {
+    ts: entryTs(e), message: msg ? unslash(msg[1]) : null, build: (e.match(RELEASE) || [])[1] || null,
+    frame0: f ? { file: f[1], line: Number(f[2]), fn: shortFn(unslash(f[3])) } : null,
+    raw: msg ? null : e.split("\n").slice(0, 8).map((l) => l.slice(0, 220)).join("\n"),
+  };
+}
+// Pure: the same request's exception line (same message, nearest in time: two can share a second).
+function parseRequestLine(out, hit) {
+  if (!hit || !hit.message) return null;
+  const head = `production.ERROR: ${hit.message.slice(0, 60)}`, t = Date.parse(hit.ts);
+  const best = logEntries(out).filter((x) => x.includes(head) && !x.includes("error_id"))
+    .map((x) => ({ x, d: Math.abs(Date.parse(entryTs(x)) - t) })).filter((o) => o.d <= 1000).sort((a, b) => a.d - b.d)[0];
+  if (!best) return null;
+  const user = best.x.match(/\{"userId":(\d+)/);
+  const at = best.x.match(/ at \/var\/www\/webapp\/releases\/build-\d+\/(\S+?):(\d+)\)/);
+  const calls = [...best.x.matchAll(/^#\d+ \S+: (App\\\\[^\s(]+)\(\)/gm)].map((m) => unslash(m[1])).filter((c) => !/\\Middleware\\|\{closure\}|\\Http\\Kernel->/.test(c)).map(shortFn);
+  return { userId: user ? Number(user[1]) : null, thrownAt: at ? `${at[1]}:${at[2]}` : null, calls: [...new Set(calls)].slice(0, 4) };
+}
+const lokiWhy = (o) => (typeof o === "string" ? (o.trim().split("\n").filter(Boolean).pop() || "no answer from Loki").slice(0, 160) : o.error);
+// One uuid: the last `days` days, a day per query, side by side (the newest day is back in about
+// 8 s, older ones in 15-18 s). The newest day that has it wins and the older searches are stopped;
+// then the request's own line.
+async function lookupTrace(uuid, { loki, days = Number(process.env.PREFETCH_TRACE_DAYS || 3) }) {
+  const q = `{service_name="laravel"} |= "${uuid}"`;
+  const runs = Array.from({ length: days }, (_, i) => {
+    const ac = new AbortController();
+    return { ac, p: loki(["query", q, "--from", `${(i + 1) * 24}h`, ...(i ? ["--to", `${i * 24}h`] : []), "--limit", "5"], { signal: ac.signal }).catch((e) => ({ error: e.message })) };
+  });
+  const outs = [];
+  for (let i = 0; i < runs.length; i++) {
+    const o = await runs[i].p; outs.push(o);
+    const hit = typeof o === "string" ? parseTraceHit(o, uuid) : null;
+    if (!hit) continue;
+    for (const r of runs.slice(i + 1)) r.ac.abort();
+    if (hit.message) {
+      const t = Date.parse(hit.ts);
+      const near = await loki(["query", '{service_name="laravel"} |= "production.ERROR"', "--from", new Date(t - 2000).toISOString(), "--to", new Date(t + 2000).toISOString(), "--limit", "100"]).catch(() => "");
+      hit.request = parseRequestLine(near, hit);
+    }
+    return { uuid, ...hit };
+  }
+  const bad = outs.find((o) => typeof o !== "string" || !/^# \d+ lines/m.test(o));
+  return { uuid, missing: true, days, error: bad ? lokiWhy(bad) : null };
+}
+function renderTraces(list) {
+  const q = (u) => `loki-ro query '{service_name="laravel"} |= "${u}"'`;
+  const L = ["", "ERROR TRACES (loki-ro on Laravel's logs, already run for each searchie-<uuid> in the request; don't run these again). Laravel logs every one with its error and stack, so this IS the error the person hit: lead with it. Sentry only adds counts and first-seen; if Sentry is down, this is enough:"];
+  for (const t of list) {
+    const id = `searchie-${t.uuid}`;
+    if (t.timedOut) { L.push(`• ${id}: the lookup wasn't back in time. Run it yourself: ${q(t.uuid)} --from 24h (24 h per call; then --from 48h --to 24h, and so on).`); continue; }
+    if (t.missing) { L.push(`• ${id}: not in Laravel's logs for the last ${t.days * 24} h${t.error ? ` (part of the search failed: ${t.error})` : ""}. Older: ${q(t.uuid)} --from ${(t.days + 1) * 24}h --to ${t.days * 24}h, and further back 24 h at a time (Loki keeps 60+ days); or Sentry.`); continue; }
+    L.push(`• ${id} · ${t.ts.slice(0, 19).replace("T", " ")} UTC${t.build ? ` · ${t.build}` : ""}`);
+    if (t.message) L.push(`  error: ${t.message.slice(0, 300)}`);
+    else if (t.raw) L.push("  log entry:", ...t.raw.split("\n").map((l) => `    ${l}`));
+    const r = t.request || {};
+    if (r.thrownAt) L.push(`  thrown at: ${r.thrownAt}`);
+    if (r.calls && r.calls.length) L.push(`  app calls, innermost first: ${r.calls.join(" ← ")}`);
+    else if (t.frame0) L.push(`  first app frame: ${t.frame0.file}:${t.frame0.line} (${t.frame0.fn})`);
+    if (t.request) L.push(`  signed in: ${r.userId ? `app user ${r.userId}` : "no app user (no userId on the request's error line)"}`);
+  }
+  if (list.some((t) => t.message)) L.push(`Next: read the code at that line (github-ro.mjs file searchie <path>) and count how often it happens: loki-ro count '{service_name="laravel"} |= "<the start of the error text>"' --from 7d.`);
+  return L.join("\n");
+}
+
 // Pure: the block that goes into the DA's prompt.
-function render({ kind, plan, minConfidence, email, accountText, accountError, filesText, jiraText, billingText, historyText }) {
+function render({ kind, plan, minConfidence, email, accountText, accountError, filesText, jiraText, billingText, historyText, tracesText }) {
   const L = ["", "", "--- ALREADY LOOKED UP FOR YOU (by the server, before you started) ---"];
   if (kind && kind.confidence >= minConfidence && ROWS[kind.type]) {
     L.push(`Investigation type: "${ROWS[kind.type]}" (Jev ${Math.round(kind.confidence * 100)}%). Follow that row of "First batch by investigation type": what's below is done, so start with the rest of the row.`);
@@ -174,7 +258,7 @@ function render({ kind, plan, minConfidence, email, accountText, accountError, f
   if (why.length) L.push(`Also fetched because the request needs them: ${why.join(", ")}. Don't fetch these again.`);
   if (email && accountText) L.push(`Account lookup for ${email} is below (lookup.js, already run: don't run it again for this email).`, "", accountText);
   else if (email && accountError) L.push(`The account lookup for ${email} failed (${accountError}); run lookup.js yourself.`);
-  for (const t of [jiraText, billingText, historyText, filesText]) if (t) L.push(t);
+  for (const t of [tracesText, jiraText, billingText, historyText, filesText]) if (t) L.push(t);
   L.push("--- END OF WHAT WAS LOOKED UP ---");
   return L.join("\n");
 }
@@ -185,13 +269,15 @@ function realDeps() {
   const path = require("path");
   return {
     jira: (key) => new Promise((resolve, reject) => execFile(process.execPath, [path.join(__dirname, "jira.js"), key], { timeout: 12000, maxBuffer: 1 << 20 }, (e, out) => (e && !out ? reject(e) : resolve(String(out || ""))))),
+    loki: (args, { signal } = {}) => new Promise((resolve, reject) => execFile(process.execPath, ["--network-family-autoselection-attempt-timeout=5000", process.env.LOKI_RO || "/Users/brandon/nova-tools/loki-ro.mjs", ...args], { timeout: 30000, maxBuffer: 4 << 20, signal },
+      (e, out, err) => (e && !out ? reject(new Error(String(err || e.message).trim().split("\n").pop().slice(0, 160))) : resolve(String(out || ""))))),
     chargebee: () => require("./chargebeeClient").createChargebeeClient(),
     hubspot: () => require("./hubspotClient").createHubspotClient(),
   };
 }
 
 // Everything at once, capped at timeoutMs. Returns { kind, plan, email, fastLane, block, ms } or null.
-async function prefetch(text, { log = () => {}, timeoutMs = Number(process.env.PREFETCH_MAX_MS || 15000), decide, nova, lookup, capCheck, deps } = {}) {
+async function prefetch(text, { log = () => {}, timeoutMs = Number(process.env.PREFETCH_MAX_MS || 15000), traceTimeoutMs = Number(process.env.PREFETCH_TRACE_MAX_MS || 25000), decide, nova, lookup, capCheck, deps } = {}) {
   if (process.env.PREFETCH === "0") return null;
   const started = Date.now();
   const D = { ...realDeps(), ...(deps || {}) };
@@ -208,6 +294,10 @@ async function prefetch(text, { log = () => {}, timeoutMs = Number(process.env.P
   const jiraP = keys.length
     ? Promise.all(keys.map((k) => D.jira(k).then((o) => o.trim().slice(0, 1500), (e) => `${k}: lookup failed (${e.message})`)))
       .then((outs) => { got.jiraText = ["", "JIRA (jira.js, with production deploy status):", ...outs].join("\n"); })
+    : Promise.resolve();
+  const traces = traceIds(text);
+  const traceP = traces.length
+    ? Promise.all(traces.map((u) => lookupTrace(u, { loki: D.loki }))).then((list) => { got.traces = list; got.tracesText = renderTraces(list); }, (e) => log(`prefetch: trace lookup failed: ${e.message}`))
     : Promise.resolve();
   // What the plan asks for, once the plan and the account are both in.
   const followP = Promise.all([planP, acctP]).then(() => {
@@ -226,23 +316,27 @@ async function prefetch(text, { log = () => {}, timeoutMs = Number(process.env.P
     }
     return Promise.all(tasks);
   });
+  // An error id gets longer: its answer is the root cause, and searching for it costs the DA far more.
+  const cap = traces.length ? Math.max(timeoutMs, traceTimeoutMs) : timeoutMs;
   let timer;
-  await Promise.race([Promise.all([followP, jiraP]), new Promise((r) => { timer = setTimeout(r, timeoutMs); })]);
+  await Promise.race([Promise.all([followP, jiraP, traceP]), new Promise((r) => { timer = setTimeout(r, cap); })]);
   clearTimeout(timer);
-  if (email && !got.accountText && !got.accountError) got.accountError = `not back within ${Math.round(timeoutMs / 1000)}s`;
+  if (email && !got.accountText && !got.accountError) got.accountError = `not back within ${Math.round(cap / 1000)}s`;
+  if (traces.length && !got.tracesText) got.tracesText = renderTraces(traces.map((uuid) => ({ uuid, timedOut: true })));
   // 0.7: on 49 past requests, 42 of the 44 typed at 0.7+ matched a hand label (2026-10-14).
   const minConfidence = cut("PREFETCH_TYPE_MIN", 0.7);
-  if (!got.kind && !email && !got.jiraText) return null;
+  if (!got.kind && !email && !got.jiraText && !got.tracesText) return null;
   const ms = Date.now() - started;
   const p = got.plan || {};
-  // The fast lane needs Jev to be sure the record answers it, and the record itself.
-  const fastLane = p.lookupOnly >= cut("FAST_LANE_MIN", 0.85) && Boolean(email && got.accountText) && !keys.length;
-  const fetched = [got.accountText && "account", got.jiraText && "jira", got.billingText && "billing", got.historyText && "emails", got.filesText && "files"].filter(Boolean);
+  const tracesFound = (got.traces || []).filter((t) => t.message || t.raw).length;
+  // The fast lane needs Jev to be sure the record answers it, and the record itself. An error id is never a record question.
+  const fastLane = p.lookupOnly >= cut("FAST_LANE_MIN", 0.85) && Boolean(email && got.accountText) && !keys.length && !traces.length;
+  const fetched = [got.accountText && "account", got.jiraText && "jira", tracesFound && `${tracesFound} trace${tracesFound > 1 ? "s" : ""}`, got.billingText && "billing", got.historyText && "emails", got.filesText && "files"].filter(Boolean);
   log(`prefetch: type ${got.kind ? `${got.kind.type} ${Math.round(got.kind.confidence * 100)}%` : "unknown"} · plan lookupOnly ${fmtP(p.lookupOnly)} billing ${fmtP(p.billing)} history ${fmtP(p.history)} · fetched ${fetched.join(", ") || "nothing"}${fastLane ? " · FAST LANE" : ""} in ${(ms / 1000).toFixed(1)}s`);
   rememberType(got.kind, p, ms);
   return {
-    kind: got.kind || null, plan: got.plan || null, email, ms, fastLane, accountText: got.accountText || null, account: got.account || null,
-    block: render({ kind: got.kind, plan: got.plan, minConfidence, email, accountText: got.accountText, accountError: got.accountError, filesText: got.filesText, jiraText: got.jiraText, billingText: got.billingText, historyText: got.historyText }),
+    kind: got.kind || null, plan: got.plan || null, email, ms, fastLane, accountText: got.accountText || null, account: got.account || null, traces: tracesFound,
+    block: render({ kind: got.kind, plan: got.plan, minConfidence, email, accountText: got.accountText, accountError: got.accountError, filesText: got.filesText, jiraText: got.jiraText, billingText: got.billingText, historyText: got.historyText, tracesText: got.tracesText }),
   };
 }
 const fmtP = (x) => (x == null ? "-" : `${Math.round(x * 100)}%`);
@@ -262,7 +356,7 @@ function rememberType(kind, plan, ms) {
 function statusLine(r) {
   if (!r) return null;
   const t = r.kind && ROWS[r.kind.type] ? ROWS[r.kind.type] : null;
-  return `🧭 ${t ? `Looks like: ${t}` : "Type: general"}${r.email ? " · account looked up" : ""}`;
+  return `🧭 ${t ? `Looks like: ${t}` : "Type: general"}${r.email ? " · account looked up" : ""}${r.traces ? ` · error trace${r.traces > 1 ? "s" : ""} found in the logs` : ""}`;
 }
 
-module.exports = { prefetch, classify, requestState, customerEmail, srchKeys, readKind, readPlan, render, renderFiles, renderBilling, renderHistory, recentFiles, statusLine, TYPES, ROWS, QUESTION, PLAN };
+module.exports = { prefetch, classify, requestState, customerEmail, srchKeys, traceIds, parseTraceHit, parseRequestLine, lookupTrace, renderTraces, readKind, readPlan, render, renderFiles, renderBilling, renderHistory, recentFiles, statusLine, TYPES, ROWS, QUESTION, PLAN };
