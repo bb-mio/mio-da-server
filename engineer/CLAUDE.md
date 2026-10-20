@@ -237,6 +237,17 @@ node ~/nova-tools/loki-ro.mjs labels                        # discover labels �
 node ~/nova-tools/loki-ro.mjs query '{service_name="laravel"} |= "cus_ABC123"' --from 6h --limit 200
 node ~/nova-tools/loki-ro.mjs query '{service_name=~"mio-backend-production/.+"} | json | level=~"error|critical"' --from 2h
 ```
+**Counting ("what's erroring", "how many", "how often", "top …"): let Loki count, in ONE call.** Never page raw
+lines and count them yourself: at today's volume a 1,000-line pull covers about 5 minutes of an hour, and
+counting it by hand took the DA 10 turns (2026-10-20). These return exact counts for the whole window in ~2 s:
+```bash
+node ~/nova-tools/loki-ro.mjs errors --from 1h              # top Laravel error kinds: count · message · file:line
+node ~/nova-tools/loki-ro.mjs count '{service_name="laravel", environment="production"} |= "cus_ABC123"' --from 24h
+node ~/nova-tools/loki-ro.mjs count '{service_name="nginx"} | regexp `" (?P<status>[0-9]{3}) `' --by status --from 1h
+```
+`errors` takes `--service`, `--env`, `--top`; "(no message: abort)" is a deliberate HTTP error response, not a
+crash. `count --by` groups by indexed labels or ones your query extracts (`| json`, `| regexp`). Then pull a few
+raw lines of the kind that matters with `query … --limit 3` to quote as evidence.
 - **LogQL, not KQL:** `{ }` holds INDEXED LABELS ONLY (`service_name`, `namespace`, `environment`,
   `filename`, `container`, `hostname`). A customer email, Stripe id, file/media id, error id, request id is a
   LINE FILTER after the selector (`|=`, `|~`, `|~ "(?i)error"`), NEVER inside the braces (that's a parse error).
