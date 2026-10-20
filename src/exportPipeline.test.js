@@ -113,9 +113,10 @@ test("the watcher: posts the CSV with a summary when the report is done, then fo
     if (a[0] === "status") return { ok: true, reports: n++ ? [{ id: 169, title: "Report - 2026-01-01 - 2026-10-19", status: "success" }] : [{ id: 169, title: "Report - 2026-01-01 - 2026-10-19", status: "pending" }] };
     if (a[0] === "download") { fs.writeFileSync(a[4], csv); return { ok: true }; }
   };
-  await xp.tick({ store, slackFor: () => slack, tool });
-  assert.equal(slack.calls.length, 0, "pending: nothing posted");
-  await xp.tick({ store, slackFor: () => slack, tool });
+  const loki = async () => ({ ok: true, text: "" });
+  await xp.tick({ store, slackFor: () => slack, tool, loki });
+  assert.deepEqual(slack.calls.map((c) => c[0]), ["update"], "pending: only the indicator, nothing posted");
+  await xp.tick({ store, slackFor: () => slack, tool, loki });
   const up = slack.calls.find((c) => c[0] === "upload")[1];
   assert.equal(up.thread_ts, "9.9");
   assert.equal(up.csv, csv);
@@ -135,6 +136,64 @@ test("the watcher: a failed report and a timeout are each said in the thread", a
   const posts = slack.calls.filter((c) => c[0] === "post").map((c) => c[1]);
   assert.match(posts.find((p) => p.thread_ts === "1.1").text, /marked .* as failed \(report 7\)/);
   assert.match(posts.find((p) => p.thread_ts === "2.2").text, /hasn't finished after 3 hours and no report appeared/);
+});
+
+// Horizon's lines as loki-ro prints them (newest first), from 2026-10-20.
+const HZ = [
+  "# 7 lines · 3.0h window · limit 200 (read-only, redacted)",
+  "2026-10-20T15:35:59.240Z [2026-10-20 15:35:57][cee5e630-2504-4b9c-812a-5a462bd29fcd] Processing: App\\Jobs\\ExportHubContentAnalyticsInCsvJob",
+  "2026-10-20T15:00:44.145Z [2026-10-20 15:00:43][1a0d254e-7036-4e12-ad8f-48b888784e2b] Processed:  App\\Jobs\\ExportHubContentAnalyticsInCsvJob",
+  "2026-10-20T15:00:44.145Z [2026-10-20 15:00:43][1a0d254e-7036-4e12-ad8f-48b888784e2b] Processing: App\\Jobs\\ExportHubContentAnalyticsInCsvJob",
+  "2026-10-20T14:51:31.445Z [2026-10-20 14:51:31][643d40b2-8d82-4ef4-9b6e-367adcc53ace] Processed:  App\\Jobs\\ExportHubContentAnalyticsInCsvJob",
+  "2026-10-20T14:51:31.445Z [2026-10-20 14:51:30][643d40b2-8d82-4ef4-9b6e-367adcc53ace] Processing: App\\Jobs\\ExportHubContentAnalyticsInCsvJob",
+].join("\n");
+const T = (hms) => Date.parse(`2026-10-20T${hms}Z`);
+
+test("Horizon's lines: this export's job is the first picked up after it was asked for", () => {
+  const ev = xp.parseHorizon(HZ);
+  assert.deepEqual(ev.map((e) => `${e.uuid.slice(0, 4)} ${e.event}`), ["643d Processing", "643d Processed", "1a0d Processing", "1a0d Processed", "cee5 Processing"], "oldest first; a start before its end in the same second");
+  assert.deepEqual(xp.horizonState(ev, { since: T("15:00:30") }), { state: "processed", uuid: "1a0d254e-7036-4e12-ad8f-48b888784e2b", pickedAt: T("15:00:43"), attempt: 1, endedAt: T("15:00:43") });
+  const live = xp.horizonState(ev, { since: T("15:00:30"), claimed: new Set(["1a0d254e-7036-4e12-ad8f-48b888784e2b"]) });
+  assert.deepEqual(live, { state: "processing", uuid: "cee5e630-2504-4b9c-812a-5a462bd29fcd", pickedAt: T("15:35:57"), attempt: 1, endedAt: null });
+  assert.deepEqual(xp.horizonState(ev, { since: T("15:40:00") }), { state: "queued" });
+  const retried = xp.parseHorizon(HZ + "\n2026-10-20T16:05:59.000Z [2026-10-20 16:05:58][cee5e630-2504-4b9c-812a-5a462bd29fcd] Processing: App\\Jobs\\ExportHubContentAnalyticsInCsvJob");
+  assert.equal(xp.horizonState(retried, { uuid: "cee5e630-2504-4b9c-812a-5a462bd29fcd" }).attempt, 2);
+  assert.equal(xp.parseHorizon(HZ + "\n" + HZ).length, 5, "a line Loki returns twice counts once");
+});
+
+test("the indicator: the status message shows the Horizon job live, refreshed every 2 minutes", async () => {
+  const store = fakeStore(), slack = fakeSlack();
+  xp.save(store, { id: "h1", status: "running", channel: "C1", thread_ts: "9.9", formTs: "9.10", hub: { id: 16357, title: "InstaclubHub" }, from: "2026-01-01", to: "2026-10-20", beforeMaxReportId: 109, requestedAt: T("15:35:50"), startedAt: T("15:35:57"), createdAt: T("15:05:00"), startedBy: "U7" });
+  const tool = async () => ({ ok: true, reports: [{ id: 171, title: "Report - 2026-01-01 - 2026-10-20", status: "pending" }] });
+  const lokiCalls = [];
+  let text = HZ;
+  const loki = async (a) => { lokiCalls.push(a); return { ok: true, text }; };
+  let t = T("15:54:00");
+  const tickAt = () => xp.tick({ store, slackFor: () => slack, tool, loki, now: () => t });
+  await tickAt();
+  assert.deepEqual(lokiCalls[0], ["query", '{service_name="laravel-horizon"} |= "ExportHubContentAnalyticsInCsvJob"', "--from", "2026-10-20T15:35:45.000Z", "--limit", "200"]);
+  const u = slack.calls[0][1];
+  assert.equal(u.ts, "9.10");
+  assert.match(u.blocks[0].text, /export started\* by <@U7>: .*InstaclubHub/);
+  assert.equal(u.blocks[1].elements[0].text, "⏳ *Horizon:* processing for 18 min (job `cee5e630`), picked up <!date^1792510557^{time}|15:35 UTC> · Nova report #171: pending · updated <!date^1792511640^{time}|15:54 UTC>");
+  assert.equal(xp.load(store, "h1").horizon.uuid, "cee5e630-2504-4b9c-812a-5a462bd29fcd");
+  t += 60e3; await tickAt();
+  assert.equal(lokiCalls.length, 1, "not again within 2 minutes");
+  t += 60e3; text = "2026-10-20T15:56:01.000Z [2026-10-20 15:56:00][cee5e630-2504-4b9c-812a-5a462bd29fcd] Failed:     App\\Jobs\\ExportHubContentAnalyticsInCsvJob\n" + HZ;
+  await tickAt();
+  assert.equal(lokiCalls.length, 2);
+  const post = slack.calls.find((c) => c[0] === "post")[1];
+  assert.equal(post.text, "❌ Horizon logged the export job for InstaclubHub as failed after 20 min: https://app.membership.io/horizon/failed/cee5e630-2504-4b9c-812a-5a462bd29fcd. Nova's report #171 isn't done; if it still finishes, I'll post the CSV here.");
+  assert.match(slack.calls[slack.calls.length - 1][1].blocks[1].elements[0].text, /^❌ \*Horizon:\* the job failed after 20 min \(job `cee5e630`\)/);
+  t += 120e3; await tickAt();
+  assert.equal(slack.calls.filter((c) => c[0] === "post").length, 1, "the failure is said once");
+  assert.equal(xp.load(store, "h1").status, "running", "still watching Nova's report");
+});
+
+test("the indicator: not picked up yet, and Loki unreachable, are both said plainly", () => {
+  const job = { startedAt: T("15:00:00"), reportId: null };
+  assert.match(xp.progressLine(job, { state: "queued" }, T("15:03:00")), /^⏳ \*Horizon:\* queued, not picked up yet \(3 min since the export started\) · no Nova report yet · updated /);
+  assert.match(xp.progressLine({ ...job, reportId: 9, reportStatus: "pending" }, { state: "unknown" }, T("16:10:00")), /^⏳ Horizon's logs couldn't be read just now \(1 h 10 min since the export started\) · Nova report #9: pending/);
 });
 
 test("parseCsv handles quotes, commas and doubled quotes", () => {

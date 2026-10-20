@@ -11,7 +11,8 @@
 //   5. Start: nova-tools/nova-export.mjs runs the one Nova action the pipeline may run (the write
 //      exception, Brandon 2026-10-20). The job is kept in the store.
 //   6. Watch: index.js ticks every 30 s; when the hub's new report is done, the CSV is downloaded,
-//      summarized and posted as a file in the same thread, then deleted from disk.
+//      summarized and posted as a file in the same thread, then deleted from disk. Until then the
+//      status message carries a live Horizon line (the indicator, below), refreshed every 2 min.
 //
 // The CSV has one row per video: File Title, Folder Title, Playlists, Tags, Consumption Time. That
 // last column is SECONDS: for each viewing session, how far into the video the viewer got (the
@@ -145,9 +146,10 @@ function runTool(args, { env } = {}) {
   }));
 }
 async function start(job, { tool = runTool, log = () => {} } = {}) {
+  const requestedAt = Date.now(); // Horizon picks the job up after this (the indicator matches on it)
   const r = await tool(["start", "--hub", String(job.hub.id), "--from", job.from, "--to", job.to, "--i-am-authorized"], { env: { MIODA_EXPORT_PIPELINE: "1" } });
   if (!r.ok) { log(`export ${job.id}: start failed: ${r.error}`); return { ok: false, error: r.error }; }
-  Object.assign(job, { status: "running", beforeMaxReportId: r.beforeMaxReportId || 0, startedAt: Date.now() });
+  Object.assign(job, { status: "running", beforeMaxReportId: r.beforeMaxReportId || 0, requestedAt, startedAt: Date.now() });
   log(`export ${job.id}: started hub ${job.hub.id} ${job.from}..${job.to} (reports before: ${job.beforeMaxReportId})`);
   return { ok: true };
 }
@@ -256,9 +258,81 @@ function deliveryText(job, s) {
   return L.join("\n");
 }
 
+// ---------- the Horizon indicator ----------
+// Brandon, 2026-10-20: "an indicator in-channel to watch how the horizon job is doing". While the
+// report is pending, the thread's status message gets a live line, refreshed every 2 minutes:
+// whether Horizon has picked the job up, how long it has been processing, and the report in Nova.
+// Read-only: Horizon's own log lines in Loki (loki-ro) and the hub's Reports (nova-export status).
+// Horizon logs "[time][job uuid] Processing|Processed|Failed: App\Jobs\ExportHubContentAnalyticsInCsvJob";
+// this export's job is the first one picked up after the export was asked for, skipping a uuid
+// that another live export has already claimed.
+const LOKI_RO = process.env.LOKI_RO || "/Users/brandon/nova-tools/loki-ro.mjs";
+const PROGRESS_MS = Number(process.env.EXPORT_PROGRESS_MS || 120000);
+const HORIZON_FAILED = "https://app.membership.io/horizon/failed";
+const HZ_QUERY = '{service_name="laravel-horizon"} |= "ExportHubContentAnalyticsInCsvJob"';
+const HZ_LINE = /\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\]\[([0-9a-f-]{36})\] (Processing|Processed|Failed):\s+App\\Jobs\\ExportHubContentAnalyticsInCsvJob\b/;
+const HZ_RANK = { Processing: 0, Processed: 1, Failed: 1 }; // same second: the start comes first
+function runLoki(args) {
+  return new Promise((resolve) => execFile(NODE, ["--network-family-autoselection-attempt-timeout=5000", LOKI_RO, ...args], { timeout: 120000, maxBuffer: 1 << 20 }, (err, stdout, stderr) =>
+    resolve(err ? { ok: false, error: String(stderr || err.message).trim().split("\n").pop().slice(0, 200) } : { ok: true, text: String(stdout || "") })));
+}
+function parseHorizon(text) {
+  const seen = new Set(), out = [];
+  for (const line of String(text || "").split("\n")) {
+    const m = line.match(HZ_LINE); if (!m || seen.has(m.slice(1).join("|"))) continue;
+    seen.add(m.slice(1).join("|"));
+    out.push({ at: Date.parse(m[1].replace(" ", "T") + "Z"), uuid: m[2], event: m[3] }); // Horizon logs in UTC
+  }
+  return out.sort((a, b) => a.at - b.at || HZ_RANK[a.event] - HZ_RANK[b.event]);
+}
+// Where this export's job is: queued (not picked up yet), processing, processed or failed.
+function horizonState(events, { uuid, since, claimed = new Set() }) {
+  if (!uuid) {
+    const first = events.find((e) => e.event === "Processing" && e.at >= since && !claimed.has(e.uuid));
+    if (!first) return { state: "queued" };
+    uuid = first.uuid;
+  }
+  const mine = events.filter((e) => e.uuid === uuid), tries = mine.filter((e) => e.event === "Processing");
+  if (!tries.length) return { state: "queued", uuid };
+  const last = mine[mine.length - 1];
+  const state = last.event === "Processed" ? "processed" : last.event === "Failed" ? "failed" : "processing";
+  return { state, uuid, pickedAt: tries[tries.length - 1].at, attempt: tries.length, endedAt: state === "processing" ? null : last.at };
+}
+const dur = (ms) => { const m = Math.max(0, Math.round(ms / 60000)); return m < 1 ? "under a minute" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+const clock = (ms) => `<!date^${Math.floor(ms / 1000)}^{time}|${new Date(ms).toISOString().slice(11, 16)} UTC>`; // each reader's own time zone
+function progressLine(job, hz, now) {
+  const id = hz.uuid ? ` (job \`${hz.uuid.slice(0, 8)}\`)` : "";
+  let h;
+  if (hz.state === "processing") h = `⏳ *Horizon:* processing for ${dur(now - hz.pickedAt)}${id}, picked up ${clock(hz.pickedAt)}${hz.attempt > 1 ? `, attempt ${hz.attempt}` : ""}`;
+  else if (hz.state === "processed") h = `✅ *Horizon:* finished in ${dur(hz.endedAt - hz.pickedAt)}${id}; the CSV follows once Nova has it`;
+  else if (hz.state === "failed") h = `❌ *Horizon:* the job failed after ${dur(hz.endedAt - hz.pickedAt)}${id}`;
+  else if (hz.state === "queued") h = `⏳ *Horizon:* queued, not picked up yet (${dur(now - job.startedAt)} since the export started)`;
+  else h = `⏳ Horizon's logs couldn't be read just now (${dur(now - job.startedAt)} since the export started)`;
+  return `${h} · ${job.reportId ? `Nova report #${job.reportId}: ${job.reportStatus || "pending"}` : "no Nova report yet"} · updated ${clock(now)}`;
+}
+async function progress(job, { store, slack, loki, now, log }) {
+  job.progressAt = now;
+  const since = (job.requestedAt || job.startedAt - 30e3) - 5e3;
+  const r = await loki(["query", HZ_QUERY, "--from", new Date(since).toISOString(), "--limit", "200"]);
+  let hz = { state: "unknown" };
+  if (r.ok) {
+    const claimed = new Set(activeJobs(store).filter((j) => j.id !== job.id && j.horizon && j.horizon.uuid).map((j) => j.horizon.uuid));
+    hz = horizonState(parseHorizon(r.text), { uuid: job.horizon && job.horizon.uuid, since, claimed });
+  } else log(`export ${job.id}: horizon check failed: ${r.error}`);
+  if (hz.uuid) job.horizon = { ...(job.horizon || {}), uuid: hz.uuid, state: hz.state };
+  if (hz.state === "failed" && !job.horizon.failNoted) { // an edit doesn't notify anyone: say it in the thread once
+    job.horizon.failNoted = true;
+    await slack.post({ thread_ts: job.thread_ts, text: `❌ Horizon logged the export job for ${job.hub.title} as failed after ${dur(hz.endedAt - hz.pickedAt)}: ${HORIZON_FAILED}/${hz.uuid}. Nova's report${job.reportId ? ` #${job.reportId}` : ""} isn't done; if it still finishes, I'll post the CSV here.` }).catch(() => {});
+  }
+  save(store, job);
+  const line = progressLine(job, hz, now);
+  await slack.update({ ts: job.formTs, text: `Content analytics export: ${job.hub.title}, ${job.from} → ${job.to}`, blocks: [
+    { type: "markdown", text: startedText(job, job.startedBy) }, { type: "context", elements: [{ type: "mrkdwn", text: line }] }] }).catch(() => {});
+}
+
 // ---------- the watcher (index.js, every 30 s) ----------
 let ticking = false;
-async function tick({ store, slackFor, tool = runTool, log = () => {}, now = () => Date.now() }) {
+async function tick({ store, slackFor, tool = runTool, loki = runLoki, log = () => {}, now = () => Date.now() }) {
   if (ticking) return; ticking = true;
   try {
     for (const job of activeJobs(store)) {
@@ -269,7 +343,7 @@ async function tick({ store, slackFor, tool = runTool, log = () => {}, now = () 
       if (!st.ok) { log(`export ${job.id}: status check failed: ${st.error}`); continue; }
       const title = `Report - ${job.from} - ${job.to}`;
       const rep = (st.reports || []).filter((r) => r.title === title).sort((a, b) => a.id - b.id)[0];
-      if (rep) job.reportId = rep.id;
+      if (rep) { job.reportId = rep.id; job.reportStatus = rep.status; }
       if (rep && rep.status === "success") {
         fs.mkdirSync(EXPORT_DIR, { recursive: true, mode: 0o700 });
         const safe = String(job.hub.title).replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || `hub-${job.hub.id}`;
@@ -286,12 +360,16 @@ async function tick({ store, slackFor, tool = runTool, log = () => {}, now = () 
       } else if (rep && rep.status === "failed") {
         job.status = "failed"; save(store, job);
         await slack.post({ thread_ts: job.thread_ts, text: `❌ Nova marked the content analytics export for ${job.hub.title} (${job.from} → ${job.to}) as failed (report ${rep.id}). A shorter range usually works; @mention me to try again.` }).catch(() => {});
+        if (job.formTs) await slack.update({ ts: job.formTs, text: "Content analytics export failed", markdown: `❌ *Content analytics export failed*: ${hubText(job.hub)}, ${job.from} → ${job.to} (Nova report #${rep.id}). Details below.` }).catch(() => {});
       } else if (now() - job.startedAt > TIMEOUT_MS) {
         job.status = "timeout"; save(store, job);
         await slack.post({ thread_ts: job.thread_ts, text: `⏱️ The content analytics export for ${job.hub.title} hasn't finished after ${Math.round(TIMEOUT_MS / 3600e3)} hours${job.reportId ? ` (report ${job.reportId} still ${rep ? rep.status : "pending"})` : " and no report appeared in Nova"}. Check the hub's Reports in Nova: ${NOVA_UI}/hubs/${job.hub.id}` }).catch(() => {});
+        if (job.formTs) await slack.update({ ts: job.formTs, text: "Content analytics export didn't finish", markdown: `⏱️ *Content analytics export didn't finish within ${Math.round(TIMEOUT_MS / 3600e3)} hours*: ${hubText(job.hub)}, ${job.from} → ${job.to}. Details below.` }).catch(() => {});
+      } else if (job.formTs && now() - (job.progressAt || 0) >= PROGRESS_MS) {
+        await progress(job, { store, slack, loki, now: now(), log }); // still pending: refresh the Horizon line
       }
     }
   } catch (e) { log(`export watcher: ${e.message}`); } finally { ticking = false; }
 }
 
-module.exports = { EXPORT_Q, eligible, extractPrompt, parseExtract, resolveHub, hashDecode, missing, formBlocks, begin, start, onPick, onStart, onCancel, hubModal, onHubText, parseCsv, summarize, deliveryText, tick, load, save, activeJobs, jobIdOf };
+module.exports = { EXPORT_Q, eligible, extractPrompt, parseExtract, resolveHub, hashDecode, missing, formBlocks, begin, start, onPick, onStart, onCancel, hubModal, onHubText, parseCsv, summarize, deliveryText, parseHorizon, horizonState, progressLine, tick, load, save, activeJobs, jobIdOf };
