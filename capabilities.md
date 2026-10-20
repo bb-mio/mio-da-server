@@ -277,6 +277,50 @@ Consumption Time); **Consumption Time is in seconds**: per viewing session, how 
 got, summed (skipping ahead counts). Past exports for a hub are under its *Reports* in Nova
 (`/nova-api/hub-reports?viaResource=hubs&viaResourceId=<id>&viaRelationship=reports&relationshipType=hasMany`).
 
+### CSV reports: what you can export without the database ✅ desk + deep
+When an agent wants data as a file ("the members of X with their answers", "which pages get the most visits",
+"who watched Y last month"), **check it against this list first**. If it's here, build the CSV and hand it over
+(below). If it isn't, say so in one line, name what's missing (e.g. "button clicks aren't recorded"), and offer
+the closest file you *can* make. Never promise a database pull. (Brandon, 2026-10-20: stay within what Nova and
+the owner's own view show.)
+
+**Read a hub as its owner sees it** (read-only: one impersonation cycle, at most 50 s, allowlisted reads only):
+```bash
+node ~/nova-tools/owner-read.mjs --hub <id|hash> --get '<read>' [--get '<read>' …] [--pages N] --out "$MIODA_FILES_DIR/raw" --i-am-authorized
+```
+One JSON file per read (`data` = every row across the pages read, `total`); it prints where each went. A cut-off
+read prints `next`: run again with `--get '<next>'` to continue. Reads (relative to /api/internal/v2; `{hub}` is
+filled in with the hub's hash), checked 2026-10-20:
+
+| What | Read | Notes |
+|---|---|---|
+| Members of the hub: email, name, joined, last seen, subscription status, role, **tags and onboarding answers** | `audience/v2?filter[hub]={hub}&limit=100` with `--pages 50` | cursor paging; `total` = the member count. Not `hubs/{hub}/members`: it errors for every hub |
+| Members of one segment | `audience/v2?filter[segments][0]=<segment hash>&limit=100` | segment hashes from `segments`; `segments/<hash>` gives `audiences_count` to cross-check (only tried on an empty segment so far) |
+| The onboarding questions and their options | `hubs/{hub}/attributes` | the answers are on each member (above) |
+| Hub totals for a period: visits, plays, completions, searches, active users | `hubs/{hub}/analytics/snapshot?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD` | |
+| Who did what and when: watched, completed, searched, liked, commented, viewed a discussion or text document | `hubs/{hub}/analytics/activity?start_date=…&end_date=…` with `--pages N` | one row per event: member, action, the content's title, time |
+| Pages, playlists, files of the hub | `hubs/{hub}/pages`, `hubs/{hub}/playlists`, `hubs/{hub}/files` | page hash → title for a page report |
+| Achievements, segments, tags | `hubs/{hub}/achievements`, `segments`, `tags/audience` | |
+
+**Visits per page** (page loads in the server logs; Loki keeps 60+ days):
+```bash
+node ~/nova-tools/loki-ro.mjs count '{service_name="nginx"} |= "GET /api/hub/<hub hash>/pages/" | regexp `/api/hub/<hub hash>/pages/(?P<page>[A-Za-z0-9]+)`' --by page --top 50 --from 7d
+```
+Up to 7 days per call (about 45-90 s). For a month, run 7-day windows (`--from 7d`, then `--from 14d --to 7d`, …)
+and add them up; map page hashes to titles with `hubs/{hub}/pages`. It counts every load of a page (members,
+the owner, staff, reloads), not unique visitors: say so in the caption.
+
+**Watch time per video** is the export pipeline's job (section above), not this.
+
+**Not possible without the database or engineering (say so):** clicks on buttons or links (not recorded), unique
+visitors per page, email opens and clicks, what members paid the client (the client's own Stripe), page loads
+older than Loki keeps, and anything a hub owner can't see in their own app.
+
+**Hand it over:** build the CSV with python3's csv module into `"$MIODA_FILES_DIR/<clear-name>.csv"` and add
+`FILE: <path> | <what: hub, period, rows>` to your answer. It's posted in this thread after the answer; the run's
+folder (raw JSON included) is deleted afterwards. Only the columns asked for: no emails unless the request needs
+them. Files are never posted in a client's channel or by DM.
+
 ### Server logs — Grafana Loki (READ-ONLY, bounded) via `loki-ro` ✅ desk + deep
 Production logs live in Grafana **Loki**. Query them READ-ONLY through the guarded wrapper — **never raw
 `logcli`** (the wrapper enforces the bounds; raw logcli doesn't). All timestamps are UTC.

@@ -17,6 +17,9 @@ const reviewContext = require("./reviewContext");
 const shots = require("./shots");
 shots.startRun(); // this run's screenshot folder, handed to the DA's tools (src/shots.js)
 process.on("exit", () => shots.finish());
+const files = require("./files");
+files.startRun(); // this run's files folder (a CSV report), posted in the thread after the answer (src/files.js)
+process.on("exit", () => files.finish());
 
 // index.js opens the usage row and hands us its id, because only this process
 // knows how the run actually ended (and whether the backup LLM had to step in).
@@ -178,7 +181,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
     const { extractLogin } = require("./screenshot");
     const login = extractLogin(answer);
     // Display: strip the raw LOGIN_ markers, append a clean copyable login block.
-    let md = slackifyLinks(answer).replace(/^\s*LOGIN_(?:EMAIL|PASSWORD):.*$/gim, "").replace(/^\s*(?:ZAP_)?SHOT:.*$/gim, "").replace(/\n{3,}/g, "\n\n").trim().slice(0, 11000);
+    let md = slackifyLinks(answer).replace(/^\s*LOGIN_(?:EMAIL|PASSWORD):.*$/gim, "").replace(/^\s*(?:ZAP_)?SHOT:.*$/gim, "").replace(/^\s*FILE:.*$/gim, "").replace(/\n{3,}/g, "\n\n").trim().slice(0, 11000);
     if (login) md += `\n\n🔑 *Test login* (to view the build):\n\`\`\`\nEmail:    ${login.email}\nPassword: ${login.password}\n\`\`\``;
     const ephemeral = !!EPHEMERAL_USER && !viaUrl;
     if (ephemeral) {
@@ -379,6 +382,14 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
       }
       await shots.post(slack, thread_ts, taken, log); // one standard message, numbered
       if (any) await slack.update({ ts: statusTs, text: `✅ *Mio DA finished* — ${secs()}s` }).catch(() => {});
+    }
+    // Files the DA made for this answer (a CSV report), posted in THIS thread (src/files.js). A
+    // client's channel only gets a private note: files never go there and are never DMed.
+    const made = files.collect(answer);
+    if (made.length) {
+      if (ephemeral) await slack.postEphemeral({ user: EPHEMERAL_USER, thread_ts, text: files.elsewhereNote(made) }).catch(() => {});
+      else if (viaUrl) await respondUrl({ response_type: "ephemeral", text: "📎 I made a file for this but can't post files here. Ask me in #mio-digital-assistant to get it." }).catch(() => {});
+      else await files.post(slack, thread_ts, made, log);
     }
   } catch (e) {
     if (heartbeat) clearInterval(heartbeat);

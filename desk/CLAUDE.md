@@ -66,6 +66,8 @@ Work out what they are truly asking — often more than one thing. Then:
   plan; the entitlement matrix is in `mio-va/CLAUDE.md` (`PLAN ENTITLEMENTS`).
 - **"Do you have an API / API docs / endpoints?"** Yes: link https://searchie.readme.io/reference. What it
   covers and doesn't (no transcripts, progress or page structure): `capabilities.md` → "Customer-facing public API".
+- **"Can you export / pull a CSV of …"**: check `capabilities.md` → "CSV reports" (what's possible without the
+  database), build it with owner-read.mjs / loki-ro count, save it in "$MIODA_FILES_DIR", add a `FILE:` line.
 - **Watch time per video / content analytics exports** run through the export pipeline, not you: if one reaches
   you, tell the agent to ask "export content analytics for <hub> from <date> to <date>" (`capabilities.md` → "Content analytics exports").
 - **Feedback and feature requests go to the Membership.io Community** (https://community.membership.io). Never link customers to `membershipio.featurebase.app` or `searchie.canny.io`: both are our old feedback boards, retired (Brandon, 2026-10-16), and their post statuses are history, not current plans.
