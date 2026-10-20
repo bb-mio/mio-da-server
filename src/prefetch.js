@@ -243,7 +243,8 @@ function excerpt(lines, [from, to], isMark, max) {
   for (let n = a; n <= b; n++) out.push(row(n, marks.includes(n)));
   return out;
 }
-const lastChange = (out) => { const m = String(out || "").match(/^([0-9a-f]{7,40})\t(\d{4}-\d\d-\d\d)\S*\t([^\t]*)\t(.*)$/m); return m ? `last changed ${m[2]}, ${m[1].slice(0, 8)} "${m[4].slice(0, 90)}" (${m[3]})` : null; };
+const commitOf = (out) => { const m = String(out || "").match(/^([0-9a-f]{7,40})\t(\d{4}-\d\d-\d\d)\S*\t([^\t]*)\t(.*)$/m); return m ? { sha: m[1].slice(0, 8), date: m[2], author: m[3], msg: m[4].slice(0, 90) } : null; };
+const lastChange = (out) => { const c = commitOf(out); return c ? `last changed ${c.date}, ${c.sha} "${c.msg}" (${c.author})` : null; };
 
 // The lines behind a trace: the function it broke in (the failing line marked), the function that
 // called it up to the call (its `if`s are WHEN this happens), when each file last changed, and for
@@ -280,8 +281,11 @@ async function codeContext(t, { github }) {
     const c = sourceOf(clsSrc);
     if (c) {
       const i = c.findIndex((l) => new RegExp(`function\\s+${und[2]}\\s*\\(`).test(l));
-      const state = i < 0 ? "not defined in that file (check its parent class and traits)" : isComment(c[i]) ? `commented out (line ${i + 1})` : `defined at line ${i + 1} (so prod ran older or different code)`;
-      out.push(`    ${und[2]}() in ${cls}: ${state}${lastChange(clsHist) ? `; the file ${lastChange(clsHist)}` : ""}`);
+      const gone = i < 0 || isComment(c[i]), ch = commitOf(clsHist);
+      const state = i < 0 ? "not defined in that file (check its parent class and traits)" : gone ? `commented out (line ${i + 1})` : `defined at line ${i + 1} (so prod ran older or different code)`;
+      // The file's last change bounds it: unchanged since then, so it has been this way at least that long. When it was removed isn't known.
+      const since = ch && gone ? `; the file is unchanged since ${ch.date} (${ch.sha} "${ch.msg}", ${ch.author}), so it has been this way since at least then (when it was removed isn't known)` : ch ? `; the file ${lastChange(clsHist)}` : "";
+      out.push(`    ${und[2]}() in ${cls}: ${state}${since}`);
     }
   }
   return out;

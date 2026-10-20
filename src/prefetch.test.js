@@ -287,7 +287,7 @@ test("a trace: the error, where it broke, who was signed in, how often, and the 
   assert.match(out, /\n    →   20 \|             \$this->assignFreePlan\(\$userUpdated\);\n    assignFreePlan\(\) in /, "the caller stops at its call");
   assert.match(out, /\n    →   33 \|         \$subscription = app\(ChargebeeSubscriptionService::class\)->subscribe\(\$customer, \$plan\);\n/);
   assert.match(out, /\n    app\/Http\/Controllers\/Api\/TeamUserInvitationController\.php: last changed 2025-12-18, c69ecd11 "SRCH-7037 team member audience fix without needing to switch team" \(Jay-r Albano\)\n/);
-  assert.match(out, /\n    subscribe\(\) in app\/Services\/Chargebee\/ChargebeeSubscriptionService\.php: commented out \(line 9\); the file last changed 2025-09-11, fdd9de88 "feat\(onboarding\) SRCH-6427: subscription and estimation" \(Jay-r Albano\)\n/);
+  assert.match(out, /\n    subscribe\(\) in app\/Services\/Chargebee\/ChargebeeSubscriptionService\.php: commented out \(line 9\); the file is unchanged since 2025-09-11 \(fdd9de88 "feat\(onboarding\) SRCH-6427: subscription and estimation", Jay-r Albano\), so it has been this way since at least then \(when it was removed isn't known\)\n/);
   assert.match(out, /this IS the error the person hit: lead with it\. Sentry only adds counts and first-seen; if Sentry is down, this is enough/);
   assert.match(out, /required shape: what the code does at that step and the condition \(the `if`s above\) that sends this customer's request to the failing line; who else \(the count\) and since when \(last changed\) only from these facts\.$/);
 });
