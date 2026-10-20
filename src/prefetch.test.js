@@ -185,10 +185,75 @@ const NEAR = String.raw`# 3 lines · 0.0h window · limit 100 (read-only, redact
 )
 `;
 const NONE = "# 0 lines · 24.0h window · limit 5 (read-only, redacted)\n";
+const COUNT = `# 6 matching lines · last 24.0h (counted by Loki; read-only)
+        5  (no label)
+        1  user=17920
+# the top 2 groups cover 6 of 6
+`;
 const fakeLoki = (calls, { found = true } = {}) => async (a) => {
   calls.push(a);
+  if (a[0] === "count") return COUNT;
   if (a[1].includes("production.ERROR")) return NEAR;
   return found && a[3] === "24h" && !a.includes("--to") ? HIT : NONE;
+};
+// The two files as github-ro prints them (a header line, then the source), cut down from searchie's.
+const CONTROLLER = String.raw`# searchie-inc/searchie/app/Http/Controllers/Api/TeamUserInvitationController.php (2000 bytes)
+<?php
+
+class TeamUserInvitationController extends Controller
+{
+    public function accept($token)
+    {
+        $invitation = TeamUserInvitation::where('invitation_token', $token)->firstOrFail();
+
+        $user = Auth::user();
+        // Guide the invitee to create an account
+        if (! $user || $user->email != $invitation->email) {
+            if (! User::where('email', $invitation->email)->first()) {
+                return redirect('/register');
+            }
+
+            $userUpdated = User::where('email', $invitation->email)->first();
+            if (! $userUpdated->is_onboard) {
+                $userUpdated->onboard_step = 2;
+                $userUpdated->save();
+                $this->assignFreePlan($userUpdated);
+            }
+
+            return redirect('/login');
+        }
+        return response()->json(['ok' => true]);
+    }
+
+    public function assignFreePlan($userUpdated)
+    {
+        $customer = $userUpdated->currentTeam->chargebeeCustomer;
+        if ($customer) {
+            $plan = ChargebeeItemPrice::free()->first();
+            $subscription = app(ChargebeeSubscriptionService::class)->subscribe($customer, $plan);
+        }
+    }
+}
+`;
+const SERVICE = String.raw`# searchie-inc/searchie/app/Services/Chargebee/ChargebeeSubscriptionService.php (900 bytes)
+<?php
+
+class ChargebeeSubscriptionService
+{
+    public function skipTrialAndCharge(User $user): ?ChargebeeSubscription
+    {
+    }
+
+    // public function subscribe(ChargebeeCustomer $customer, ?ChargebeeItemPrice $plan = null)
+    // {
+    // }
+}
+`;
+const fakeGithub = (calls = []) => async (a) => {
+  calls.push(a.join(" "));
+  const svc = /ChargebeeSubscriptionService/.test(a[2]);
+  if (a[0] === "file") return svc ? SERVICE : CONTROLLER;
+  if (a[0] === "commits") return svc ? "fdd9de88\t2025-09-11T19:05:12Z\tJay-r Albano\tfeat(onboarding) SRCH-6427: subscription and estimation\n" : "c69ecd11\t2025-12-18T10:32:49Z\tJay-r Albano\tSRCH-7037 team member audience fix without needing to switch team\n";
 };
 const { traceIds, lookupTrace, renderTraces } = require("./prefetch");
 
@@ -198,22 +263,42 @@ test("traceIds: the searchie-<uuid> error ids a request names, at most two", () 
   assert.deepEqual(traceIds("searchie-inc and SEARCHIE-INC-6DX are not error ids"), []);
 });
 
-test("a trace: Laravel's error, where it was thrown, the app calls and who was signed in, from that request's own line", async () => {
-  const calls = [];
-  const t = await lookupTrace(T_ID, { loki: fakeLoki(calls), days: 3 });
+test("a trace: the error, where it broke, who was signed in, how often, and the code that leads there", async () => {
+  const calls = [], gh = [];
+  const t = await lookupTrace(T_ID, { loki: fakeLoki(calls), github: fakeGithub(gh), days: 3 });
   assert.deepEqual(calls[0].slice(2), ["--from", "24h", "--limit", "5"], "the newest day first; found there, no older day is searched");
   assert.equal(calls[0][1], `{service_name="laravel"} |= "${T_ID}"`);
   assert.deepEqual(calls[1].slice(2), ["--from", "2026-10-20T18:22:38.345Z", "--to", "2026-10-20T18:22:42.345Z", "--limit", "100"]);
-  assert.equal(calls.length, 2);
-  assert.equal(renderTraces([t]).split("\n").slice(2, 8).join("\n"), [
+  assert.deepEqual(calls[2], ["count", '{service_name="laravel"} |= `production.ERROR: Call to undefined method App\\Services\\Chargebee\\ChargebeeSubscriptionService::subscribe()` | regexp `"userId":(?P<user>[0-9]+)`', "--by", "user", "--from", "24h"]);
+  assert.equal(calls.length, 3, "Loki: the day, the request's line, the count; one at a time");
+  assert.deepEqual(gh.sort(), ["commits searchie app/Http/Controllers/Api/TeamUserInvitationController.php --limit 1", "commits searchie app/Services/Chargebee/ChargebeeSubscriptionService.php --limit 1", "file searchie app/Http/Controllers/Api/TeamUserInvitationController.php", "file searchie app/Services/Chargebee/ChargebeeSubscriptionService.php"]);
+  const out = renderTraces([t]);
+  assert.equal(out.split("\n").slice(2, 7).join("\n"), [
     `• searchie-${T_ID} · 2026-10-20 18:22:40 UTC · build-969`,
     "  error: Call to undefined method App\\Services\\Chargebee\\ChargebeeSubscriptionService::subscribe()",
     "  thrown at: app/Http/Controllers/Api/TeamUserInvitationController.php:371",
     "  app calls, innermost first: TeamUserInvitationController->assignFreePlan ← TeamUserInvitationController->accept",
     "  signed in: no app user (no userId on the request's error line)",
-    "Next: read the code at that line (github-ro.mjs file searchie <path>) and count how often it happens: loki-ro count '{service_name=\"laravel\"} |= \"<the start of the error text>\"' --from 7d.",
   ].join("\n"));
-  assert.match(renderTraces([t]), /this IS the error the person hit: lead with it\. Sentry only adds counts and first-seen; if Sentry is down, this is enough/);
+  assert.match(out, /\n  same error, last 24 h: 6 \(user 17920 ×1, not signed in ×5\)\. For 7 days \(about 25 s\): loki-ro count '.*' --by user --from 7d\n/);
+  assert.match(out, /\n    accept\(\) in app\/Http\/Controllers\/Api\/TeamUserInvitationController\.php, up to its call to assignFreePlan\(\):\n         5 \| public function accept\(\$token\)\n/);
+  assert.match(out, /\n        11 \|     if \(! \$user \|\| \$user->email != \$invitation->email\) \{\n/);
+  assert.match(out, /\n        17 \|         if \(! \$userUpdated->is_onboard\) \{\n/);
+  assert.match(out, /\n    →   20 \|             \$this->assignFreePlan\(\$userUpdated\);\n    assignFreePlan\(\) in /, "the caller stops at its call");
+  assert.match(out, /\n    →   33 \|         \$subscription = app\(ChargebeeSubscriptionService::class\)->subscribe\(\$customer, \$plan\);\n/);
+  assert.match(out, /\n    app\/Http\/Controllers\/Api\/TeamUserInvitationController\.php: last changed 2025-12-18, c69ecd11 "SRCH-7037 team member audience fix without needing to switch team" \(Jay-r Albano\)\n/);
+  assert.match(out, /\n    subscribe\(\) in app\/Services\/Chargebee\/ChargebeeSubscriptionService\.php: commented out \(line 9\); the file last changed 2025-09-11, fdd9de88 "feat\(onboarding\) SRCH-6427: subscription and estimation" \(Jay-r Albano\)\n/);
+  assert.match(out, /this IS the error the person hit: lead with it\. Sentry only adds counts and first-seen; if Sentry is down, this is enough/);
+  assert.match(out, /required shape: what the code does at that step and the condition \(the `if`s above\) that sends this customer's request to the failing line; who else \(the count\) and since when \(last changed\) only from these facts\.$/);
+});
+
+test("a trace whose code and count didn't come back still shows what it found, and how to get the rest", async () => {
+  const t = await lookupTrace(T_ID, { loki: async (a) => (a[0] === "count" ? "" : a[1].includes("production.ERROR") ? NEAR : HIT), github: async () => { throw new Error("github-ro: 503"); } });
+  const out = renderTraces([t]);
+  assert.match(out, /error: Call to undefined method/);
+  assert.match(out, /same error: not counted in time\. Run: loki-ro count '.*' --by user --from 24h/);
+  assert.match(out, /code: not fetched in time\. Read it: github-ro\.mjs file searchie <the thrown-at path>/);
+  assert.match(renderTraces([{ uuid: T_ID }]), /wasn't back in time/, "cut off before anything was found");
 });
 
 test("a trace Loki doesn't have, or can't answer in time, says how to look further", async () => {
@@ -226,9 +311,10 @@ test("a trace Loki doesn't have, or can't answer in time, says how to look furth
 
 test("prefetch: an error id in the request is looked up first, never goes to the fast lane, and shows on the card", async () => {
   const calls = [];
-  const r = await prefetch(`jo@studio.com can't accept the invite: "Oops, something went wrong on our end." searchie-${T_ID}`, { decide: decideAs("other", 0.9, { lookup_only: 0.95 }), lookup: fakeLookup(), capCheck: capOk, deps: { loki: fakeLoki(calls) } });
+  const r = await prefetch(`jo@studio.com can't accept the invite: "Oops, something went wrong on our end." searchie-${T_ID}`, { decide: decideAs("other", 0.9, { lookup_only: 0.95 }), lookup: fakeLookup(), capCheck: capOk, deps: { loki: fakeLoki(calls), github: fakeGithub() } });
   assert.ok(r.block.indexOf("ERROR TRACES") < r.block.indexOf("--- END"), "inside the block");
   assert.match(r.block, /error: Call to undefined method App\\Services\\Chargebee/);
+  assert.match(r.block, /commented out \(line 9\)/, "the code came back inside the cap");
   assert.equal(r.fastLane, false);
   assert.equal(r.traces, 1);
   assert.match(statusLine(r), / · error trace found in the logs$/);
@@ -249,4 +335,19 @@ test("trace searches run one at a time: an empty newest day is asked again, and 
   const m = await lookupTrace(T_ID, { loki: slow, days: 3, now: () => clock });
   assert.deepEqual(slowDays, ["24h", "24h"], "a 13 s day (and its retry) leaves no time to start the next");
   assert.equal(m.days, 1);
+});
+
+test("the ticket-draft path gets the traces as its own block, looked up once per worker", async () => {
+  const { traceBlock } = require("./prefetch");
+  assert.equal(await traceBlock("no error id here", { deps: { loki: async () => { throw new Error("not called"); } } }), "");
+  const calls = [];
+  const deps = { loki: fakeLoki(calls), github: fakeGithub() };
+  const text = `CUSTOMER EMAIL: office@studio.com\nKey Points: can't accept the invite, "Oops" with trace ID searchie-${T_ID}.`;
+  const b = await traceBlock(text, { deps });
+  assert.match(b, /^\n\n--- ALREADY LOOKED UP FOR YOU \(by the server, before you started\) ---\n\nERROR TRACES/);
+  assert.match(b, /commented out \(line 9\)/);
+  assert.match(b, /--- END OF WHAT WAS LOOKED UP ---$/);
+  const n = calls.length;
+  assert.equal(await traceBlock(text + " (review re-run)", { deps }), b);
+  assert.equal(calls.length, n, "the re-run doesn't search Loki again");
 });

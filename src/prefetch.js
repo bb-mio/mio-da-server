@@ -201,12 +201,100 @@ function parseRequestLine(out, hit) {
   return { userId: user ? Number(user[1]) : null, thrownAt: at ? `${at[1]}:${at[2]}` : null, calls: [...new Set(calls)].slice(0, 4) };
 }
 const lokiWhy = (o) => (typeof o === "string" ? (o.trim().split("\n").filter(Boolean).pop() || "no answer from Loki").slice(0, 160) : o.error);
+
+// How often the same error happened, split by signed-in user: the exception line, its text as a
+// LogQL raw string. 24 h takes about 4 s (7 days about 25 s: the DA's call).
+const countQuery = (message) => `{service_name="laravel"} |= \`production.ERROR: ${String(message).split("`")[0].slice(0, 120)}\` | regexp \`"userId":(?P<user>[0-9]+)\``;
+// Pure: loki-ro `count --by user` output → { total, users: [{ user, n }], anonymous }.
+function parseUserCount(out) {
+  const m = String(out || "").match(/^# (\d+) matching lines/m); if (!m) return null;
+  const r = { total: Number(m[1]), users: [], anonymous: 0 };
+  for (const g of String(out).matchAll(/^\s*(\d+)\s+(?:\(no label\)|user=(\d+))\s*$/gm)) { if (g[2]) r.users.push({ user: Number(g[2]), n: Number(g[1]) }); else r.anonymous += Number(g[1]); }
+  return r;
+}
+
+// ---------- the code behind an error (github-ro, default branch) ----------
+// So the DA can say WHEN it breaks (the conditions that lead to that line), not just what the
+// message says (2026-10-20: from the message alone it told a customer an invite bug hit everyone).
+const sourceOf = (out) => { const s = String(out || ""); return /^# \S+ \(\d+ bytes\)/.test(s) ? s.split("\n").slice(1) : null; }; // line 1 is github-ro's header
+const isComment = (l) => /^\s*(\/\/|#|\*|\/\*)/.test(l);
+const fnName = (call) => String(call || "").split(/->|::/).pop();
+const classFile = (cls) => (/^App\\/.test(cls) ? `${cls.replace(/^App\\/, "app/").replace(/\\/g, "/")}.php` : null);
+// Pure: [start, end] (1-based) of `function name(`, by brace depth with strings and // comments set aside.
+function fnRange(lines, name) {
+  const i = lines.findIndex((l) => new RegExp(`function\\s+${name}\\s*\\(`).test(l) && !isComment(l));
+  if (i < 0) return null;
+  let depth = 0, opened = false;
+  for (let j = i; j < lines.length && j < i + 400; j++) {
+    for (const ch of lines[j].replace(/(["'])(?:\\.|(?!\1).)*\1/g, "").replace(/\/\/.*$/, "")) { if (ch === "{") { depth++; opened = true; } else if (ch === "}") depth--; }
+    if (opened && depth <= 0) return [i + 1, j + 1];
+  }
+  return [i + 1, Math.min(lines.length, i + 60)];
+}
+// Pure: the function around line n (the nearest `function x(` above it).
+function enclosingFn(lines, n) { for (let i = Math.min(n, lines.length) - 1; i >= 0; i--) { const m = lines[i].match(/function\s+(\w+)\s*\(/); if (m && !isComment(lines[i])) return m[1]; } return null; }
+// Pure: numbered lines of a function, "→" on the marked ones; a long one is cut to `max` lines ending just past its last mark.
+function excerpt(lines, [from, to], isMark, max) {
+  const marks = []; for (let n = from; n <= to; n++) if (isMark(lines[n - 1], n)) marks.push(n);
+  let a = from, b = to;
+  if (b - a + 1 > max) { b = Math.min(to, (marks.length ? marks[marks.length - 1] : from) + 3); a = Math.max(from, b - max + 1); }
+  const row = (n, mark) => `    ${mark ? "→" : " "} ${String(n).padStart(4)} | ${lines[n - 1].replace(/^ {4}/, "").replace(/\s+$/, "").slice(0, 160)}`;
+  const out = a > from ? [row(from, false), "           | …"] : [];
+  for (let n = a; n <= b; n++) out.push(row(n, marks.includes(n)));
+  return out;
+}
+const lastChange = (out) => { const m = String(out || "").match(/^([0-9a-f]{7,40})\t(\d{4}-\d\d-\d\d)\S*\t([^\t]*)\t(.*)$/m); return m ? `last changed ${m[2]}, ${m[1].slice(0, 8)} "${m[4].slice(0, 90)}" (${m[3]})` : null; };
+
+// The lines behind a trace: the function it broke in (the failing line marked), the function that
+// called it up to the call (its `if`s are WHEN this happens), when each file last changed, and for
+// "Call to undefined method X::m()" whether m exists in X's file today.
+async function codeContext(t, { github }) {
+  const r = t.request || {};
+  const get = (a) => github(a).catch(() => null);
+  const und = String(t.message || "").match(/^Call to undefined method ([\w\\]+)::(\w+)\(\)/);
+  let file, line, fn, caller = null;
+  if (r.thrownAt && /^app\//.test(r.thrownAt)) {
+    [file, line] = [r.thrownAt.replace(/:\d+$/, ""), Number(r.thrownAt.split(":").pop())];
+    fn = r.calls && r.calls[0] ? fnName(r.calls[0]) : null;
+    if (t.frame0 && r.calls && r.calls[1]) caller = { file: t.frame0.file, fn: fnName(r.calls[1]) };
+  } else if (t.frame0) [file, line] = [t.frame0.file, t.frame0.line]; // thrown in vendor code: start from the first app frame
+  else return null;
+  const cls = und ? classFile(und[1]) : null;
+  const [src, hist, callSrc, clsSrc, clsHist] = await Promise.all([
+    get(["file", "searchie", file]), get(["commits", "searchie", file, "--limit", "1"]),
+    caller && caller.file !== file ? get(["file", "searchie", caller.file]) : null,
+    cls ? get(["file", "searchie", cls]) : null, cls ? get(["commits", "searchie", cls, "--limit", "1"]) : null,
+  ]);
+  const lines = sourceOf(src); if (!lines) return null;
+  fn = fn || enclosingFn(lines, line);
+  const out = [`  code (searchie, default branch; prod ran ${t.build || "a build"} then, so line numbers can differ):`];
+  const callsFn = (name) => (l) => new RegExp(`(->|::)${name}\\s*\\(`).test(l) && !isComment(l);
+  const cl = caller && sourceOf(caller.file === file ? src : callSrc);
+  const cr = cl && fnRange(cl, caller.fn);
+  if (cr) out.push(`    ${caller.fn}() in ${caller.file}, up to its call to ${fn}():`, ...excerpt(cl, [cr[0], Math.min(cr[1], (cl.findIndex((l, i) => i >= cr[0] - 1 && callsFn(fn)(l)) + 1) || cr[1])], callsFn(fn), 40));
+  const fr = fn && fnRange(lines, fn);
+  if (fr) out.push(`    ${fn}() in ${file}, where it broke:`, ...excerpt(lines, fr, und ? callsFn(und[2]) : (_, n) => n === line, 30));
+  else out.push(`    ${file}:${line}: ${String(lines[line - 1] || "").trim().slice(0, 160)}`);
+  const h = lastChange(hist); if (h) out.push(`    ${file}: ${h}`);
+  if (und && cls) {
+    const c = sourceOf(clsSrc);
+    if (c) {
+      const i = c.findIndex((l) => new RegExp(`function\\s+${und[2]}\\s*\\(`).test(l));
+      const state = i < 0 ? "not defined in that file (check its parent class and traits)" : isComment(c[i]) ? `commented out (line ${i + 1})` : `defined at line ${i + 1} (so prod ran older or different code)`;
+      out.push(`    ${und[2]}() in ${cls}: ${state}${lastChange(clsHist) ? `; the file ${lastChange(clsHist)}` : ""}`);
+    }
+  }
+  return out;
+}
+
 // One uuid, a day per query, newest day first, ONE AT A TIME: Loki has answered searches that ran
 // at the same time with empty results (2026-10-20: three identical searches at once came back with
 // 1, 0 and nothing; one at a time, 10 of 10 found it). An empty newest day is asked once more. A
-// day takes 5-13 s (older days up to 18), so no new day starts after `startBy` ms; then the
-// request's own line.
-async function lookupTrace(uuid, { loki, days = Number(process.env.PREFETCH_TRACE_DAYS || 2), startBy = 12000, now = Date.now }) {
+// day takes 5-13 s (older days up to 18), so no new day starts after `startBy` ms. Found: the
+// request's own line, then the 24 h count (Loki) side by side with the code (GitHub). `into` is
+// filled as it goes, so a cut-off lookup still shows what it found.
+async function lookupTrace(uuid, { loki, github = null, days = Number(process.env.PREFETCH_TRACE_DAYS || 2), startBy = 12000, now = Date.now, into = {} }) {
+  const t = Object.assign(into, { uuid });
   const q = `{service_name="laravel"} |= "${uuid}"`, t0 = now();
   const day = (i) => loki(["query", q, "--from", `${(i + 1) * 24}h`, ...(i ? ["--to", `${i * 24}h`] : []), "--limit", "5"]).catch((e) => ({ error: e.message }));
   const outs = [];
@@ -216,22 +304,26 @@ async function lookupTrace(uuid, { loki, days = Number(process.env.PREFETCH_TRAC
     outs.push(o);
     const hit = typeof o === "string" ? parseTraceHit(o, uuid) : null;
     if (!hit) continue;
+    Object.assign(t, hit);
     if (hit.message) {
-      const t = Date.parse(hit.ts);
-      const near = await loki(["query", '{service_name="laravel"} |= "production.ERROR"', "--from", new Date(t - 2000).toISOString(), "--to", new Date(t + 2000).toISOString(), "--limit", "100"]).catch(() => "");
-      hit.request = parseRequestLine(near, hit);
+      const at = Date.parse(hit.ts);
+      const near = await loki(["query", '{service_name="laravel"} |= "production.ERROR"', "--from", new Date(at - 2000).toISOString(), "--to", new Date(at + 2000).toISOString(), "--limit", "100"]).catch(() => "");
+      t.request = parseRequestLine(near, hit);
+      const codeP = github ? codeContext(t, { github }).then((c) => { t.code = c; }, () => {}) : null;
+      t.count = parseUserCount(await loki(["count", countQuery(hit.message), "--by", "user", "--from", "24h"]).catch(() => ""));
+      await codeP;
     }
-    return { uuid, ...hit };
+    return t;
   }
   const bad = outs.find((o) => typeof o !== "string" || !/^# \d+ lines/m.test(o));
-  return { uuid, missing: true, days: outs.length, error: bad ? lokiWhy(bad) : null };
+  return Object.assign(t, { missing: true, days: outs.length, error: bad ? lokiWhy(bad) : null });
 }
 function renderTraces(list) {
   const q = (u) => `loki-ro query '{service_name="laravel"} |= "${u}"'`;
   const L = ["", "ERROR TRACES (loki-ro on Laravel's logs, already run for each searchie-<uuid> in the request; don't run these again). Laravel logs every one with its error and stack, so this IS the error the person hit: lead with it. Sentry only adds counts and first-seen; if Sentry is down, this is enough:"];
   for (const t of list) {
     const id = `searchie-${t.uuid}`;
-    if (t.timedOut) { L.push(`• ${id}: the lookup wasn't back in time. Run it yourself: ${q(t.uuid)} --from 24h (24 h per call; then --from 48h --to 24h, and so on).`); continue; }
+    if (t.timedOut || (!t.ts && !t.missing)) { L.push(`• ${id}: the lookup wasn't back in time. Run it yourself: ${q(t.uuid)} --from 24h (24 h per call; then --from 48h --to 24h, and so on).`); continue; }
     if (t.missing) { L.push(`• ${id}: Loki returned nothing for it in the last ${t.days * 24} h${t.error ? ` (part of the search failed: ${t.error})` : ""}. Loki has returned empty results for searches that overlap others, so run it once more on its own before concluding it isn't there: ${q(t.uuid)} --from 24h. Older: --from ${(t.days + 1) * 24}h --to ${t.days * 24}h, and further back 24 h at a time (Loki keeps 60+ days); or Sentry.`); continue; }
     L.push(`• ${id} · ${t.ts.slice(0, 19).replace("T", " ")} UTC${t.build ? ` · ${t.build}` : ""}`);
     if (t.message) L.push(`  error: ${t.message.slice(0, 300)}`);
@@ -241,9 +333,37 @@ function renderTraces(list) {
     if (r.calls && r.calls.length) L.push(`  app calls, innermost first: ${r.calls.join(" ← ")}`);
     else if (t.frame0) L.push(`  first app frame: ${t.frame0.file}:${t.frame0.line} (${t.frame0.fn})`);
     if (t.request) L.push(`  signed in: ${r.userId ? `app user ${r.userId}` : "no app user (no userId on the request's error line)"}`);
+    if (t.count) {
+      const who = [...t.count.users.map((u) => `user ${u.user} ×${u.n}`), t.count.anonymous ? `not signed in ×${t.count.anonymous}` : null].filter(Boolean).join(", ");
+      L.push(`  same error, last 24 h: ${t.count.total}${who ? ` (${who})` : ""}. For 7 days (about 25 s): loki-ro count '${countQuery(t.message)}' --by user --from 7d`);
+    } else if (t.message) L.push(`  same error: not counted in time. Run: loki-ro count '${countQuery(t.message)}' --by user --from 24h`);
+    if (t.code && t.code.length) L.push(...t.code);
+    else if (t.message) L.push("  code: not fetched in time. Read it: github-ro.mjs file searchie <the thrown-at path>, and github-ro.mjs commits searchie <path> --limit 1 for when it last changed.");
   }
-  if (list.some((t) => t.message)) L.push(`Next: read the code at that line (github-ro.mjs file searchie <path>) and count how often it happens: loki-ro count '{service_name="laravel"} |= "<the start of the error text>"' --from 7d.`);
+  if (list.some((t) => t.message)) L.push("Use this to explain the bug in the required shape: what the code does at that step and the condition (the `if`s above) that sends this customer's request to the failing line; who else (the count) and since when (last changed) only from these facts.");
   return L.join("\n");
+}
+
+// The ticket-draft path (runMioVaForTicket) has no prefetch: it gets just the error traces, as its
+// own ALREADY LOOKED UP block. Kept per worker, so the review re-run of the same ticket doesn't
+// search Loki again; a lookup cut off the first time can finish for the re-run.
+const traceRuns = new Map();
+async function traceBlock(text, { deps, timeoutMs = Number(process.env.PREFETCH_TRACE_MAX_MS || 25000), log = () => {} } = {}) {
+  if (process.env.PREFETCH === "0") return "";
+  const ids = traceIds(text); if (!ids.length) return "";
+  const key = ids.join(",");
+  if (!traceRuns.has(key)) {
+    const D = { ...realDeps(), ...(deps || {}) };
+    const parts = ids.map((uuid) => ({ uuid }));
+    const done = (async () => { for (const p of parts) await lookupTrace(p.uuid, { loki: D.loki, github: D.github, into: p }); })().catch((e) => log(`trace lookup failed: ${e.message}`));
+    traceRuns.set(key, { parts, done });
+  }
+  const { parts, done } = traceRuns.get(key);
+  let timer;
+  await Promise.race([done, new Promise((r) => { timer = setTimeout(r, timeoutMs); })]);
+  clearTimeout(timer);
+  log(`trace lookup: ${parts.filter((p) => p.message || p.raw).length} of ${parts.length} found`);
+  return ["", "", "--- ALREADY LOOKED UP FOR YOU (by the server, before you started) ---", renderTraces(parts), "--- END OF WHAT WAS LOOKED UP ---"].join("\n");
 }
 
 // Pure: the block that goes into the DA's prompt.
@@ -271,6 +391,8 @@ function realDeps() {
     jira: (key) => new Promise((resolve, reject) => execFile(process.execPath, [path.join(__dirname, "jira.js"), key], { timeout: 12000, maxBuffer: 1 << 20 }, (e, out) => (e && !out ? reject(e) : resolve(String(out || ""))))),
     loki: (args) => new Promise((resolve, reject) => execFile(process.execPath, ["--network-family-autoselection-attempt-timeout=5000", process.env.LOKI_RO || "/Users/brandon/nova-tools/loki-ro.mjs", ...args], { timeout: 30000, maxBuffer: 4 << 20 },
       (e, out, err) => (e && !out ? reject(new Error(String(err || e.message).trim().split("\n").pop().slice(0, 160))) : resolve(String(out || ""))))),
+    github: (args) => new Promise((resolve, reject) => execFile(process.execPath, ["--network-family-autoselection-attempt-timeout=5000", process.env.GITHUB_RO || "/Users/brandon/nova-tools/github-ro.mjs", ...args], { timeout: 15000, maxBuffer: 4 << 20 },
+      (e, out, err) => (e && !out ? reject(new Error(String(err || e.message).trim().split("\n").pop().slice(0, 160))) : resolve(String(out || ""))))),
     chargebee: () => require("./chargebeeClient").createChargebeeClient(),
     hubspot: () => require("./hubspotClient").createHubspotClient(),
   };
@@ -296,9 +418,11 @@ async function prefetch(text, { log = () => {}, timeoutMs = Number(process.env.P
       .then((outs) => { got.jiraText = ["", "JIRA (jira.js, with production deploy status):", ...outs].join("\n"); })
     : Promise.resolve();
   const traces = traceIds(text);
+  const traceParts = traces.map((uuid) => ({ uuid })); // filled as the lookups go, so a cut-off one still shows what it found
+  got.traces = traceParts;
   const traceP = traces.length
-    ? (async () => { const list = []; for (const u of traces) list.push(await lookupTrace(u, { loki: D.loki })); return list; })() // one Loki search at a time
-      .then((list) => { got.traces = list; got.tracesText = renderTraces(list); }, (e) => log(`prefetch: trace lookup failed: ${e.message}`))
+    ? (async () => { for (const part of traceParts) await lookupTrace(part.uuid, { loki: D.loki, github: D.github, into: part }); })() // one Loki search at a time
+      .then(() => { got.tracesText = renderTraces(traceParts); }, (e) => log(`prefetch: trace lookup failed: ${e.message}`))
     : Promise.resolve();
   // What the plan asks for, once the plan and the account are both in.
   const followP = Promise.all([planP, acctP]).then(() => {
@@ -323,7 +447,7 @@ async function prefetch(text, { log = () => {}, timeoutMs = Number(process.env.P
   await Promise.race([Promise.all([followP, jiraP, traceP]), new Promise((r) => { timer = setTimeout(r, cap); })]);
   clearTimeout(timer);
   if (email && !got.accountText && !got.accountError) got.accountError = `not back within ${Math.round(cap / 1000)}s`;
-  if (traces.length && !got.tracesText) got.tracesText = renderTraces(traces.map((uuid) => ({ uuid, timedOut: true })));
+  if (traces.length && !got.tracesText) got.tracesText = renderTraces(traceParts);
   // 0.7: on 49 past requests, 42 of the 44 typed at 0.7+ matched a hand label (2026-10-14).
   const minConfidence = cut("PREFETCH_TYPE_MIN", 0.7);
   if (!got.kind && !email && !got.jiraText && !got.tracesText) return null;
@@ -360,4 +484,4 @@ function statusLine(r) {
   return `🧭 ${t ? `Looks like: ${t}` : "Type: general"}${r.email ? " · account looked up" : ""}${r.traces ? ` · error trace${r.traces > 1 ? "s" : ""} found in the logs` : ""}`;
 }
 
-module.exports = { prefetch, classify, requestState, customerEmail, srchKeys, traceIds, parseTraceHit, parseRequestLine, lookupTrace, renderTraces, readKind, readPlan, render, renderFiles, renderBilling, renderHistory, recentFiles, statusLine, TYPES, ROWS, QUESTION, PLAN };
+module.exports = { prefetch, classify, requestState, customerEmail, srchKeys, traceIds, parseTraceHit, parseRequestLine, lookupTrace, renderTraces, parseUserCount, fnRange, excerpt, codeContext, traceBlock, readKind, readPlan, render, renderFiles, renderBilling, renderHistory, recentFiles, statusLine, TYPES, ROWS, QUESTION, PLAN };
