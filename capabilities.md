@@ -342,6 +342,8 @@ Find it with `query '{service_name="laravel"} |= "production.ERROR"' --from <ts 
 the same message nearest in time (two can share a second). The server runs both for any id in the request, so check the ALREADY
 LOOKED UP block before you search. This is the root cause to lead with. Sentry adds counts and first-seen; its API sometimes
 times out (503/504), and that is never a reason to stop: Loki is enough.
+**Run Loki searches one at a time.** Searches that overlap have come back empty (2026-10-20: three identical ones at once
+returned 1 line, 0 and nothing), so a 0-line answer for an error id gets one more try on its own before you say it isn't there.
 
 **Counting ("what's erroring", "how many", "how often", "top …"): let Loki count, in ONE call.** Never page raw
 lines and count them yourself: at today's volume a 1,000-line pull covers about 5 minutes of an hour, and

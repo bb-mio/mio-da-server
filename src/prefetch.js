@@ -170,7 +170,7 @@ function renderHistory(h) {
 // one as an array dump ('error_id', 'message', 'trace'), next to the exception's own line, which adds
 // where it was thrown, the full stack and the signed-in user's id. So Loki answers it in one query.
 // (Brandon, 2026-10-20: the DA retried Sentry 9 times through a gateway outage and never looked in
-// Loki, which had the exact error.) A 24 h search takes about 8 s, so the days run side by side.
+// Loki, which had the exact error.) Searches run one at a time (see lookupTrace).
 const RELEASE = /\/var\/www\/webapp\/releases\/(build-\d+)\//;
 const logEntries = (out) => String(out || "").split(/\n(?=\d{4}-\d\d-\d\dT[\d:.]+Z )/).filter((e) => /^\d{4}-\d\d-\d\dT/.test(e));
 const unslash = (s) => String(s).replace(/\\\\/g, "\\").replace(/\\'/g, "'");
@@ -201,21 +201,21 @@ function parseRequestLine(out, hit) {
   return { userId: user ? Number(user[1]) : null, thrownAt: at ? `${at[1]}:${at[2]}` : null, calls: [...new Set(calls)].slice(0, 4) };
 }
 const lokiWhy = (o) => (typeof o === "string" ? (o.trim().split("\n").filter(Boolean).pop() || "no answer from Loki").slice(0, 160) : o.error);
-// One uuid: the last `days` days, a day per query, side by side (the newest day is back in about
-// 8 s, older ones in 15-18 s). The newest day that has it wins and the older searches are stopped;
-// then the request's own line.
-async function lookupTrace(uuid, { loki, days = Number(process.env.PREFETCH_TRACE_DAYS || 3) }) {
-  const q = `{service_name="laravel"} |= "${uuid}"`;
-  const runs = Array.from({ length: days }, (_, i) => {
-    const ac = new AbortController();
-    return { ac, p: loki(["query", q, "--from", `${(i + 1) * 24}h`, ...(i ? ["--to", `${i * 24}h`] : []), "--limit", "5"], { signal: ac.signal }).catch((e) => ({ error: e.message })) };
-  });
+// One uuid, a day per query, newest day first, ONE AT A TIME: Loki has answered searches that ran
+// at the same time with empty results (2026-10-20: three identical searches at once came back with
+// 1, 0 and nothing; one at a time, 10 of 10 found it). An empty newest day is asked once more. A
+// day takes 5-13 s (older days up to 18), so no new day starts after `startBy` ms; then the
+// request's own line.
+async function lookupTrace(uuid, { loki, days = Number(process.env.PREFETCH_TRACE_DAYS || 2), startBy = 12000, now = Date.now }) {
+  const q = `{service_name="laravel"} |= "${uuid}"`, t0 = now();
+  const day = (i) => loki(["query", q, "--from", `${(i + 1) * 24}h`, ...(i ? ["--to", `${i * 24}h`] : []), "--limit", "5"]).catch((e) => ({ error: e.message }));
   const outs = [];
-  for (let i = 0; i < runs.length; i++) {
-    const o = await runs[i].p; outs.push(o);
+  for (let i = 0; i < days && (i === 0 || now() - t0 < startBy); i++) {
+    let o = await day(i);
+    if (i === 0 && typeof o === "string" && /^# 0 lines/m.test(o)) o = await day(0);
+    outs.push(o);
     const hit = typeof o === "string" ? parseTraceHit(o, uuid) : null;
     if (!hit) continue;
-    for (const r of runs.slice(i + 1)) r.ac.abort();
     if (hit.message) {
       const t = Date.parse(hit.ts);
       const near = await loki(["query", '{service_name="laravel"} |= "production.ERROR"', "--from", new Date(t - 2000).toISOString(), "--to", new Date(t + 2000).toISOString(), "--limit", "100"]).catch(() => "");
@@ -224,7 +224,7 @@ async function lookupTrace(uuid, { loki, days = Number(process.env.PREFETCH_TRAC
     return { uuid, ...hit };
   }
   const bad = outs.find((o) => typeof o !== "string" || !/^# \d+ lines/m.test(o));
-  return { uuid, missing: true, days, error: bad ? lokiWhy(bad) : null };
+  return { uuid, missing: true, days: outs.length, error: bad ? lokiWhy(bad) : null };
 }
 function renderTraces(list) {
   const q = (u) => `loki-ro query '{service_name="laravel"} |= "${u}"'`;
@@ -232,7 +232,7 @@ function renderTraces(list) {
   for (const t of list) {
     const id = `searchie-${t.uuid}`;
     if (t.timedOut) { L.push(`• ${id}: the lookup wasn't back in time. Run it yourself: ${q(t.uuid)} --from 24h (24 h per call; then --from 48h --to 24h, and so on).`); continue; }
-    if (t.missing) { L.push(`• ${id}: not in Laravel's logs for the last ${t.days * 24} h${t.error ? ` (part of the search failed: ${t.error})` : ""}. Older: ${q(t.uuid)} --from ${(t.days + 1) * 24}h --to ${t.days * 24}h, and further back 24 h at a time (Loki keeps 60+ days); or Sentry.`); continue; }
+    if (t.missing) { L.push(`• ${id}: Loki returned nothing for it in the last ${t.days * 24} h${t.error ? ` (part of the search failed: ${t.error})` : ""}. Loki has returned empty results for searches that overlap others, so run it once more on its own before concluding it isn't there: ${q(t.uuid)} --from 24h. Older: --from ${(t.days + 1) * 24}h --to ${t.days * 24}h, and further back 24 h at a time (Loki keeps 60+ days); or Sentry.`); continue; }
     L.push(`• ${id} · ${t.ts.slice(0, 19).replace("T", " ")} UTC${t.build ? ` · ${t.build}` : ""}`);
     if (t.message) L.push(`  error: ${t.message.slice(0, 300)}`);
     else if (t.raw) L.push("  log entry:", ...t.raw.split("\n").map((l) => `    ${l}`));
@@ -269,7 +269,7 @@ function realDeps() {
   const path = require("path");
   return {
     jira: (key) => new Promise((resolve, reject) => execFile(process.execPath, [path.join(__dirname, "jira.js"), key], { timeout: 12000, maxBuffer: 1 << 20 }, (e, out) => (e && !out ? reject(e) : resolve(String(out || ""))))),
-    loki: (args, { signal } = {}) => new Promise((resolve, reject) => execFile(process.execPath, ["--network-family-autoselection-attempt-timeout=5000", process.env.LOKI_RO || "/Users/brandon/nova-tools/loki-ro.mjs", ...args], { timeout: 30000, maxBuffer: 4 << 20, signal },
+    loki: (args) => new Promise((resolve, reject) => execFile(process.execPath, ["--network-family-autoselection-attempt-timeout=5000", process.env.LOKI_RO || "/Users/brandon/nova-tools/loki-ro.mjs", ...args], { timeout: 30000, maxBuffer: 4 << 20 },
       (e, out, err) => (e && !out ? reject(new Error(String(err || e.message).trim().split("\n").pop().slice(0, 160))) : resolve(String(out || ""))))),
     chargebee: () => require("./chargebeeClient").createChargebeeClient(),
     hubspot: () => require("./hubspotClient").createHubspotClient(),
@@ -297,7 +297,8 @@ async function prefetch(text, { log = () => {}, timeoutMs = Number(process.env.P
     : Promise.resolve();
   const traces = traceIds(text);
   const traceP = traces.length
-    ? Promise.all(traces.map((u) => lookupTrace(u, { loki: D.loki }))).then((list) => { got.traces = list; got.tracesText = renderTraces(list); }, (e) => log(`prefetch: trace lookup failed: ${e.message}`))
+    ? (async () => { const list = []; for (const u of traces) list.push(await lookupTrace(u, { loki: D.loki })); return list; })() // one Loki search at a time
+      .then((list) => { got.traces = list; got.tracesText = renderTraces(list); }, (e) => log(`prefetch: trace lookup failed: ${e.message}`))
     : Promise.resolve();
   // What the plan asks for, once the plan and the account are both in.
   const followP = Promise.all([planP, acctP]).then(() => {

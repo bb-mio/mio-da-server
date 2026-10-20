@@ -140,6 +140,7 @@ node ~/nova-tools/loki-ro.mjs query '{service_name="laravel"} |= "<uuid>"' --fro
 The same request's `production.ERROR: <message> {"userId":…,"exception":…}` line, in the same second, adds the throw site
 (`at <file>:<line>`), the full stack and the signed-in user's id. That is the root cause: go to Step 2 with that file:line.
 Sentry is for counts and first-seen. If it's down (503/504), don't retry it in a loop and don't stop: Loki is enough.
+Run Loki searches one at a time: overlapping ones have come back empty, so 0 lines gets one more try on its own.
 
 ### Pattern 2 — Sentry Short ID
 e.g. `SEARCHIE-INC-6DX` (case-insensitive)

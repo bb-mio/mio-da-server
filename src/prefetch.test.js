@@ -201,9 +201,10 @@ test("traceIds: the searchie-<uuid> error ids a request names, at most two", () 
 test("a trace: Laravel's error, where it was thrown, the app calls and who was signed in, from that request's own line", async () => {
   const calls = [];
   const t = await lookupTrace(T_ID, { loki: fakeLoki(calls), days: 3 });
-  assert.deepEqual(calls.slice(0, 3).map((a) => a.slice(2).join(" ")), ["--from 24h --limit 5", "--from 48h --to 24h --limit 5", "--from 72h --to 48h --limit 5"], "three days, a day per query, side by side");
+  assert.deepEqual(calls[0].slice(2), ["--from", "24h", "--limit", "5"], "the newest day first; found there, no older day is searched");
   assert.equal(calls[0][1], `{service_name="laravel"} |= "${T_ID}"`);
-  assert.deepEqual(calls[3].slice(2), ["--from", "2026-10-20T18:22:38.345Z", "--to", "2026-10-20T18:22:42.345Z", "--limit", "100"]);
+  assert.deepEqual(calls[1].slice(2), ["--from", "2026-10-20T18:22:38.345Z", "--to", "2026-10-20T18:22:42.345Z", "--limit", "100"]);
+  assert.equal(calls.length, 2);
   assert.equal(renderTraces([t]).split("\n").slice(2, 8).join("\n"), [
     `• searchie-${T_ID} · 2026-10-20 18:22:40 UTC · build-969`,
     "  error: Call to undefined method App\\Services\\Chargebee\\ChargebeeSubscriptionService::subscribe()",
@@ -217,7 +218,7 @@ test("a trace: Laravel's error, where it was thrown, the app calls and who was s
 
 test("a trace Loki doesn't have, or can't answer in time, says how to look further", async () => {
   const t = await lookupTrace(T_ID, { loki: fakeLoki([], { found: false }), days: 3 });
-  assert.match(renderTraces([t]), /not in Laravel's logs for the last 72 h\. Older: loki-ro query '\{service_name="laravel"\} \|= "edad6982-984f-486a-bbe9-e43bb707cb40"' --from 96h --to 72h, and further back 24 h at a time/);
+  assert.match(renderTraces([t]), /Loki returned nothing for it in the last 72 h\. Loki has returned empty results for searches that overlap others, so run it once more on its own .* --from 24h\. Older: --from 96h --to 72h, and further back 24 h at a time/);
   const broken = await lookupTrace(T_ID, { loki: async () => { throw new Error("local rate limit (20/min)"); }, days: 2 });
   assert.match(renderTraces([broken]), /last 48 h \(part of the search failed: local rate limit \(20\/min\)\)/);
   assert.match(renderTraces([{ uuid: T_ID, timedOut: true }]), /wasn't back in time\. Run it yourself: .* --from 24h/);
@@ -235,15 +236,17 @@ test("prefetch: an error id in the request is looked up first, never goes to the
   assert.match(slow.block, /wasn't back in time/);
 });
 
-test("a trace found in the newest day stops the older searches", async () => {
-  const signals = [];
-  const loki = async (a, { signal } = {}) => {
-    if (a[1].includes("production.ERROR")) return NEAR;
-    signals.push(signal);
-    if (a[3] === "24h") return HIT;
-    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted"))));
-  };
-  const t = await lookupTrace(T_ID, { loki, days: 3 });
+test("trace searches run one at a time: an empty newest day is asked again, and no older day starts late", async () => {
+  const seen = [];
+  let n = 0;
+  const flaky = async (a) => { seen.push(a.slice(2, 4).join(" ")); if (a[1].includes("production.ERROR")) return NEAR; return a[3] === "24h" && n++ ? HIT : NONE; };
+  const t = await lookupTrace(T_ID, { loki: flaky, days: 2 });
   assert.equal(t.message, "Call to undefined method App\\Services\\Chargebee\\ChargebeeSubscriptionService::subscribe()");
-  assert.deepEqual(signals.map((s) => s.aborted), [false, true, true]);
+  assert.deepEqual(seen.slice(0, 2), ["--from 24h", "--from 24h"], "asked again before going further back");
+  let clock = 0;
+  const slowDays = [];
+  const slow = async (a) => { slowDays.push(a[3]); clock += 13000; return NONE; };
+  const m = await lookupTrace(T_ID, { loki: slow, days: 3, now: () => clock });
+  assert.deepEqual(slowDays, ["24h", "24h"], "a 13 s day (and its retry) leaves no time to start the next");
+  assert.equal(m.days, 1);
 });
