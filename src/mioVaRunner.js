@@ -771,6 +771,11 @@ async function runMioVaAsk(text, opts = {}) {
   const video = await videoBlock(text, opts);
   const pre = prefetchP ? await prefetchP : null;
   if (pre && opts.onProgress) { const s = require("./prefetch").statusLine(pre); if (s) opts.onProgress(s); }
+  // A content-analytics export runs as its own pipeline (src/exportPipeline.js), not a DA run.
+  if (pre && opts.onExportRequest && require("./exportPipeline").eligible(pre)) {
+    const handled = await opts.onExportRequest(pre).catch((e) => { console.log(new Date().toISOString(), "[mioda]", `export pipeline failed (${e.message}); answering normally`); return false; });
+    if (handled) return "";
+  }
   // A simple account question the lookup already answers: a small model replies from the
   // record in seconds (src/fastLane.js). If it can't, the full run below carries on.
   const fastLane = require("./fastLane");

@@ -114,7 +114,7 @@ const acctWithBilling = (delay = 10) => ({
 test("srchKeys and readPlan", () => {
   assert.deepEqual(srchKeys("has SRCH-7674 shipped? also SRCH-7674 and SRCH-1, MIO-5"), ["SRCH-7674", "SRCH-1"]);
   assert.deepEqual(readPlan({ kind: { choice: "billing", probabilities: { billing: 0.9 } }, lookup_only: { noul: 0.2 }, billing: { noul: 0.95 } }),
-    { kind: { type: "billing", confidence: 0.9, probs: { billing: 0.9 } }, lookupOnly: 0.2, billing: 0.95, history: null });
+    { kind: { type: "billing", confidence: 0.9, probs: { billing: 0.9 } }, lookupOnly: 0.2, billing: 0.95, history: null, contentExport: null });
 });
 
 test("fast lane: only when Jev is sure, the account came back, and no SRCH key is involved", async () => {

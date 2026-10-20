@@ -265,6 +265,18 @@ Add `--json` for raw output.
 - **Payments cannot be confirmed here.** Creator Lab payments live in its own Stripe account, which the DA can't read. A tag is not proof of payment (refunded customers can keep their tags, MIO-3915), and a missing tag is not proof they didn't pay. Say "payment can't be confirmed from here; it lives in Stripe" and hand it off.
 - The key is shared with Brandon's dashboard and its hourly limits, so the tool caps itself at 60 calls/hour per kind and stops at once on a rate limit. If it reports the budget is used up, say so and stop. Don't retry in a loop.
 
+### Content analytics exports (watch time per video): the export pipeline, not you ✅
+"Watch time / consumption / views / plays per video or lesson in a hub" is handled by the **export
+pipeline** (src/exportPipeline.js), before any DA run: the server spots it (Jev), asks the agent for the hub
+and the time frame in a form in the thread, runs Nova's *Export Hub Content Analytics* (the one Nova write the
+pipeline may make; you can't), and posts the CSV **in the thread where it was asked**, never by DM and never in
+a client's channel. If such a request still reaches you (inside a longer question), don't build the numbers
+yourself: tell the agent to ask me "export content analytics for <hub> from <date> to <date>" in
+#mio-digital-assistant. The CSV has one row per video (File Title, Folder Title, Playlists, Tags,
+Consumption Time); **Consumption Time is in seconds**: per viewing session, how far into the video the viewer
+got, summed (skipping ahead counts). Past exports for a hub are under its *Reports* in Nova
+(`/nova-api/hub-reports?viaResource=hubs&viaResourceId=<id>&viaRelationship=reports&relationshipType=hasMany`).
+
 ### Server logs — Grafana Loki (READ-ONLY, bounded) via `loki-ro` ✅ desk + deep
 Production logs live in Grafana **Loki**. Query them READ-ONLY through the guarded wrapper — **never raw
 `logcli`** (the wrapper enforces the bounds; raw logcli doesn't). All timestamps are UTC.

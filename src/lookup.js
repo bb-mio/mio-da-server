@@ -27,8 +27,11 @@ function gate(limit) {
 }
 
 // One Nova read through the GET-only tool.
+// 5 s per address: Node 20's 250 ms connect limit fails every Nova read on a slow network
+// (an export test lost its hub that way, 2026-10-20).
+const SLOW_NET = "--network-family-autoselection-attempt-timeout=5000";
 function novaRo(path) {
-  return new Promise((resolve, reject) => execFile(process.execPath, [NOVA_RO, path], { maxBuffer: 1 << 24, timeout: 90000 }, (err, out) => {
+  return new Promise((resolve, reject) => execFile(process.execPath, [SLOW_NET, NOVA_RO, path], { maxBuffer: 1 << 24, timeout: 90000 }, (err, out) => {
     let j;
     try { j = JSON.parse(out); } catch { return reject(err || new Error(`unreadable Nova reply for ${path.split("?")[0]}`)); }
     if (j && j.message && !j.resources && !j.resource) return reject(new Error(`Nova: ${j.message}`));

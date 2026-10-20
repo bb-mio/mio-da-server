@@ -826,6 +826,44 @@ async function main() {
           });
         } catch (e) { log("reauth_da open error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
+      // ── content-analytics export form (src/exportPipeline.js) ─────────────────
+      {
+        const xp = require("./exportPipeline");
+        const lk = require("./lookup");
+        const { createSlackClient } = require("./slackClient");
+        const slackFor = (ch) => createSlackClient({ channel: ch });
+        boltApp.action(/^export_(from|to|hub)$/, async ({ ack, action }) => {
+          await ack();
+          try { xp.onPick({ store, actionId: action.action_id, blockId: action.block_id, value: action.selected_date || (action.selected_option && action.selected_option.value) }); }
+          catch (e) { log("export pick error: " + e.message); }
+        });
+        boltApp.action("export_start", async ({ ack, body, action, client }) => {
+          await ack();
+          try {
+            const job = xp.load(store, action.value);
+            const r = await xp.onStart({ store, jobId: action.value, user: body.user.id, state: body.state, slack: slackFor(job ? job.channel : body.channel.id), log });
+            if (r.error) await client.chat.postEphemeral({ channel: body.channel.id, user: body.user.id, thread_ts: job ? job.thread_ts : undefined, text: `📊 ${r.error}` });
+          } catch (e) { log("export start error: " + e.message); }
+        });
+        boltApp.action("export_cancel", async ({ ack, body, action }) => {
+          await ack();
+          try { const job = xp.load(store, action.value); await xp.onCancel({ store, jobId: action.value, user: body.user.id, slack: slackFor(job ? job.channel : body.channel.id) }); }
+          catch (e) { log("export cancel error: " + e.message); }
+        });
+        boltApp.action("export_hub_enter", async ({ ack, body, action, client }) => {
+          await ack();
+          try { await client.views.open({ trigger_id: body.trigger_id, view: xp.hubModal(action.value) }); } catch (e) { log("export hub modal error: " + e.message); }
+        });
+        // Ack first (Slack allows 3 s; an owner-email lookup takes longer), then resolve and update the form.
+        boltApp.view("export_hub_modal", async ({ ack, body, view, client }) => {
+          await ack();
+          const jobId = view.private_metadata, job = xp.load(store, jobId);
+          const text = ((view.state.values.hub || {}).hub_text || {}).value || "";
+          const r = await xp.onHubText({ store, jobId, text, nova: (p) => lk.novaRo(p), lookupAccount: (e) => lk.lookupAccount(e), slack: slackFor(job ? job.channel : "") }).catch((e) => ({ error: e.message }));
+          if (r.error && job) await client.chat.postEphemeral({ channel: job.channel, user: body.user.id, thread_ts: job.thread_ts, text: `📊 ${r.error}` }).catch(() => {});
+        });
+      }
+
       boltApp.view("reauth_modal", async ({ ack, body, view, client }) => {
         await ack(); // Slack needs a response in 3s; the exchange runs after and reports via DM.
         const user = body.user.id;
@@ -2166,6 +2204,13 @@ async function main() {
     return;
   }
   setInterval(tick, POLL_INTERVAL_MS);
+  // Content-analytics exports (src/exportPipeline.js): check running jobs every 30 s and post the
+  // CSV in the thread they were asked in.
+  {
+    const xp = require("./exportPipeline");
+    const { createSlackClient } = require("./slackClient");
+    setInterval(() => { xp.tick({ store, slackFor: (ch) => createSlackClient({ channel: ch }), log }).catch(() => {}); }, Number(process.env.EXPORT_TICK_MS || 30000));
+  }
 }
 
 if (require.main === module) main();

@@ -66,6 +66,8 @@ Work out what they are truly asking — often more than one thing. Then:
   plan; the entitlement matrix is in `mio-va/CLAUDE.md` (`PLAN ENTITLEMENTS`).
 - **"Do you have an API / API docs / endpoints?"** Yes: link https://searchie.readme.io/reference. What it
   covers and doesn't (no transcripts, progress or page structure): `capabilities.md` → "Customer-facing public API".
+- **Watch time per video / content analytics exports** run through the export pipeline, not you: if one reaches
+  you, tell the agent to ask "export content analytics for <hub> from <date> to <date>" (`capabilities.md` → "Content analytics exports").
 - **Feedback and feature requests go to the Membership.io Community** (https://community.membership.io). Never link customers to `membershipio.featurebase.app` or `searchie.canny.io`: both are our old feedback boards, retired (Brandon, 2026-10-16), and their post statuses are history, not current plans.
 - **Check the known-bug list before diagnosing from scratch:** grep
   `## 🧾 Confirmed support bug patterns` in `/Users/brandon/mio-da-server/mio-va/agent.md`. Drive

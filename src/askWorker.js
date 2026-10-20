@@ -87,6 +87,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
     let capturedSession = null;
     let usedTier = null;
     let fastLane = null; // set when the answer came from the account lookup (src/fastLane.js)
+    let exportHandled = false; // the export pipeline took this request (src/exportPipeline.js)
     const toolTally = {};
     const onProgress = (a) => { if (a !== steps[steps.length - 1]) steps.push(a); };
     const onFallback = (t) => { usedTier = t; };
@@ -104,7 +105,29 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
       onFallback, onTool, onEvidence: evidence.onEvidence,
       videoFiles, onVideo: (b) => { videoSeen = b; },
       onFastLane: (q) => { fastLane = q; },
+      // Exports post their CSV in THIS thread (never a DM; never a client channel).
+      onExportRequest: async (pre) => {
+        if (viaUrl || mode !== "answer") return false;
+        if (heartbeat) { clearInterval(heartbeat); heartbeat = null; } // the status message becomes the form
+        const lk = require("./lookup");
+        const store = openStore();
+        try {
+          const r = await require("./exportPipeline").begin({
+            text: prompt, pre, channel, thread_ts, formTs: statusTs, ephemeralUser: EPHEMERAL_USER, slack, store, log,
+            run: require("./mioVaRunner").runMioVaRaw, model: process.env.FAST_LANE_MODEL || process.env.MIOVA_MODEL || "sonnet",
+            nova: (p) => lk.novaRo(p), lookupAccount: (e) => lk.lookupAccount(e),
+          });
+          if (r.ephemeral) await slack.postEphemeral({ user: EPHEMERAL_USER, thread_ts, text: r.text }).catch(() => {});
+          exportHandled = Boolean(r.handled);
+          return exportHandled;
+        } finally { store.close(); }
+      },
     });
+    if (exportHandled) {
+      usage.finish(usageId, { status: "ok", duration_ms: Date.now() - usageStart, model: "export-pipeline" });
+      log("export pipeline took this request");
+      process.exit(0);
+    }
     // Codex second opinion on first-invoke answers, gated by the measure (reviewGate.js);
     // a clean answer adds no delay. Builds/repros are never reviewed (a revision would
     // re-run the build), nor are follow-up modes. A dispute RESUMES this claude session

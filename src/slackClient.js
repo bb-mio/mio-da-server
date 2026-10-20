@@ -52,9 +52,9 @@ function createSlackClient({ token, channel, dryRun = false, log = console.log }
       return { ts: r.ts, channel: r.channel };
     },
 
-    async update({ ts, text, markdown }) {
+    async update({ ts, text, markdown, blocks }) {
       if (dryRun) { log(`[dry-run] update ${ts}: ${String(markdown || text).replace(/\s+/g, " ").slice(0, 120)}`); return; }
-      await web.chat.update({ channel: resolvedChannel || channel, ts, text: text || "Membership.io Digital Assistant", blocks: blocksFor(markdown) });
+      await web.chat.update({ channel: resolvedChannel || channel, ts, text: text || "Membership.io Digital Assistant", blocks: blocks || blocksFor(markdown) });
     },
 
     // Ephemeral message — visible ONLY to `user` in the channel ("Only visible to you").
@@ -79,6 +79,9 @@ function createSlackClient({ token, channel, dryRun = false, log = console.log }
         initial_comment: comment,
       });
     },
+
+    // Any file (a CSV export, a report): the same upload as an image.
+    async uploadFile(opts) { return this.uploadImage(opts); },
 
     // Upload MANY files in ONE message (single initial_comment) via uploadV2's
     // file_uploads array — so N attachments post as one consolidated message

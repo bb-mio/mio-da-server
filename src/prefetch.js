@@ -42,6 +42,8 @@ const QUESTION = "Which kind of support investigation is this? Judge by what the
 const PLAN = {
   lookup_only: "Is this ONLY a quick factual question about one customer's account that their account record alone answers: their plan or subscription status, next billing date, which hubs they own or belong to, their team, or their hubs' prices? Answer no if it also asks why something happened, asks to check, fix, change, cancel or investigate anything, asks for a reply or draft, needs their history, or asks how the product works.",
   billing: "Does answering this need the customer's billing records with membership.io itself: invoices, charges, refunds, failed payments or subscription changes? Answer no for payments that their own members make to them.",
+  // A content-analytics export goes to its own pipeline (exportPipeline.js), not a DA run.
+  content_export: require("./exportPipeline").EXPORT_Q,
   history: "Does the support agent need to know what was said in this customer's EARLIER emails or past support conversations with membership.io, because they ask about it (for example: check their correspondence or history, what did we tell them, have they asked or complained before, what was agreed in a dispute)? Answer no if the request can be handled from current account data, the messages shown here, or how the product works.",
 };
 
@@ -87,7 +89,7 @@ function readKind(answers) {
 function readPlan(answers) {
   if (!answers) return null;
   const p = (k) => (answers[k] && answers[k].noul != null ? Number(answers[k].noul) : null);
-  return { kind: readKind(answers), lookupOnly: p("lookup_only"), billing: p("billing"), history: p("history") };
+  return { kind: readKind(answers), lookupOnly: p("lookup_only"), billing: p("billing"), history: p("history"), contentExport: p("content_export") };
 }
 
 // Workers are separate processes, so jev.js's in-memory daily cap doesn't see these calls.
