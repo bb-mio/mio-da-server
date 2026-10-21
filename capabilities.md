@@ -488,6 +488,84 @@ email. This is the single most useful Nova move; do it before ever saying you la
 - **One gap:** the raw `audience_hub.status` pivot (active vs `incomplete`) is NOT exposed by Nova's
   relationship views. Most access questions resolve structurally without it (attachment + `is_onboard` +
   duplicates + team). If a diagnosis truly hinges on that one field, say so and hand to a human with DB.
+#### More of Nova, by ticket type (all 34 resources mapped 2026-10-21)
+Each read is a relationship traversal or a detail GET, every one run once to check it. Counts and dates are
+from that day (Brandon: "some of the fields are redundant or scoped to legacy accounts, seek any patterns").
+
+**Member billing and access** (current, the most useful):
+```bash
+# a member's prices, with the member's OWN status and subscription on each (the audience↔price link):
+/usr/local/bin/node /Users/brandon/nova-tools/nova-ro.mjs "/nova-api/prices?viaResource=audiences&viaResourceId={audienceId}&viaRelationship=prices&relationshipType=belongsToMany"
+#   → status, subscription_id, price_id, product.name, type (recurring / one_time), is_active (the price itself)
+# a member's billing customer on each payment gateway (the audience↔payment-gateway link):
+/usr/local/bin/node /Users/brandon/nova-tools/nova-ro.mjs "/nova-api/payment-gateways?viaResource=audiences&viaResourceId={audienceId}&viaRelationship=paymentGateways&relationshipType=belongsToMany"
+#   → customer_id set = is_billable: the Billing-tab gate above, read without impersonating
+# everyone on one price, each with their status and subscription_id:
+/usr/local/bin/node /Users/brandon/nova-tools/nova-ro.mjs "/nova-api/audiences?viaResource=prices&viaResourceId={priceId}&viaRelationship=audiences&relationshipType=belongsToMany"
+```
+- ⚠️ **`status: active` can mean "nothing stored".** Nova shows an EMPTY status as `active` (AudiencePriceFields),
+  and empty is the default. So `active` doesn't prove a paying subscription: a recurring price with no
+  `subscription_id` was given without one (added by hand, imported, or a one-time grant). Any other status is
+  what the database holds: quote it as it is. For "paid but no access" or "cancelled but still has access", line
+  this up with Stripe and the member's hubs (above).
+- `prices` and `stripe-prices` are the same rows (same model, 152,964 each): use `prices`.
+
+**Remote sync / auto-import** (Google Drive, Dropbox, OneDrive, Vimeo, Zoom, YouTube, podcast RSS):
+```bash
+# a team's folders: connection.type, is_auto_sync, is_remote_sync_failed, title, updated_at
+/usr/local/bin/node /Users/brandon/nova-tools/nova-ro.mjs "/nova-api/folders?viaResource=teams&viaResourceId={teamId}&viaRelationship=folders&relationshipType=hasMany"
+# a folder's sync errors, newest first: code, message, file, line, created_at (/nova-api/folder-exceptions/{id} has the full message)
+/usr/local/bin/node /Users/brandon/nova-tools/nova-ro.mjs "/nova-api/folder-exceptions?viaResource=folders&viaResourceId={folderId}&viaRelationship=exceptions&relationshipType=hasMany&orderBy=created_at&orderByDirection=desc"
+```
+What the errors mean. The last 300 (Aug 10 to Oct 20, 2026) came from 275 folders, so these are patterns, not one
+noisy folder. Quote the folder's own rows, then use the row that matches:
+
+| Error (file:line) | Share | Meaning → next step |
+|---|---|---|
+| `SQLSTATE[HY000] … Lock wait timeout exceeded` (Connection.php:712) | 45% | Our database was busy during that sync; not the customer's setup. It usually clears on the next sync. The same folder failing this way again and again is ours to escalate. |
+| `json key is missing the client_id field` (UserRefreshCredentials.php:71) | 17% | The Google Drive connection's saved credentials are broken: the customer reconnects Google Drive. |
+| Vimeo: `Attempt to read property … on null` (VimeoRemoteSource.php:105), `The requested folder couldn't be found` or `too many API requests` (:115), timeouts (Vimeo.php:527) | 17% | Vimeo sent no data, the folder was moved or deleted, Vimeo rate-limited us, or it timed out. |
+| `SyncFilesFromRemoteFolder has been attempted too many times` (Worker.php:750) | 8% | The sync kept failing and gave up: the folder's earlier errors say why. |
+| OneDrive `Undefined array key …` (MicrosoftGraphRemoteSource.php:169) | 5% | Our code didn't handle OneDrive's response: ours to escalate. |
+| `Call to a member function remoteSource() on null` (FileCreatedAutoProcess.php:44/53) | 3% | The file lost its folder or connection. |
+| Dropbox `path/not_found/` (Client.php:663) | 2% | The folder was moved, renamed or deleted in Dropbox: pick the folder again. |
+| `this document is not a XML stream`, `malformed xml` (Document.php) | 2% | The podcast feed URL doesn't return valid RSS. |
+
+Remote sync is a small share now: 285 of the last 300 new connections were local uploads.
+
+**Hub structure:**
+```bash
+# every section of a hub: page_id, parent_id, type, model_type/model_id (what it shows), hidden, segment_id, position, deleted_at
+/usr/local/bin/node /Users/brandon/nova-tools/nova-ro.mjs "/nova-api/sections?viaResource=hubs&viaResourceId={hubId}&viaRelationship=allSections&relationshipType=hasMany"
+# a hub's pages: title, deleted_at (set = soft-deleted)
+/usr/local/bin/node /Users/brandon/nova-tools/nova-ro.mjs "/nova-api/pages?viaResource=hubs&viaResourceId={hubId}&viaRelationship=pages&relationshipType=hasMany"
+```
+A section with a `segment_id` shows only to that segment; if the segment was deleted, members never see it (SRCH-7767).
+
+**A team's members and pending invitations** (not in Nova: the owner's own Team page, read as the owner):
+```bash
+node ~/nova-tools/owner-read.mjs --hub <any hub of that team> --get 'team-invitations?limit=100' --out "$MIODA_FILES_DIR/raw" --i-am-authorized
+```
+One row per team user (status `accepted`, role, last_seen_at, is_from_invite) and per **pending** invitation
+(status `pending`, email, role, created_at). Accepted, expired and revoked invitations aren't listed, so an
+email that isn't there is "not pending", not "never invited".
+
+**Smaller, current:**
+- `hub-reports`: a report still `pending` hours later means its job died; Nova never marks it failed (four have sat pending since 2025-08-05).
+- `chargebee-plans`: the 70 Chargebee plans, item_id and item_price_id (the detail has checkout_url).
+- `transcriptions` (`?viaResource=files&viaResourceId={fileId}&viaRelationship=transcriptions&relationshipType=hasMany`): the transcript text in timed pieces; `file-chapters`: the chapters.
+- `hub-mobile-apps` (by id): app_name, build_date, onesignal_app_id. ⚠️ It also carries `onesignal_app_key_token`, a secret: never print, quote or pass it on.
+- `widgets` (a team's embed widgets), `connections` and `youtube-channels` (connected source accounts: type, source_id, verified_at), `templates` (126 hub templates).
+- `users` has only name, email and `onboard_step`: no `is_onboard` and no last login (use the team's `updated_at`).
+
+**Legacy or unused: only for an old account, never to explain a current one:**
+- `subscriptions`: the old Stripe billing of membership.io accounts (newest row 2023-05-01). Current accounts bill in Chargebee.
+- `trials` (11 trial links, newest 2019), `top-ups` (legacy hour top-ups), `proofread-requests` (newest 2024-05-29), `platform-prompts` (newest 2024-01-31), `hub-shortcuts` (2 rows), `apps`.
+- Don't use the "Receiving files with auto-import off" lens (it times out) or the "Hub Content Leaks" lens (it errors).
+
+**Not in Nova at all** (a human with the database): a user's `is_onboard`, a member's per-hub `audience_hub.status`,
+invitation history, and change or query history (production Telescope records neither models nor queries).
+
 - **Writes are a human's job.** To attach a price, restore, grant access, re-add a member, etc., you CANNOT
   act — hand over the direct Nova deep link + steps (see "Nova deep links" below).
 - **Session:** the tools reuse `~/nova-tools/.session`. If a read says "Unauthenticated", "session lapsed" or

@@ -59,11 +59,11 @@ Every step costs about 5 seconds of thinking on top of the lookup itself. On 202
 
 | The ticket is about… | First batch, all at once |
 |---|---|
-| Pricing, checkout, "member paid but…" | lookup.js (it includes the hub's prices) + Jira search on the symptom + lookup.js on the member's email if one is named |
+| Pricing, checkout, "member paid but…" | lookup.js (it includes the hub's prices) + Jira search on the symptom + lookup.js on the member's email if one is named + that member's prices with their own status and subscription (Nova; capabilities.md → "More of Nova") |
 | Billing, cancel, refund | lookup.js (it includes the Chargebee subscription); a ticket's body already carries the contact's other email threads |
 | Video plays, views, the player | lookup.js + Jira search on the symptom; then fetch every Jira ticket it finds in one step |
 | Hub building, how-to | lookup.js + the hub's pages from the API + the plan's entitlements |
-| Upload, import, processing | lookup.js + the team's recent files (Nova) + Jira search |
+| Upload, import, processing | lookup.js + the team's recent files (Nova) + Jira search; for a synced folder (Drive, Dropbox, OneDrive, Vimeo, podcast) its sync errors (Nova folder-exceptions; capabilities.md → "More of Nova") |
 
    Other types (integrations, community, email, mobile app) don't follow one path; use rules 1-3 and 5.
 5. **Known issues come in that first batch:** `/usr/local/bin/node /Users/brandon/mio-da-server/src/jira.js search "<symptom>"` (2-3 s), before you read any code.
