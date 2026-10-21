@@ -59,7 +59,7 @@ Every step costs about 5 seconds of thinking on top of the lookup itself. On 202
 
 | The ticket is about… | First batch, all at once |
 |---|---|
-| Pricing, checkout, "member paid but…" | lookup.js (it includes the hub's prices) + Jira search on the symptom + lookup.js on the member's email if one is named + that member's prices with their own status and subscription (Nova; capabilities.md → "More of Nova") |
+| Pricing, checkout, "member paid but…" | lookup.js (it includes the hub's prices) + Jira search on the symptom + lookup.js on the member's email if one is named + that member's prices with their own status and subscription (Nova; capabilities.md → "More of Nova"); a price that won't show or sell: the hub's Stripe sync (owner-read; capabilities.md → "Data checks while reading as the owner") |
 | Billing, cancel, refund | lookup.js (it includes the Chargebee subscription); a ticket's body already carries the contact's other email threads |
 | Video plays, views, the player | lookup.js + Jira search on the symptom; then fetch every Jira ticket it finds in one step |
 | Hub building, how-to | lookup.js + the hub's pages from the API + the plan's entitlements |

@@ -292,7 +292,7 @@ node ~/nova-tools/owner-read.mjs --hub <id|hash> --get '<read>' [--get '<read>' 
 ```
 One JSON file per read (`data` = every row across the pages read, `total`); it prints where each went. A cut-off
 read prints `next`: run again with `--get '<next>'` to continue. Reads (relative to /api/internal/v2; `{hub}` is
-filled in with the hub's hash), checked 2026-10-20:
+filled in with the hub's hash), checked 2026-10-20 and 2026-10-21:
 
 | What | Read | Notes |
 |---|---|---|
@@ -303,6 +303,38 @@ filled in with the hub's hash), checked 2026-10-20:
 | Who did what and when: watched, completed, searched, liked, commented, viewed a discussion or text document | `hubs/{hub}/analytics/activity?start_date=…&end_date=…` with `--pages N` | one row per event: member, action, the content's title, time |
 | Pages, playlists, files of the hub | `hubs/{hub}/pages`, `hubs/{hub}/playlists`, `hubs/{hub}/files` | page hash → title for a page report |
 | Achievements, segments, tags | `hubs/{hub}/achievements`, `segments`, `tags/audience` | |
+| Community: top members by posts or comments, recent members (name, email, joined, tags), top posts, top spaces, top achievements, popular files and playlists | `hubs/{hub}/analytics/<top-members-by-posts \| top-members-by-comments \| recent-members \| top-posts \| top-spaces \| top-achievements \| popular-files \| popular-playlists>?days=30` | `days` is the only window: at most 30, always ending today. Longer or older: build it from `analytics/activity` (above) |
+| Day by day: new members, posts, comments, messages | `hubs/{hub}/analytics/daily/<members \| posts \| comments \| messages>?days=30` | one row per day: `item_date`, `total`; same 30-day limit |
+| How members were added: each import's title, source, count, completed, failed, status, date | `audience/imports` (`audience/imports/<hash>` for one) | |
+| The hub's prices, its trial settings, whether it can take payments | `hubs/{hub}/prices` | |
+| The team's library: files, folders, connected sources, playlists and what's in them | `files`, `folders`, `folders/<hash>/files`, `connections`, `playlists`, `playlists/<hash>/files` | the whole team, not one hub |
+| The team's webhooks: URL, on or off, the events each sends | `webhooks` | `webhooks/events` is the catalog of the 26 event types, not a delivery log |
+
+**Data checks while reading as the owner** (an investigation, not a file: the same tool and rules; added 2026-10-21,
+Brandon: "data checks during impersonation, also useful during custom export jobs"). What the owner's own app knows
+that Nova doesn't, by symptom:
+- **A price won't show, checkout fails, "can't take payments":** `hubs/{hub}/products/sync-status` (each product and
+  price's Stripe sync: `stripe_synced_at`, `stripe_sync_error`, attempts; a summary of pending and failed),
+  `products/<hash>/sync-status` for one product, `hubs/{hub}/stripe/components` (Stripe Connect: `charges_enabled`,
+  `payouts_enabled`, `requires_onboarding`) and `hubs/{hub}/monetization/status` (on or off, the gateway, products
+  needing sync).
+- **"My transcript went back", "my edits are gone":** `transcriptions/<file hash>/versions`: every version with
+  `dateModified`, `isLatest`, `isCurrent` (the one the player shows) and `isProofread`.
+- **"My page changed", "something disappeared from a page":** `hubs/{hub}/pages/<page hash>/revisions`: each save
+  (`revision_id`, `created_at`, `is_current`).
+- **"Who can see this locked section?":** `hubs/sections/<section id>/access`: how many members its segment holds
+  (0 = nobody sees it). The section ids come from Nova (`sections` of the hub).
+- **"Is the invitation still pending?":** `team-invitations` (Nova → "More of Nova").
+- **"My webhook isn't firing":** `webhooks`: is it on, which events it sends. The deliveries are in the server logs
+  (loki-ro), not here.
+- **Custom hub emails:** `hubs/{hub}/email-templates`. **AI chat:** `hubs/{hub}/analytics/wisdom/conversations?days=30`
+  (members' latest conversations) and `copilot/file/<file hash>/conversations`.
+- A read that fails comes back as `{"path": …, "error": "HTTP 500"}` while the others still run. Wisdom conversations
+  and `currencies/current` returned 500 on a hub with no AI chat or Stripe: say "not available for this hub".
+- **Not allowed** (they write, or reach outside the account): `me` (runs a job), Stripe Connect account status (it
+  creates an account link), comment read-status, shortcut login, ConvertKit (it calls ConvertKit with the client's
+  key), the HubSpot chat token, payouts, attachment and export downloads, admin routes, and `files/<hash>` asking for
+  `is_copilot_processed` (that makes it process the file).
 
 **Visits per page** (page loads in the server logs; Loki keeps 60+ days):
 ```bash
