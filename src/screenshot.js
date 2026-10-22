@@ -102,11 +102,14 @@ async function clickAndTrace(page, label, timeoutMs) {
   return now === before ? `${now} (no navigation)` : now;
 }
 
-async function captureUrl(url, outPath, { timeoutMs = 30000, login, click, sessionUrl } = {}) {
-  const { chromium } = require("playwright-core");
-  const browser = await chromium.launch({ headless: true });
+// engine: chromium (default) | webkit (Safari) | firefox; device: a Playwright device such as
+// "iPhone 15" (or iphone / ipad / android), which runs on that device's engine (src/browsers.js).
+async function captureUrl(url, outPath, { timeoutMs = 30000, login, click, sessionUrl, engine, device } = {}) {
+  const pw = require("playwright-core");
+  const b = require("./browsers").resolve({ engine, device }, pw.devices);
+  const browser = await pw[b.engine].launch({ headless: true, timeout: timeoutMs });
   try {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    const page = await require("./browsers").openPage(browser, b); // a clear error, not a hang (WebKit on the Air)
     // Establish a member session first (impersonation magic link), if given.
     if (sessionUrl) { await page.goto(sessionUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs }).catch(() => {}); await page.waitForTimeout(3000); }
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
@@ -127,10 +130,27 @@ async function captureUrl(url, outPath, { timeoutMs = 30000, login, click, sessi
     let landedUrl = null;
     if (click) landedUrl = await clickAndTrace(page, click, timeoutMs);
     await page.screenshot({ path: outPath, fullPage: true });
-    return { path: outPath, landedUrl };
+    return { path: outPath, landedUrl, engine: b.engine, device: b.device };
   } finally {
     await browser.close();
   }
 }
 
 module.exports = { extractPreviewUrls, extractLogin, extractClickShots, extractImpersonations, mintMagicLink, captureUrl };
+
+// CLI for the DA: one page on a chosen engine, e.g. a Safari-only or iPhone-only problem.
+//   node src/screenshot.js <url> <out.png> [--engine webkit|firefox|chromium] [--device "iPhone 15"|iphone|ipad|android]
+//        [--login <email> <password>] [--click "Button label"]
+// --login is for test accounts we made (never a customer's password): it fills the page's
+// sign-in form, submits, and comes back to the url.
+if (require.main === module) {
+  const a = process.argv.slice(2);
+  const opt = (k) => { const i = a.indexOf(`--${k}`); return i >= 0 ? a[i + 1] : undefined; };
+  const li = a.indexOf("--login");
+  const [url, out] = a.filter((x, i) => !x.startsWith("--") && !(i > 0 && a[i - 1].startsWith("--")) && !(li >= 0 && i === li + 2));
+  if (!url || !out) { console.error('usage: node src/screenshot.js <url> <out.png> [--engine webkit|firefox|chromium] [--device "iPhone 15"] [--login <email> <password>] [--click "Label"]'); process.exit(2); }
+  const login = li >= 0 ? { email: a[li + 1], password: a[li + 2] } : undefined;
+  captureUrl(url, out, { engine: opt("engine"), device: opt("device"), login, click: opt("click") })
+    .then((r) => { console.log(`${require("./browsers").label(r)}: ${out}${r.landedUrl ? ` | clicked → ${r.landedUrl}` : ""}`); process.exit(0); })
+    .catch((e) => { console.error(`screenshot failed: ${e.message.split("\n")[0]}`); process.exit(1); });
+}

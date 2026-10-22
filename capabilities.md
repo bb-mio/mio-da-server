@@ -807,6 +807,19 @@ node ~/nova-tools/hub-template.mjs test --reuse <copyHash> --css fixed.css --out
   variables, pricing-card count, whether the login sign-up link got hidden, JS errors, and the HTTP status of
   every image the CSS references (403/404 = not uploaded yet). Leave copies in place; give the URL.
 
+### Browser engines: Chrome, Firefox, and why not Safari here ✅ desk + deep
+Your browser is Chromium (Blink), the engine of Chrome and Edge. Firefox (Gecko) works too; Safari's engine
+(WebKit) does not run on this Air (Brandon, 2026-10-22: "include other browser types for testing").
+- **Which engine a customer is on:** on a Mac, Chrome and Edge are Blink, Safari is WebKit, Firefox is Gecko.
+  **On an iPhone or iPad every browser is WebKit**, Chrome and Firefox included.
+- **A page, optionally after signing in with a TEST account we made** (never a customer's password):
+  `node ~/mio-da-server/src/screenshot.js <url> "$MIODA_SHOT_DIR/<name>.png" --engine firefox [--login <email> <password>] [--click "Label"]`
+- **A member's logged-in view:** add `--engine firefox` to `impersonate-view.mjs` (above).
+- **Something broken in Safari or on an iPhone but not in Chrome:** check it in Chrome and in Firefox here. If
+  both are fine, say it looks specific to Safari's engine and needs a check on a real Safari or iPhone (a teammate,
+  or the customer's screen recording). Never say you reproduced it in Safari: `--engine webkit` and `--device iphone`
+  fail on this Air with that message (Playwright's WebKit never opens a page on this Intel Mac).
+
 ### Oops → root cause: auto trace-capture + file download while impersonating ✅ deep surface
 `impersonate-view.mjs` now does this **automatically** on every run — you don't ask for it, you read what
 it returns. When you impersonate a member to reproduce a bug, the JSON it prints carries:
