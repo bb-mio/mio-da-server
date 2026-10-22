@@ -16,13 +16,14 @@ function createHubspotTickets({ token = process.env.HUBSPOT_TOKEN, http = requir
     const ids = ((a.data && a.data.results) || []).map((r) => String(r.toObjectId)).slice(-limit); // ids grow over time
     if (!ids.length) return [];
     const b = await http.post(`${API}/crm/v3/objects/emails/batch/read`, {
-      properties: ["hs_email_text", "hs_email_direction", "hs_timestamp", "hs_email_from_email"],
+      properties: ["hs_email_text", "hs_email_direction", "hs_timestamp", "hs_email_from_email", "hs_attachment_ids"],
       inputs: ids.map((id) => ({ id })),
     }, auth());
     return ((b.data && b.data.results) || []).map((e) => {
       const p = e.properties || {};
       return { id: String(e.id), direction: p.hs_email_direction || "", inbound: /INCOMING/i.test(p.hs_email_direction || ""),
-        text: p.hs_email_text || "", from: p.hs_email_from_email || "", ts: Date.parse(p.hs_timestamp) || 0 };
+        text: p.hs_email_text || "", from: p.hs_email_from_email || "", ts: Date.parse(p.hs_timestamp) || 0,
+        attachments: String(p.hs_attachment_ids || "").split(";").filter((x) => x.trim()).length };
     }).sort((x, y) => x.ts - y.ts);
   }
 

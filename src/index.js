@@ -786,7 +786,8 @@ async function main() {
             return;
           }
           runDaLast.set(ticketId, now);
-          const thread_ts = body.message && body.message.ts;
+          // A Run DA on a reply inside the thread (a "Customer replied" post) answers in that thread.
+          const thread_ts = body.message && (body.message.thread_ts || body.message.ts);
           if (thread_ts && !store.get("ticket", ticketId)) store.set("ticket", ticketId, thread_ts);
           if (!hubspot) { log("Run DA clicked but no HubSpot token"); return; }
           // Immediate ack — queue + HubSpot fetch can take a few seconds; never look hung.
@@ -1282,6 +1283,19 @@ async function main() {
           } catch {}
           let communityFull = "";
           try { const ph = store.communityPostForThread(rootTs); if (ph) communityFull = await fetchFullCommunityThread(scraper, ph); } catch (e) { log("community thread fetch failed: " + e.message); }
+          // A ticket card's thread: the whole HubSpot conversation, first email to latest, with
+          // its screenshots (Brandon, 2026-10-22: "start from the first message of the hubspot
+          // ticket to the latest"). The cards only quote each message, cut off and undated.
+          let ticketWhole = "";
+          const threadTicket = store.ticketForThread ? store.ticketForThread(rootTs) : null;
+          if (threadTicket && hubspot) {
+            try {
+              const x = await hubspot.fetchTicketExtras(threadTicket, { downloadDir: require("os").tmpdir() });
+              const b = require("./ticketThread").block(threadTicket, x);
+              if (b) ticketWhole = `--- HUBSPOT TICKET ${threadTicket}: this thread's ticket, read from HubSpot just now ---\n${b}\n--- END TICKET ---`;
+              log(`app_mention: ticket ${threadTicket} read whole (${x.thread.length} emails, ${x.screenshots.length} screenshots)`);
+            } catch (e) { log(`app_mention: ticket ${threadTicket} read failed: ${e.message}`); }
+          }
           const linked = await fetchLinkedTickets(`${event.text}\n${context}`, hubspot, log) +
             await fetchLinkedSlackThreads(`${event.text}\n${attachLinks(event)}\n${context}\n${linkHarvest}`, slackReader, log, { skip: [`${channel}/${rootTs}`] });
           const prompt = [
@@ -1289,6 +1303,7 @@ async function main() {
             context ? `Use the thread below as context — summarize the issue, answer the question / do the analysis, and give a clear recommendation or next steps.`
                     : `Answer their request directly.`,
             ...(context ? ["", "--- THREAD ---", context, "--- END THREAD ---"] : []),
+            ...(ticketWhole ? ["", ticketWhole] : []),
             ...(communityFull ? ["", "--- FULL COMMUNITY DISCUSSION (post + comments + replies) ---", communityFull, "--- END COMMUNITY DISCUSSION ---"] : []),
             linked,
           ].join("\n");

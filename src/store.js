@@ -86,6 +86,7 @@ function createStore(file) {
   const _addAlert = db.prepare("INSERT OR IGNORE INTO community_alerts (id, created_at, thread_ts, resolved_at, pinged, payload) VALUES (?, ?, ?, ?, 0, ?)");
   const _openAlerts = db.prepare("SELECT * FROM community_alerts WHERE resolved_at IS NULL ORDER BY created_at");
   const _threadToCommunityId = db.prepare("SELECT id FROM thread_map WHERE source = 'community' AND ts = ? LIMIT 1");
+  const _threadToTicketId = db.prepare("SELECT id FROM thread_map WHERE source = 'ticket' AND ts = ? LIMIT 1");
   const _alertByThread = db.prepare("SELECT payload FROM community_alerts WHERE thread_ts = ? ORDER BY created_at DESC LIMIT 1");
   const _resolveAlert = db.prepare("UPDATE community_alerts SET resolved_at = ? WHERE id = ?");
   const _pingAlert = db.prepare("UPDATE community_alerts SET pinged = ? WHERE id = ?");
@@ -115,6 +116,8 @@ function createStore(file) {
     getAlert: (id) => hydrateAlert(_getAlert.get(id)),
     addAlert: (alert) => { _addAlert.run(alert.id, alert.createdAt || new Date().toISOString(), alert.threadTs || null, alert.resolvedAt || null, JSON.stringify(alert)); },
     openAlerts: () => _openAlerts.all().map(hydrateAlert),
+    // The HubSpot ticket a Slack thread belongs to (its card's thread), or null.
+    ticketForThread: (ts) => { if (!ts) return null; const m = _threadToTicketId.get(String(ts)); return m && m.id ? String(m.id) : null; },
     communityPostForThread: (ts) => { if (!ts) return null; const m = _threadToCommunityId.get(ts); if (m && m.id) return String(m.id); const a = _alertByThread.get(ts); if (a && a.payload) { try { const p = JSON.parse(a.payload); if (p.postHash) return String(p.postHash); } catch {} } return null; },
     resolveAlert: (id, ts) => { _resolveAlert.run(ts || new Date().toISOString(), id); },
     setAlertPing: (id, stage) => { _pingAlert.run(stage, id); },

@@ -63,6 +63,32 @@ function decide({ ticket, state = {}, now, escalation = null, emails = [], thank
   return { actions, state: next };
 }
 
+// A customer's new email on a mapped owner's ticket goes into the ticket's thread, with a Run
+// DA button (Brandon, 2026-10-22: "post the customer's reply with the Run DA button in the same
+// thread"). The trigger is the ticket's hs_last_message_received_at moving past what was last
+// checked, so emails are read only for tickets something new arrived on. The first pass after
+// rollout only records where each ticket stands: old replies aren't posted. Thank-yous aren't
+// posted (the close note quotes them). If HubSpot's time moved but the email isn't readable
+// yet, the check repeats for REPLY_RETRIES passes before moving on.
+const REPLY_RETRIES = 6;
+function replyActions({ ticket, state = {}, emails = [], fetched = false, now = new Date() }) {
+  const next = { ...state };
+  const lastAt = Date.parse(ticket.lastCustomerResponseAt) || 0;
+  // Seen up to now: a ticket without a reply time yet won't later post its older emails.
+  if (state.replySeenAt == null) { next.replySeenAt = Math.max(lastAt, now.getTime()); next.replyCheckedAt = lastAt; return { actions: [], state: next }; }
+  if (!fetched) return { actions: [], state: next };
+  const inbound = emails.filter((e) => e.inbound && e.ts);
+  const fresh = inbound.filter((e) => e.ts > state.replySeenAt && !(isThankYouOnly(e.text) || {}).match);
+  const newestSeen = Math.max(0, ...inbound.map((e) => e.ts));
+  next.replySeenAt = Math.max(state.replySeenAt, newestSeen);
+  // Seen the email that moved HubSpot's time (5 min slack), or tried long enough: done with it.
+  const caughtUp = newestSeen >= lastAt - 5 * 60e3 || (state.replyRetries || 0) + 1 >= REPLY_RETRIES;
+  next.replyCheckedAt = caughtUp ? lastAt : state.replyCheckedAt;
+  next.replyRetries = caughtUp ? 0 : (state.replyRetries || 0) + 1;
+  return { actions: fresh.length ? [{ type: "replied", emails: fresh.slice(-3), count: fresh.length }] : [], state: next };
+}
+const replyDue = (ticket, state) => state.replySeenAt != null && (Date.parse(ticket.lastCustomerResponseAt) || 0) > (state.replyCheckedAt ?? state.replySeenAt);
+
 const waitedBusinessMinutes = (ts, now) => (Number.isFinite(ts) ? sla.businessMinutesBetween(sla.toEst(new Date(ts)), sla.toEst(now)) : 0);
 
 // The customer's messages since our last reply (emails oldest-first), or null.
@@ -77,7 +103,10 @@ function mentionFor(ticket, mapping = {}) {
   const id = ticket.ownerEmail && mapping[String(ticket.ownerEmail).toLowerCase()];
   return id ? `<@${id}>` : "";
 }
-const quoteOf = (s) => String(s || "").slice(0, 300).split("\n").map((l) => `> ${l}`).join("\n");
+const quoteOf = (s, n = 300) => String(s || "").slice(0, n).split("\n").map((l) => `> ${l}`).join("\n");
+const REPLY_CHARS = 1200;
+const etTime = (ts) => new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(ts);
+const hubspotUrl = (id) => `https://app.hubspot.com/contacts/${process.env.HUBSPOT_PORTAL_ID || "23365482"}/record/0-5/${id}`;
 const agrees = (a) => (a.second != null ? ` Jev agrees (${Math.round(a.second * 100)}%).` : "");
 const overdue = (m) => (m < 60 ? `${m}m overdue` : `${Math.floor(m / 60)}h ${m % 60}m overdue`);
 
@@ -101,6 +130,23 @@ function messageFor(action, { ticket, mention }) {
       const due = action.res ? ` SLA ${action.res.status === "breached" ? "was due" : "due"} *${sla.fmtEst(action.res.deadlineEst)}*.` : "";
       const said = stripReply(action.latest.text); // empty for an HTML-only email: no quote line
       return { text: `💬 *Customer waiting* ${mention}: ${what} waiting for a reply.${due}${said ? `\n${quoteOf(said)}` : ""}` };
+    }
+    case "replied": {
+      const more = action.count > action.emails.length ? ` (${action.count} new emails; the last ${action.emails.length} below)` : action.count > 1 ? ` (${action.count} new emails)` : "";
+      const parts = action.emails.map((e) => {
+        const said = stripReply(e.text);
+        const files = e.attachments ? ` · 📎 ${e.attachments} attachment${e.attachments > 1 ? "s" : ""}` : "";
+        const body = said ? quoteOf(said.length > REPLY_CHARS ? `${said.slice(0, REPLY_CHARS)}…` : said, REPLY_CHARS + 1) : "> (no plain-text body: open it in HubSpot)";
+        return `*${etTime(e.ts)} ET*${e.from ? ` · ${e.from}` : ""}${files}\n${body}`;
+      });
+      const text = `💬 *Customer replied* ${mention}${more}\n${parts.join("\n\n")}`.slice(0, 2900);
+      return { text, blocks: [
+        { type: "section", text: { type: "mrkdwn", text } },
+        { type: "actions", elements: [
+          { type: "button", style: "primary", text: { type: "plain_text", text: "🤖 Run DA", emoji: true }, action_id: "run_va", value: String(ticket.id) },
+          { type: "button", text: { type: "plain_text", text: "Open in HubSpot", emoji: true }, url: hubspotUrl(ticket.id) },
+        ] },
+      ] };
     }
     case "sla": {
       const r = { ...action.res, mention };
@@ -135,7 +181,7 @@ const saveState = (store, id, s) => store.setMeta(`watch:${id}`, JSON.stringify(
 async function runTicketWatch({
   hubspot, hsTickets, slack, store, mapping = {}, readThread = async () => [], searchSlack = null, ownChannel = "",
   escalationChannels = null, postCard = null, log = () => {}, now = new Date(), autoclose = process.env.TICKET_AUTOCLOSE || "shadow", canPost = canPostNow,
-  isSpam = async () => false, secondOpinion = async (thankYou) => thankYou,
+  isSpam = async () => false, secondOpinion = async (thankYou) => thankYou, replyPosts = process.env.TICKET_REPLY_POSTS !== "0",
 }) {
   if (!canPost(now)) return { skipped: "outside hours", posts: 0 };
   const open = await hubspot.fetchOpenTickets({ cap: 500 });
@@ -159,6 +205,10 @@ async function runTicketWatch({
         // per reply, and not for one already handled.
         if (thankYou && thankYou.match && state.closedEmailId !== latest.id) thankYou = await secondOpinion(thankYou, thankYou.text, { store, emailId: latest.id, log }); // the reply without quoted history
       }
+      // A new customer email (any stage, escalated or not): read the emails if they weren't.
+      const replyCheck = replyPosts && replyDue(t, state);
+      if (replyCheck && !emails.length) emails = await hsTickets.emails(t.id, 10);
+      const replies = replyPosts ? replyActions({ ticket: t, state, emails, fetched: replyCheck, now }) : { actions: [], state };
       let slaRes = null;
       if (ourCourt) {
         const pr = sla.mapPriority(t.priority);
@@ -166,18 +216,19 @@ async function runTicketWatch({
         slaRes = sla.slaStatusFor({ createdAt: t.createdAt, lastCustomerResponseAt: t.lastCustomerResponseAt, hsPriority: t.priority, acv }, now);
       }
 
-      let d = decide({ ticket: t, state, now, escalation, emails, thankYou, slaRes, autoclose });
+      let d = decide({ ticket: t, state: replies.state, now, escalation, emails, thankYou, slaRes, autoclose });
       // Slack search is rate-limited: only look when an owner ping is about to go out.
       if (!escalation && searchSlack && d.actions.some((a) => a.type === "sla" || a.type === "waiting")) {
         escalation = await findEscalation({ ticket: t, searchSlack, ownChannel, channels: escalationChannels });
-        if (escalation) d = decide({ ticket: t, state, now, escalation, emails, thankYou, slaRes, autoclose });
+        if (escalation) d = decide({ ticket: t, state: replies.state, now, escalation, emails, thankYou, slaRes, autoclose });
       }
-      // A ticket marked as spam gets no "customer waiting" ping (SLA pings still go
-      // out). Marked, not auto-detected: on 2026-09-30 the detector flagged a real
-      // customer asking about Google's SEO tags. The stretch stays recorded.
-      if (d.actions.some((a) => a.type === "waiting") && await isSpam(t)) {
-        d = { ...d, actions: d.actions.filter((a) => a.type !== "waiting") };
-        log(`ticket watch: waiting ping skipped for spam ${t.id}`);
+      d = { ...d, actions: [...replies.actions, ...d.actions] }; // the reply itself first, then any ping about it
+      // A ticket marked as spam gets no "customer waiting" ping and no reply post (SLA
+      // pings still go out). Marked, not auto-detected: on 2026-09-30 the detector flagged
+      // a real customer asking about Google's SEO tags. The stretch stays recorded.
+      if (d.actions.some((a) => a.type === "waiting" || a.type === "replied") && await isSpam(t)) {
+        d = { ...d, actions: d.actions.filter((a) => a.type !== "waiting" && a.type !== "replied") };
+        log(`ticket watch: waiting ping and reply post skipped for spam ${t.id}`);
       }
       if (!d.actions.length) { saveState(store, t.id, d.state); continue; }
 
@@ -257,7 +308,7 @@ function depsFromEnv({ hubspot, slack, store, mapping, log }) {
     secondOpinion: require("./jevTriage").secondOpinion };
 }
 
-module.exports = { decide, messageFor, mentionFor, runTicketWatch, register, depsFromEnv, parseMapping };
+module.exports = { decide, replyActions, messageFor, mentionFor, runTicketWatch, register, depsFromEnv, parseMapping };
 
 if (require.main === module) {
   require("./env");

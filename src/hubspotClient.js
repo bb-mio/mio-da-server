@@ -162,9 +162,11 @@ function createHubspotClient({ token } = {}) {
     const axios = require("axios");
     const auth = { headers: { Authorization: `Bearer ${token}` }, timeout: 15000 };
     const assoc = await axios.get(`https://api.hubapi.com/crm/v4/objects/tickets/${id}/associations/emails`, auth);
-    let ids = (assoc.data.results || []).map((r) => r.toObjectId).filter(Boolean);
+    // Every email (up to 100, one batch read), sorted by its own time, then the last N.
+    // hs_timestamp is an ISO string: Number() of it was 0 for every email, so the "sort"
+    // did nothing and the order was whatever HubSpot returned (fixed 2026-10-22).
+    const ids = (assoc.data.results || []).map((r) => r.toObjectId).filter(Boolean).slice(-100);
     if (!ids.length) return [];
-    ids = ids.slice(-limit); // ids grow over time → last N are the most recent
     const batch = await axios.post(
       "https://api.hubapi.com/crm/v3/objects/emails/batch/read",
       { properties: ["hs_email_subject", "hs_email_text", "hs_email_from_email", "hs_email_direction", "hs_timestamp"], inputs: ids.map((i) => ({ id: String(i) })) },
@@ -173,9 +175,10 @@ function createHubspotClient({ token } = {}) {
     return (batch.data.results || [])
       .map((e) => {
         const p = e.properties || {};
-        return { from: p.hs_email_from_email || "", direction: p.hs_email_direction || "", subject: p.hs_email_subject || "", text: p.hs_email_text || "", ts: Number(p.hs_timestamp) || 0 };
+        return { from: p.hs_email_from_email || "", direction: p.hs_email_direction || "", subject: p.hs_email_subject || "", text: p.hs_email_text || "", ts: Date.parse(p.hs_timestamp) || 0 };
       })
-      .sort((a, b) => a.ts - b.ts);
+      .sort((a, b) => a.ts - b.ts)
+      .slice(-limit);
   }
 
   // owner_id -> email, fetched once and cached (owners rarely change mid-run).
@@ -280,22 +283,27 @@ function createHubspotClient({ token } = {}) {
         out.senderEmail = (c.data.properties || {}).email || "";
       }
     } catch {}
-    // 2. email thread (text) + collect attachment + inline-image file ids
-    const fileIds = new Set();
+    // 2. the WHOLE email thread, first email to latest (Brandon, 2026-10-22: "start from the
+    // first message of the hubspot ticket to the latest"; it was the last 6, unsorted), each
+    // with its time, and the attachment + inline-image file ids, newest email's first.
+    const fileIds = [];
     const ticketEmailIds = new Set();
     try {
       const assoc = await axios.get(`https://api.hubapi.com/crm/v4/objects/tickets/${id}/associations/emails`, auth);
-      const ids = (assoc.data.results || []).map((r) => r.toObjectId).filter(Boolean).slice(-6);
+      const ids = (assoc.data.results || []).map((r) => r.toObjectId).filter(Boolean).slice(-100);
       ids.forEach((i) => ticketEmailIds.add(String(i)));
       if (ids.length) {
         const batch = await axios.post("https://api.hubapi.com/crm/v3/objects/emails/batch/read",
-          { properties: ["hs_email_text", "hs_email_html", "hs_email_from_email", "hs_email_direction", "hs_timestamp", "hs_attachment_ids"], inputs: ids.map((i) => ({ id: String(i) })) },
+          { properties: ["hs_email_subject", "hs_email_text", "hs_email_html", "hs_email_from_email", "hs_email_direction", "hs_timestamp", "hs_attachment_ids"], inputs: ids.map((i) => ({ id: String(i) })) },
           { headers: { ...auth.headers, "Content-Type": "application/json" }, timeout: 20000 });
-        for (const e of (batch.data.results || []).sort((x, y) => Number(x.properties?.hs_timestamp || 0) - Number(y.properties?.hs_timestamp || 0))) {
-          const p = e.properties || {};
-          out.thread.push({ from: p.hs_email_from_email || "", direction: p.hs_email_direction || "", text: (p.hs_email_text || "").slice(0, 4000) });
-          for (const fid of (p.hs_attachment_ids || "").split(";")) if (fid.trim()) fileIds.add(fid.trim());
-          for (const m of (p.hs_email_html || "").matchAll(/filemanager\/api\/v\d+\/files\/(\d+)\/signed-url/g)) fileIds.add(m[1]);
+        const emails = (batch.data.results || []).map((e) => ({ p: e.properties || {}, ts: Date.parse((e.properties || {}).hs_timestamp) || 0 })).sort((x, y) => x.ts - y.ts);
+        for (const { p, ts } of emails) {
+          const files = (p.hs_attachment_ids || "").split(";").map((f) => f.trim()).filter(Boolean);
+          out.thread.push({ ts, from: p.hs_email_from_email || "", direction: p.hs_email_direction || "", subject: p.hs_email_subject || "", text: (p.hs_email_text || "").slice(0, 8000), attachments: files.length });
+        }
+        for (const { p } of [...emails].reverse()) { // newest first: the latest screenshots always make the cut
+          for (const fid of (p.hs_attachment_ids || "").split(";")) if (fid.trim() && !fileIds.includes(fid.trim())) fileIds.push(fid.trim());
+          for (const m of (p.hs_email_html || "").matchAll(/filemanager\/api\/v\d+\/files\/(\d+)\/signed-url/g)) if (!fileIds.includes(m[1])) fileIds.push(m[1]);
         }
       }
     } catch {}
@@ -311,8 +319,8 @@ function createHubspotClient({ token } = {}) {
       }
     } catch {}
     // 3. resolve signed URL + download each file — images go to `screenshots` (the DA Reads them)
-    if (downloadDir && fileIds.size) {
-      for (const fid of fileIds) {
+    if (downloadDir && fileIds.length) {
+      for (const fid of fileIds.slice(0, Number(process.env.TICKET_MAX_FILES || 12))) {
         try {
           const s = await axios.get(`https://api.hubapi.com/files/v3/files/${fid}/signed-url`, auth);
           const url = (s.data || {}).url; if (!url) continue;

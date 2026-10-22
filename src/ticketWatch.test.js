@@ -268,3 +268,64 @@ test("waiting ping waits for 1 business hour (Karen Monroe was pinged 4 minutes 
   assert.deepEqual(types(decide({ ticket: ticket(), state: {}, now: at("2026-09-30T13:59:00Z"), emails: e("2026-09-29T22:28:00Z"), slaRes: res("ok") })), []);
   assert.deepEqual(types(decide({ ticket: ticket(), state: {}, now: at("2026-09-30T14:00:00Z"), emails: e("2026-09-29T22:28:00Z"), slaRes: res("ok") })), ["waiting"]);
 });
+
+// ---------- "Customer replied" posts (Brandon, 2026-10-22) ----------
+const { replyActions } = require("./ticketWatch");
+const T0 = Date.parse("2026-10-22T14:00:00Z"), T1 = Date.parse("2026-10-22T15:00:00Z");
+const tk = (lastAt) => ({ id: "9", lastCustomerResponseAt: lastAt ? new Date(lastAt).toISOString() : null });
+const mail = (id, ts, inbound, text = "It still shows a blank screen after I sign in.") => ({ id, ts, inbound, text, from: inbound ? "jess@example.com" : "brandon.b@membership.io", attachments: 0 });
+
+test("replies: the first pass only records where the ticket stands (no backlog posted at rollout)", () => {
+  const r = replyActions({ ticket: tk(T0 - 864e5), state: {}, now: new Date(T0) });
+  assert.deepEqual(r.actions, []);
+  assert.equal(r.state.replySeenAt, T0);
+  assert.equal(r.state.replyCheckedAt, T0 - 864e5);
+  const none = replyActions({ ticket: tk(null), state: {}, now: new Date(T0) });
+  assert.equal(none.state.replySeenAt, T0, "a ticket with no reply time yet is seen up to now, so its older emails never post");
+});
+
+test("replies: a new customer email posts once; ours and thank-yous don't; an email not readable yet is retried, then given up", () => {
+  const seeded = { replySeenAt: T0, replyCheckedAt: T0 - 864e5 };
+  const emails = [mail("a", T0 - 3600e3, true), mail("b", T0 - 1800e3, false), mail("c", T1, true)];
+  const r = replyActions({ ticket: tk(T1), state: seeded, emails, fetched: true });
+  assert.deepEqual(r.actions.map((a) => [a.type, a.emails.map((e) => e.id), a.count]), [["replied", ["c"], 1]]);
+  assert.deepEqual([r.state.replySeenAt, r.state.replyCheckedAt, r.state.replyRetries], [T1, T1, 0]);
+  assert.deepEqual(replyActions({ ticket: tk(T1), state: r.state, emails, fetched: true }).actions, [], "never twice");
+  const thanks = replyActions({ ticket: tk(T1), state: seeded, emails: [mail("d", T1, true, "Thank you so much!")], fetched: true });
+  assert.deepEqual(thanks.actions, [], "a thank-you is the close note's job");
+  let s = seeded;
+  for (let i = 1; i <= 5; i++) {
+    const w = replyActions({ ticket: tk(T1), state: s, emails: [mail("a", T0 - 3600e3, true)], fetched: true });
+    assert.equal(w.state.replyCheckedAt, seeded.replyCheckedAt, `pass ${i}: HubSpot's time moved but the email isn't there yet: check again`);
+    s = w.state;
+  }
+  assert.equal(replyActions({ ticket: tk(T1), state: s, emails: [], fetched: true }).state.replyCheckedAt, T1, "after 6 passes it moves on");
+  assert.deepEqual(replyActions({ ticket: tk(T1), state: seeded, emails, fetched: false }).actions, [], "nothing without the emails");
+});
+
+test("replies: the post mentions the owner in the text, quotes the reply without its history, and has Run DA + HubSpot", () => {
+  const m = messageFor({ type: "replied", count: 1, emails: [{ ...mail("c", T1, true, "I can reach the login page but get a blank screen after signing in.\n\nOn Tue, Oct 13, 2026 at 1:07 PM Brandon wrote:\n> try clearing your cache"), attachments: 2 }] },
+    { ticket: { id: "49296570410" }, mention: "<@UB>" });
+  assert.match(m.text, /^💬 \*Customer replied\* <@UB>\n\*Thu, Oct 22, 11:00 AM ET\* · jess@example\.com · 📎 2 attachments\n> I can reach the login page but get a blank screen after signing in\.$/);
+  assert.doesNotMatch(m.text, /clearing your cache/);
+  const [run, open] = m.blocks[1].elements;
+  assert.deepEqual([run.action_id, run.value], ["run_va", "49296570410"]);
+  assert.equal(open.url, "https://app.hubspot.com/contacts/23365482/record/0-5/49296570410");
+});
+
+test("run: a customer reply posts in the ticket's thread in any stage; the rollout pass posts nothing; spam gets none", async () => {
+  const t = { id: "1", stageName: "Waiting on contact", ownerEmail: "brandon.b@membership.io", createdAt: OLD, priority: "MEDIUM", lastCustomerResponseAt: new Date(T0 - 864e5).toISOString() };
+  const w = world({ tickets: [t], threads: { 1: "1.1" }, emails: { 1: [mail("c", T1, true)] } });
+  const deps = { ...w, mapping: { "brandon.b@membership.io": "UB" }, canPost: () => true };
+  assert.equal((await runTicketWatch({ ...deps, now: new Date(T0) })).posts, 0, "rollout pass");
+  t.lastCustomerResponseAt = new Date(T1).toISOString();
+  assert.equal((await runTicketWatch({ ...deps, now: new Date(T1 + 300e3) })).posts, 1);
+  assert.equal(w.posts[0].thread_ts, "1.1");
+  assert.match(w.posts[0].text, /^💬 \*Customer replied\* <@UB>/);
+  assert.equal((await runTicketWatch({ ...deps, now: new Date(T1 + 600e3) })).posts, 0, "not again");
+  const s = world({ tickets: [{ ...t, lastCustomerResponseAt: new Date(T0 - 864e5).toISOString() }], threads: { 1: "1.1" }, emails: { 1: [mail("c", T1, true)] } });
+  const sdeps = { ...s, mapping: { "brandon.b@membership.io": "UB" }, canPost: () => true, isSpam: async () => true };
+  await runTicketWatch({ ...sdeps, now: new Date(T0) });
+  s.hubspot.fetchOpenTickets = async () => [{ ...t, lastCustomerResponseAt: new Date(T1).toISOString() }];
+  assert.equal((await runTicketWatch({ ...sdeps, now: new Date(T1 + 300e3) })).posts, 0, "a ticket marked spam gets no reply post");
+});
