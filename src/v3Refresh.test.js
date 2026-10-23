@@ -4,7 +4,10 @@ const assert = require("node:assert");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { refresh } = require("./v3Refresh");
+const { spawnSync } = require("child_process");
+const { refresh, swapIn, opsAlert } = require("./v3Refresh");
+
+function deadPid() { return spawnSync(process.execPath, ["-e", ""]).pid; }
 
 const dirs = [];
 function root(withOld = true) {
@@ -51,8 +54,9 @@ test("first run (no previous pack) works", async () => {
 
 test("leftover temp and old folders from a crashed run are cleaned up", async () => {
   const dir = root();
-  fs.mkdirSync(path.join(dir, "generated.tmp-999"));
-  fs.writeFileSync(path.join(dir, "generated.tmp-999", "x"), "x");
+  const tmpd = path.join(dir, `generated.tmp-${deadPid()}`);
+  fs.mkdirSync(tmpd);
+  fs.writeFileSync(path.join(tmpd, "x"), "x");
   fs.mkdirSync(path.join(dir, "generated.old"));
   const r = await refresh({ root: dir, steps: okSteps, alert: () => {} });
   assert.equal(r.ok, true);
@@ -79,12 +83,13 @@ test("a long error message is truncated in the alert", async () => {
   const dir = root();
   const alerts = [];
   await refresh({ root: dir, steps: { docs: async () => { throw new Error("x".repeat(2000)); } }, alert: (...a) => alerts.push(a) });
-  assert.ok(alerts[0][1].length < 500);
+  const part = alerts[0][1].match(/swap|docs: (x+)$/);
+  assert.ok(part && part[1].length <= 300);
 });
 
 test("a fresh lock makes refresh skip without touching anything or alerting", async () => {
   const dir = root();
-  fs.writeFileSync(path.join(dir, ".refresh.lock"), "123 now");
+  fs.writeFileSync(path.join(dir, ".refresh.lock"), `${process.ppid} now`);
   const alerts = [];
   let ran = false;
   const r = await refresh({ root: dir, steps: { docs: async () => { ran = true; } }, alert: (...a) => alerts.push(a) });
@@ -98,10 +103,8 @@ test("a fresh lock makes refresh skip without touching anything or alerting", as
 test("a lock older than 2 hours is taken over and removed afterwards", async () => {
   const dir = root();
   const lock = path.join(dir, ".refresh.lock");
-  fs.writeFileSync(lock, "123 old");
-  const old = new Date(Date.now() - 3 * 3600 * 1000);
-  fs.utimesSync(lock, old, old);
-  const r = await refresh({ root: dir, steps: okSteps, alert: () => {} });
+  fs.writeFileSync(lock, `${process.ppid} old`);
+  const r = await refresh({ root: dir, steps: okSteps, now: () => Date.now() + 3 * 3600 * 1000, alert: () => {} });
   assert.equal(r.ok, true);
   assert.deepStrictEqual(fs.readdirSync(dir), ["generated"]);
 });
@@ -110,4 +113,76 @@ test("the lock is released after a failure too", async () => {
   const dir = root();
   await refresh({ root: dir, steps: { docs: async () => { throw new Error("x"); } }, alert: () => {} });
   assert.ok(!fs.existsSync(path.join(dir, ".refresh.lock")));
+});
+
+test("swapIn rolls back when the second rename fails", () => {
+  const dir = root();
+  const tmp = path.join(dir, "generated.tmp-1");
+  fs.mkdirSync(tmp);
+  let n = 0;
+  const fsx = { ...fs, rmSync: fs.rmSync, existsSync: fs.existsSync, renameSync: (a, b) => { if (++n === 2) throw new Error("rename failed"); return fs.renameSync(a, b); } };
+  assert.throws(() => swapIn(tmp, path.join(dir, "generated"), fsx), /rename failed/);
+  assert.equal(fs.readFileSync(path.join(dir, "generated", "admin-map.md"), "utf8"), "OLD");
+  assert.ok(!fs.existsSync(path.join(dir, "generated.old")));
+});
+
+test("steps as a function runs in setup: a throw there is the one-alert failure path", async () => {
+  const dir = root();
+  const alerts = [];
+  const r = await refresh({ root: dir, steps: () => { throw new Error("GITHUB_TOKEN not set"); }, alert: (...a) => alerts.push(a) });
+  assert.equal(r.ok, false);
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0][1], /setup: GITHUB_TOKEN not set/);
+  assert.equal(fs.readFileSync(path.join(dir, "generated", "admin-map.md"), "utf8"), "OLD");
+});
+
+test("a root that cannot be created fails through the alert path, not a throw", async () => {
+  const dir = root(false);
+  const file = path.join(dir, "afile");
+  fs.writeFileSync(file, "x");
+  const alerts = [];
+  const r = await refresh({ root: path.join(file, "sub"), steps: okSteps, alert: (...a) => alerts.push(a) });
+  assert.equal(r.ok, false);
+  assert.equal(alerts.length, 1);
+});
+
+test("opsAlert escapes Slack specials and survives a throwing emit", () => {
+  const got = [];
+  opsAlert((e) => got.push(e))("fail", "<!channel> & co");
+  assert.deepStrictEqual(got, [{ agent: "da", level: "fail", text: "&lt;!channel&gt; &amp; co" }]);
+  assert.doesNotThrow(() => opsAlert(() => { throw new Error("x"); })("fail", "t"));
+});
+
+test("a live other pid's fresh lock is respected", async () => {
+  const dir = root();
+  fs.writeFileSync(path.join(dir, ".refresh.lock"), `${process.ppid} t\n`);
+  const r = await refresh({ root: dir, steps: okSteps, alert: () => {} });
+  assert.deepStrictEqual(r, { ok: false, skipped: true });
+});
+
+test("a dead pid's fresh lock is taken over", async () => {
+  const dir = root();
+  fs.writeFileSync(path.join(dir, ".refresh.lock"), `${deadPid()} t\n`);
+  const r = await refresh({ root: dir, steps: okSteps, alert: () => {} });
+  assert.equal(r.ok, true);
+  assert.deepStrictEqual(fs.readdirSync(dir), ["generated"]);
+});
+
+test("finishing does not remove a lock now owned by another pid", async () => {
+  const dir = root();
+  const lock = path.join(dir, ".refresh.lock");
+  const steps = { docs: async () => { fs.writeFileSync(lock, `${process.ppid} stolen\n`); return {}; } };
+  const r = await refresh({ root: dir, steps, alert: () => {} });
+  assert.equal(r.ok, true);
+  assert.ok(fs.existsSync(lock));
+  assert.match(fs.readFileSync(lock, "utf8"), /stolen/);
+});
+
+test("another live pid's temp folder is left alone", async () => {
+  const dir = root();
+  const theirs = path.join(dir, `generated.tmp-${process.ppid}`);
+  fs.mkdirSync(theirs);
+  const r = await refresh({ root: dir, steps: okSteps, alert: () => {} });
+  assert.equal(r.ok, true);
+  assert.ok(fs.existsSync(theirs));
 });
