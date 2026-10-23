@@ -23,10 +23,12 @@ test("threadText: who: text lines, skips our status + the mention, caps length",
     { ts: "3", user: "U2", text: "the mention itself" },
   ];
   assert.equal(m.threadText(msgs, { skipTs: ["2", "3"] }), "<@U1>: Customer: can't find Domain settings");
-  assert.equal(m.threadText([{ ts: "1", user: "U1", text: "x".repeat(9000) }]).length, 6000);
+  const big = m.threadText([{ ts: "1", user: "U1", text: "x".repeat(9000) }]);
+  assert.ok(big.length <= 6000);
+  assert.ok(big.endsWith("xxxx"));
 });
 
-test("sessionKey is V3's own — never the DA's chatsession:", () => {
+test("sessionKey is V3's own, never the DA's chatsession:", () => {
   assert.equal(m.sessionKey("1.0"), "v3session:1.0");
 });
 
@@ -47,4 +49,29 @@ test("parseMention: accepts file_share and thread_broadcast, still drops edits a
   assert.equal(b.rootTs, "1.0");
   assert.equal(m.parseMention({ text: "x", subtype: "message_changed", channel: "C1", ts: "1" }), null);
   assert.equal(m.parseMention({ text: "x", subtype: "message_deleted", channel: "C1", ts: "1" }), null);
+});
+
+test("threadText keeps the newest context when over max", () => {
+  const msgs = [
+    { ts: "1", user: "U1", text: "a".repeat(40) },
+    { ts: "2", user: "U2", text: "b".repeat(40) },
+    { ts: "3", user: "U3", text: "NEWEST " + "c".repeat(30) },
+  ];
+  const out = m.threadText(msgs, { max: 100 });
+  assert.ok(out.length <= 100);
+  assert.ok(out.endsWith("<@U3>: NEWEST " + "c".repeat(30)));
+  assert.ok(!out.includes("aaaa"));
+});
+
+test("parseMention: <@U|name> mentions are stripped", () => {
+  assert.equal(m.parseMention({ text: "<@U0V3|v3bot> where is Zoom?", channel: "C1", ts: "1" }).ask, "where is Zoom?");
+});
+
+test("parseMention: typed text plus a forward are both kept, whitespace collapsed", () => {
+  const r = m.parseMention({ text: "<@U0V3>  can you   help?", channel: "C1", ts: "1", attachments: [{ author_name: "Ann", text: "Zoom   stuck" }] });
+  assert.equal(r.ask, "can you help? | Ann — Zoom stuck");
+});
+
+test("correctionText tolerates an undefined view", () => {
+  assert.equal(m.correctionText(undefined), "");
 });
