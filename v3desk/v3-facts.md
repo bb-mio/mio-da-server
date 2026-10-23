@@ -1,0 +1,188 @@
+# V3 facts and gotchas (curated)
+
+Verified facts the docs don't say, or say differently. Each item names its date and source. **Where this file and the docs disagree, this file wins.** Brandon keeps it current. Corrections come in through the 👎 button.
+
+Sources are written in brackets:
+
+- **[S <date> #channel ts]** a Slack message
+- **[MIO-####]** a Jira ticket
+- **[PL x.y]** an admin release (app.member.dev)
+- **[HUB vX]** a portal release
+- **[live <date>]** checked live
+- **[code <date>]** read in source at the production commit
+
+---
+
+## 1. Where things are (and aren't) in the prod admin
+
+- **Left rail:** Dashboard, Library, Contacts, API keys, Notifications, Account. There is no "All hubs" page; the Dashboard is the landing page, and you open a hub from it [MIO-5459].
+- **Inside a hub:**
+  - Hub group: Preview, Home, Content, Pages, Members, Community, Events
+  - Business group: Payments, Automations, Email, Analytics
+  - Setup group: Settings
+  - [code 10-23]
+- **Account sections:**
+  - Team
+  - Profile & security
+  - Payment accounts: the Stripe account every hub pays into
+  - Integrations: Zoom, podcast and other media sources
+  - Developer tools: API keys, webhook endpoints, external login, verified domains, OAuth clients
+  - Billing: the creator's own Membership.io plan
+  - [code 10-23]
+- **Hub Settings is the OLD single "General settings" form in prod.** The new Settings page (Basics, Sign-up, Domain, Email, Policies, Tracking & footer, Delete hub) exists in code but is switched off in production (`settingsV2`, MIO-4940) [code 10-23]. `docs/guides/admin-hub-settings.md` describes the new page and says it isn't live yet. So in prod:
+  - there's no Domain screen
+  - there's no Email/SMTP screen
+  - there's no Tracking & footer screen
+- **No admin screen exists (API only, done by support or eng) for:**
+  - custom domains
+  - import from Stripe
+  - browsing or manually importing Zoom recordings
+  - connecting Google Drive
+  - [code 10-23, PL 1.27.0]
+- **Admin sign-up:** public sign-up is closed unless switched on (`VITE_SIGNUP_ENABLED`, MIO-5684, PL 1.25.1). Creators get accounts from us; check https://app.member.dev/register before saying otherwise. Google sign-in is hidden on the admin login page [PL 1.26.0].
+- **Admin status:** an "alpha preview". Know these limits [S 10-22 scrum].
+- **Inline editor:** an owner or hub admin opens a hub page and adds `?edit=1` to the URL [HUB v0.131.0, v0.132.0, MIO-3863, MIO-4925].
+- **Admin → hub:** "Open hub" / "View page" / "Preview" sign the creator into their hub as themselves [MIO-4344].
+
+## 2. Connecting apps
+
+### Zoom ✅ live in prod
+
+- **Where:** Account → Integrations → Connect Zoom.
+  - Owner only. The team needs at least one hub.
+  - More than one Zoom account can be connected, and each one has Reconnect.
+  - [PL 1.19.0, MIO-5337; S 10-16 Claudiu: connect, browse, import, search, auto-import and disconnect all passed on prod]
+- **App:** V3 uses the same Zoom app as V2 ("Membership.io"). Scopes are `recording:read:admin user:read:admin`. That app is blocked in the EU [S 10-19 Claudiu].
+- **What comes in:** the connected user's cloud recordings, one MP4 per meeting. Zoom's own transcript files are NOT imported; V3 transcribes the video itself, which is on by default.
+- **Auto-import:**
+  - It's ON for every connection, and there is no per-connection off switch yet [MIO-5966].
+  - Recordings land in the team **Library** only, never in a playlist [MIO-5967]. On V2, auto-sync was off by default (on for about 9% of teams) and could feed playlists.
+  - New recordings arrive about 5 to 10 minutes after Zoom finishes them. V3 checks Zoom every 5 minutes, because Zoom's webhooks never arrived [MIO-5336, S 10-21].
+  - It looks back 2 days, and only takes recordings that started after the connection was made.
+  - A recording deleted in V3 never comes back on its own; manual import still works.
+  - Files are dated by import time, not the meeting date [MIO-5965].
+  - Auto-import pauses when storage is full; the Integrations card says so [MIO-5167].
+  - The download limit is 5 GB per recording.
+- **Moving from V2:** engineering can copy a team's V2 Zoom connection at cut-over, so the owner doesn't reconnect [MIO-5780, on prod 10-22]. It's run per team by an operator, not automatically.
+- **🛑 Never connect the same Zoom user in V2 and V3 at the same time.** Zoom keeps one login per Zoom user. The other side silently stops working at its next refresh (on V2, with no error) [S 10-20 Claudiu].
+
+### Podcast RSS ✅ live in prod
+
+- **Where:** Account → Integrations [PL 1.22.0, MIO-4937]. Prod check passed 13/13 [S 10-17].
+- **How it syncs:** it checks for new episodes about hourly. More than 10 new episodes in one check pauses the feed.
+- **Known bug:** an mp3 without an ID3 tag doesn't play in Safari or on iPhone [MIO-5257].
+
+### Google Drive ❌ not in the admin
+
+- The backend exists [MIO-4896], but there's no admin connect screen. The Library only has a "Google Drive" source filter. Say: not available in the admin yet.
+
+### Stripe ✅ live in prod
+
+- **Where:** Account → Payment accounts → **Connect Stripe**. If setup isn't finished, it shows **Continue in Stripe**.
+  - Connecting starts from one of the team's hubs. With no hub, the button is hidden and it says **Create a hub first**.
+  - The hub's Home page also shows a **Connect Stripe** step.
+  - [docs guides/platform-account, admin-hub-home]
+- **One Stripe account per team.** It pays for all of the team's hubs.
+- **🛑 Disconnecting Stripe does NOT stop subscriptions already billing.** They keep renewing at Stripe [MIO-4013, open].
+- **A disconnected Stripe account stays tied to its old team.** Another team gets "already connected to a different team" (409) [MIO-5512, open].
+- **Import from Stripe:**
+  - API only. It only picks up Stripe products marked `metadata.platform_managed_by = membership.io`.
+  - It runs products → prices → subscriptions → customers, and imported subscriptions grant access [code 10-23].
+- **Stripe API version:** prod has been on Stripe API `2026-09-30.endive` since 10-21. Legacy billing reads stay pinned to `2023-10-16` [S 10-21 Jarius].
+
+## 3. Custom domains (Cloudflare for SaaS) ✅ live, API/MCP only
+
+- **Where:** not in the prod admin (Settings V2 is off). Support or eng register the domain through the API (`POST /teams/{t}/hubs/{h}/custom-domains`) or the MCP tools [MIO-5535]. Only the team or hub owner can manage domains.
+- **DNS records** (the API returns them in order):
+  - **Step 1, TXT records:**
+    - `_member-dev-challenge.<host>` (our ownership check)
+    - `_cf-custom-hostname.<host>` (Cloudflare's ownership check)
+    - one or more `_acme-challenge.<host>` (SSL certificate)
+  - **Step 2, a CNAME:** `<host>` → `<32-hex>.ssl.member.dev`. The target is **different for every domain**; always copy it from the API response.
+  - [MIO-3847, on prod 10-20]
+- **🛑 The CNAME must be DNS-only (grey cloud) in Cloudflare.** This is the OPPOSITE of V2, where the CNAME is proxied (orange) → `ingress.membership.io`. An orange-cloud CNAME never verifies, and there's no error message [MIO-2865, open].
+- **Stages:** provisioning → add TXT records → ready for CNAME → live. Only "live" is done; emails, magic links and checkout links switch to the custom domain then. Verify is limited to 5 times a minute.
+- **Limits:**
+  - one live custom domain per hub
+  - at most 5 pending domains per team
+  - a pending domain expires after 7 days
+  - in practice, subdomains only (`members.example.com`), not a bare `example.com`
+- **Moving a live V2 domain to V3** [S 10-23 Atanas, #8-mio-development 1792699081.823049]:
+  1. Register the domain on the V3 hub.
+  2. Add all the TXT records. The V2 site keeps working during this step.
+  3. Once it's validated, **edit the ONE existing V2 CNAME.** Change the target from `ingress.membership.io` to the `….ssl.member.dev` target, and set it to DNS-only. No other V2 record needs deleting.
+  - Timing: DNS up to about an hour, the certificate minutes to about an hour. Moving the CNAME before the TXT records validate means hours of certificate warnings.
+- **After the move:**
+  - `hub.member.dev/<slug>` still works, and search engines are pointed at the custom domain [MIO-5722].
+  - Old V2 links like `/playlist/123`, `/file/…` and `/directory` are **not redirected** [MIO-5186].
+  - White-label app links open in the browser, not the app [MIO-5908].
+- **Removing a domain:** the DNS records are deleted by hand. A hub that has a custom domain can't be deleted until the domain is removed.
+- **First real move:** ManTalks, `alliance.mantalks.com`, Tue 27 Oct, in the same window as their billing move [MIO-5539].
+- **Not the same thing:** "verified domains" under Developer tools are for external login (an email-domain check), not hub domains.
+- **Default address:** the hub's default address is `https://hub.member.dev/<slug>`. A `<slug>.membership.io` address mentioned in some docs is NOT live; that host still points at V2 [live 10-23].
+
+## 4. Payments and checkout
+
+- **✅ Refunds:**
+  - Payments → a payment → Refund. The dialog lists a subscription's payments [PL 1.17.1].
+  - A full refund ends the subscription and removes access within seconds; a partial refund keeps access [MIO-5021; S 10-22 MIO-5714 rehearsal].
+  - If Stripe fails during a refund, the admin shows an error and nothing is refunded [MIO-5302].
+- **✅ Payment failed:** members see a notice while Stripe retries [MIO-5037]. Only subscription charges send the payment-failed email, not an abandoned one-time checkout [MIO-5571].
+- **✅ Access rules:**
+  - Ended, unpaid or paused subscriptions stop granting access [MIO-4979].
+  - Buying again restores access [MIO-5128].
+  - A second live subscription on the same hub is refused [MIO-5020].
+  - A paid price link sells even when free sign-up is off [MIO-5587].
+- **✅ Receipt emails:** the button goes to the member's Plan & Billing page after sign-in [MIO-5518].
+- **❌ One-time purchases get no receipt or invoice link** in Plan & Billing; subscriptions do [MIO-5474].
+- **Coupons:**
+  - They exist under the hub's Payments, and the screen is cramped on phones [MIO-5805].
+  - They're moving to Stripe promotion codes [MIO-5236, in progress]: Stripe will check the code at checkout, and coupons will get a duration (once, repeating or forever). They're still created in the admin, never in Stripe.
+- **🧪 Dev only:** the new "Checkouts" system [MIO-5691/5692/5693]. Not in prod.
+- **Known bugs:**
+  - A product taken off sale can still be bought [MIO-5964, high, fix in QA].
+  - Two open checkout tabs can both be paid [MIO-5260].
+  - Trial start and end dates aren't stored [MIO-5251].
+
+## 5. Members, access and community
+
+- **Hub privacy:**
+  - A private hub opens only for its own members [MIO-659].
+  - On a public hub, discussions can be members-only [MIO-4582], and a paid hub's discussions are members-only [MIO-5582].
+- **Signed-out visitors:**
+  - can't play paid or scheduled lessons [MIO-5589/5698]
+  - are sent to login from the member directory
+  - can see attachments on public posts [MIO-5427]
+- **Spaces and playlists:** spaces can be hidden [MIO-4711] or given explicit access grants [MIO-3235]. Playlists can be locked to "Specific people" [MIO-4947].
+- **Team admins** (not just owners) can use the admin, but money, credentials and access changes stay owner-only [MIO-4575]. Team invites go out by email [MIO-4629].
+- **Member sign-in:** members sign in by magic link (email). Creators sign in to the admin with a password.
+
+## 6. Email and sequences
+
+- **🛑 Sequence delivery is on hold in prod** [MIO-5018]. Activate, Resume, Add someone and Enroll in sequence are disabled, with the message "Sequence delivery is temporarily unavailable. You can keep managing drafts." This is on purpose, not a bug [code 10-23].
+- **Own SMTP:** when a hub sends through its own SMTP server, sequences pause (they only run on Membership.io sending) [docs admin-hub-settings]. The SMTP screen is part of Settings V2, which is off in prod.
+- **Sign-in emails:** member sign-in and magic-link emails always go through Membership.io, never the hub's SMTP [MIO-5594].
+
+## 7. Pages and the editor
+
+- **Sign In / Sign Up pages:** every hub has default Sign In and Sign Up pages [MIO-4532]. The onboarding page is editable [MIO-5017].
+- **Deleting pages:** a deleted page goes to trash for 30 days and can be restored.
+- **Personal greetings:** text like `{{viewer.first_name|friend}}` personalises headlines, text and buttons. These tokens don't work in page titles, menu labels or emails yet.
+- **Google Tag Manager:** a hub can store a GTM ID **through the API only** (`settings.tracking.gtm_container_id`). There's no admin field, and whether hubs load it isn't verified [docs admin-hub-settings].
+
+## 8. Analytics and media
+
+- **🛑 V2 analytics don't move to V3.** Page views, plays, watch time and retention live in V2's Elasticsearch and aren't migrated [S 10-22 scrum, Adam].
+- **Transcription:** new uploads are transcribed automatically, up to 10 hours per team [MIO-5588].
+- **Captions and chapters:** caption and chapter files (WebVTT) can be imported through the API [MIO-5759].
+
+## 9. Things that differ from V2 (quick list)
+
+| Topic | V2 | V3 |
+|---|---|---|
+| Custom domain CNAME | Proxied (orange) → `ingress.membership.io` | DNS-only (grey) → `<token>.ssl.member.dev`, TXT records first |
+| Zoom auto-import | Off by default, can feed playlists | On for every connection, Library only |
+| Hub address | `<slug>.membership.io` / custom domain | `hub.member.dev/<slug>` / custom domain |
+| Analytics history | Page views, plays, watch time | Not migrated |
+| Member sign-in | Password | Magic link |
+| Sequences | Running | On hold in prod (MIO-5018) |
