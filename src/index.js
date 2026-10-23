@@ -2168,6 +2168,138 @@ async function main() {
     }
   }
 
+  // ── V3 Digital Assistant: a SEPARATE Slack app for Mio V3 (member.dev) questions.
+  // Own socket, own worker pool (V3_CONCURRENCY, default 1, so the DA's slots are
+  // untouched), own knowledge folder (v3desk/, read-only tools, no V2 credentials).
+  // No-op unless both tokens are set. Design: docs/plans/2026-10-23-v3-assistant-design.md
+  if (process.env.V3_ASSISTANT === "0") log("V3 assistant off (V3_ASSISTANT=0)");
+  else if (process.env.SLACK_V3_BOT_TOKEN && process.env.SLACK_V3_APP_TOKEN) {
+    try {
+      const { App } = require("@slack/bolt");
+      const { WebClient } = require("@slack/web-api");
+      const v3m = require("./v3Mention");
+      const { buildV3Prompt, V3_DIR } = require("./v3Prompt");
+      const slackImages = require("./slackImages");
+      const V3_BASE = "⏳ Checking V3…";
+      // Screenshots live INSIDE the knowledge folder so claude's Read stays in its cwd.
+      const V3_IMAGES = path.join(V3_DIR, ".attachments");
+      const v3App = new App({ token: process.env.SLACK_V3_BOT_TOKEN, appToken: process.env.SLACK_V3_APP_TOKEN, socketMode: true, logLevel: "error" });
+      const v3Web = new WebClient(process.env.SLACK_V3_BOT_TOKEN);
+      const v3Pool = require("./workerPool").createPool({
+        max: Math.max(1, Number(process.env.V3_CONCURRENCY || 1)),
+        log: (msg) => log(`[v3] ${msg}`),
+        note: ({ channel, ts }, text) => (DRY_RUN ? Promise.resolve() : v3Web.chat.update({ channel, ts, text })),
+      });
+
+      const V3_FAIL_TEXT = "⚠️ I couldn't answer that right now. Try again in a few minutes.";
+      const spawnV3 = ({ channel, rootTs, prompt, statusTs, resume, usageId }) => v3Pool.schedule(false, (done) => {
+        const failNote = () => { if (statusTs && !DRY_RUN) v3Web.chat.update({ channel, ts: statusTs, text: V3_FAIL_TEXT }).catch(() => {}); };
+        // Release the pool slot exactly once: Node can fire 'exit' after 'error', and a double
+        // done() drives the pool's active count negative.
+        let ended = false;
+        const end = () => { if (ended) return; ended = true; done(); };
+        try {
+          const { spawn } = require("child_process");
+          const args = [path.join(__dirname, "v3Worker.js"), channel, rootTs, prompt, statusTs || "", resume || ""];
+          log(`[v3] spawning worker in ${channel} for ${rootTs}${resume ? " (resume)" : ""}…`);
+          const child = spawn(process.execPath, args, {
+            cwd: path.join(__dirname, ".."),
+            env: { ...process.env, MIODA_USAGE_ID: usageId ? String(usageId) : "" },
+            stdio: "inherit",
+          });
+          // Listener bodies can throw (usage.finish hits SQLite); the slot is still released.
+          child.on("exit", (code) => {
+            try {
+              log(`[v3] worker exited (${code})`);
+              if (code !== 0) { if (usageId) usage.finish(usageId, { status: "error", error: `worker exited ${code}` }); failNote(); }
+            } catch (e) { log(`[v3] exit handler failed: ${e.message}`); } finally { end(); }
+          });
+          child.on("error", (e) => {
+            try {
+              log(`[v3] spawn error: ${e.message}`);
+              if (usageId) usage.finish(usageId, { status: "error", error: e.message });
+              failNote();
+            } catch (e2) { log(`[v3] error handler failed: ${e2.message}`); } finally { end(); }
+          });
+        } catch (e) {
+          try {
+            log(`[v3] spawn failed: ${e.message}`);
+            if (usageId) usage.finish(usageId, { status: "error", error: e.message });
+            failNote();
+          } catch (e2) { log(`[v3] spawn-failure handler failed: ${e2.message}`); } finally { end(); }
+        }
+      }, statusTs ? { channel, ts: statusTs, base: V3_BASE } : null);
+
+      v3App.event("app_mention", async ({ event, client }) => {
+        try {
+          const m = v3m.parseMention(event);
+          if (!m) return;
+          client.reactions.add({ channel: m.channel, timestamp: event.ts, name: "eyes" }).catch(() => {});
+          let statusTs = null;
+          try { statusTs = (await client.chat.postMessage({ channel: m.channel, thread_ts: m.rootTs, text: V3_BASE })).ts; } catch {}
+          // A follow-up resumes the thread's claude session; the first turn reads the thread once.
+          const resume = (store.getMeta && store.getMeta(v3m.sessionKey(m.rootTs))) || "";
+          let messages = [];
+          if (!resume && m.inThread) {
+            try { messages = (await client.conversations.replies({ channel: m.channel, ts: m.rootTs, limit: 50 })).messages || []; }
+            catch (e) { log("[v3] thread read failed: " + e.message); }
+          }
+          const ask = m.ask.slice(0, 4000);
+          const imagePaths = await slackImages.downloadImages(slackImages.imageFilesFrom([event, ...messages]), { token: process.env.SLACK_V3_BOT_TOKEN, dir: V3_IMAGES }).catch(() => []);
+          const prompt = buildV3Prompt({ ask, followUp: Boolean(resume), threadText: v3m.threadText(messages, { skipTs: [statusTs, event.ts] }), imagePaths });
+          log(`[v3] app_mention from ${m.user} on ${m.rootTs}${resume ? " (resume)" : ""}: ${ask.slice(0, 80)}`);
+          const usageId = usage.record({ source: "v3", action: "app_mention", user_id: m.user, channel: m.channel, mode: resume ? "chat" : "answer", prompt: ask, thread_ts: m.rootTs });
+          spawnV3({ channel: m.channel, rootTs: m.rootTs, prompt, statusTs, resume, usageId }).catch((e) => log("[v3] schedule failed: " + e.message));
+        } catch (e) { log("[v3] app_mention error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
+      v3App.action("v3_helpful", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          if (store.setMeta) store.setMeta(`v3fb:${body.message.ts}`, `up:${body.user.id}`);
+          await client.chat.postEphemeral({ channel: body.channel.id, user: body.user.id, thread_ts: body.message.thread_ts || body.message.ts, text: "👍 Thanks, noted." });
+        } catch (e) { log("[v3] helpful failed: " + e.message); }
+      });
+
+      v3App.action("v3_wrong", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          await client.views.open({ trigger_id: body.trigger_id, view: v3m.correctionModal({ channel: body.channel.id, answerTs: body.message.ts, threadTs: body.message.thread_ts || body.message.ts }) });
+        } catch (e) { log("[v3] correction modal failed: " + e.message); }
+      });
+
+      // A correction goes to Brandon (DA thread in #mio-agent-logs) to fold into v3desk/v3-facts.md.
+      v3App.view("v3_correction", async ({ ack, body, view, client }) => {
+        await ack();
+        try {
+          const meta = JSON.parse(view.private_metadata || "{}");
+          const text = v3m.correctionText(view);
+          if (!text) return;
+          const row = { ...meta, at: new Date().toISOString(), user: body.user.id, correction: text };
+          try {
+            const fs = require("fs");
+            const file = path.join(__dirname, "..", "data", "v3-corrections.jsonl");
+            fs.mkdirSync(path.dirname(file), { recursive: true });
+            fs.appendFileSync(file, JSON.stringify(row) + "\n");
+          } catch (e) { log("[v3] correction file write failed: " + e.message); }
+          let link = "";
+          try { link = (await client.chat.getPermalink({ channel: meta.channel, message_ts: meta.answerTs })).permalink; } catch {}
+          try { require("./ops/events").emit({ agent: "da", level: "info", text: v3m.correctionAlert({ user: body.user.id, link, text }) }); }
+          catch (e) { log("[v3] correction alert failed: " + e.message); }
+          try { await client.chat.postEphemeral({ channel: meta.channel, user: body.user.id, thread_ts: meta.threadTs, text: "Thanks. Brandon will review it and update my V3 notes." }); }
+          catch (e) { log("[v3] correction thanks failed: " + e.message); }
+        } catch (e) { log("[v3] correction save failed: " + e.message); }
+      });
+
+      // Race a timeout so a hung Socket Mode handshake can never block the rest of the DA's startup.
+      await Promise.race([v3App.start(), new Promise((_, rej) => setTimeout(() => rej(new Error("start timed out after 30s")), 30000).unref())]);
+      log(`V3 assistant active (concurrency ${Math.max(1, Number(process.env.V3_CONCURRENCY || 1))})`);
+    } catch (e) {
+      if (/start timed out/.test(e.message)) log("V3 assistant start timed out after 30s (may still connect)");
+      else log("V3 assistant failed to start: " + e.message);
+    }
+  }
+
   log(`mio-surface-server starting (dryRun=${DRY_RUN}, interval=${POLL_INTERVAL_MS}ms, community=${process.env.SLACK_COMMUNITY_CHANNEL || process.env.SLACK_CHANNEL || "#mio-da"}, tickets=${hubspot ? (process.env.SLACK_TICKET_CHANNEL || process.env.SLACK_CHANNEL || "#mio-da") : "off"})`);
   const tick = async () => {
     try {
