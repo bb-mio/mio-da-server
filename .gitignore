@@ -27,3 +27,8 @@ success/skills/
 # egress guard CA + leaf (private keys, machine-specific — regenerable)
 egress-proxy/certs/
 egress-proxy/*.log
+
+# V3 assistant: nightly-generated knowledge (v3Refresh.js), its temp swap folders, and downloaded screenshots
+v3desk/generated/
+v3desk/generated.*
+v3desk/.attachments/
