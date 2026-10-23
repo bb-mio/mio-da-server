@@ -142,10 +142,17 @@ function createSlackReader({ userToken, botToken, log = () => {} } = {}) {
       const files = (m.files || []).map((f) => f.name).filter(Boolean);
       out.push({ ts: m.ts, at: localStamp(m.ts), who, text, files });
     }
-    return { channel, threadTs, messages: out };
+    return { channel, threadTs, messages: out, raw: messages };
   }
 
-  return { fetchThread, resolveUser, parsePermalinks };
+  // The images in raw Slack messages, downloaded for the DA (src/slackThreadImages.js). Bot token first:
+  // it has files:read; the user token reaches more conversations but needs that scope too.
+  function downloadImages(messages, opts = {}) {
+    const si = require("./slackThreadImages");
+    return si.download(si.imageFiles(messages, opts), { tokens: [botToken, userToken], log });
+  }
+
+  return { fetchThread, resolveUser, parsePermalinks, downloadImages };
 }
 
 function formatThread(thread, { maxChars = 6000 } = {}) {
@@ -169,11 +176,17 @@ async function fetchLinkedSlackThreads(text, reader, log, { skip = [], maxThread
     try {
       const thread = await reader.fetchThread({ channel: link.channel, threadTs: link.threadTs });
       if (!thread.messages.length) continue;
+      // Its screenshots too: a forwarded thread's evidence is often an image, not text.
+      let images = "";
+      if (reader.downloadImages && thread.raw) {
+        try { images = require("./slackThreadImages").block(await reader.downloadImages(thread.raw), "the forwarded thread"); } catch (e) { if (log) log(`slack-link images failed for ${link.key}: ${e.message}`); }
+      }
       parts.push([
         `--- SLACK THREAD ${link.channel}/${link.threadTs} (${thread.messages.length} messages) ---`,
         link.url,
         formatThread(thread),
-      ].join("\n"));
+        images,
+      ].filter(Boolean).join("\n"));
     } catch (e) {
       const err = e.data ? e.data.error : e.message;
       // Worth telling the model: "I couldn't see it" beats silently answering

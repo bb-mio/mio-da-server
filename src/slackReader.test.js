@@ -89,3 +89,24 @@ test("messageText survives empty/odd messages", () => {
   assert.equal(messageText({ text: "", blocks: [], attachments: [] }), "");
   assert.equal(messageText({ text: "plain" }), "plain");
 });
+
+test("a forwarded thread's screenshots come along: downloaded, listed, or reported as unreadable", async () => {
+  const { fetchLinkedSlackThreads } = require("./slackReader");
+  const raw = [{ ts: "1792779729.682449", user: "U1", text: "cant locate his account", files: [{ id: "F0CBR211JJE", name: "image.png", mimetype: "image/png" }] }];
+  const reader = {
+    fetchThread: async ({ channel, threadTs }) => ({ channel, threadTs, raw, messages: [{ ts: raw[0].ts, at: "2026-10-23 14:22", who: "Rashid", text: raw[0].text, files: ["image.png"] }] }),
+    downloadImages: async (msgs) => ({ saved: [{ id: "F0CBR211JJE", path: "/tmp/mioda-slack-img/slack-F0CBR211JJE.png", name: "image.png", ts: msgs[0].ts, user: "U1" }], failed: [] }),
+  };
+  const out = await fetchLinkedSlackThreads("see https://northresults.slack.com/archives/C09PUA2AK6G/p1792779729682449", reader, () => {});
+  assert.match(out, /cant locate his account/);
+  assert.match(out, /IMAGES POSTED IN THE FORWARDED THREAD/);
+  assert.match(out, /\/tmp\/mioda-slack-img\/slack-F0CBR211JJE\.png/);
+
+  reader.downloadImages = async () => ({ saved: [], failed: [{ id: "F0CBR211JJE", name: "image.png", reason: "needs files:read" }] });
+  const out2 = await fetchLinkedSlackThreads("https://northresults.slack.com/archives/C09PUA2AK6G/p1792779729682449", reader, () => {});
+  assert.match(out2, /1 IMAGE\(S\) IN THE FORWARDED THREAD COULD NOT BE OPENED/);
+
+  delete reader.downloadImages; // an old reader without the method still works
+  const out3 = await fetchLinkedSlackThreads("https://northresults.slack.com/archives/C09PUA2AK6G/p1792779729682449", reader, () => {});
+  assert.doesNotMatch(out3, /IMAGES/);
+});

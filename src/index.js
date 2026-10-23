@@ -94,12 +94,56 @@ function enqueueDraft({ ticket, store, log, extraContext, statusTs }) {
 // that isn't a Slack permalink — so link unfurls never pollute the prompt.
 const attachLinks = (m) => (m.attachments || []).flatMap((a) => [a.from_url, a.title_link, a.original_url]).filter(Boolean).join(" ");
 
-async function fetchLinkedTickets(text, hubspot, log) {
+// The images people posted in the thread the DA was mentioned in (screenshots, forwarded
+// messages with images) that this thread's DA session hasn't been given yet, downloaded and
+// listed for the runner to attach (src/slackThreadImages.js, src/images.js). Before 2026-10-23 a
+// mention thread's images never reached the DA at all. Tracked per thread in meta imgs:<ts>,
+// so a follow-up only adds the new ones; the DA's own posts are skipped.
+async function threadImagesBlock(client, channel, rootTs, { messages, store, log = () => {} } = {}) {
+  try {
+    const si = require("./slackThreadImages");
+    const msgs = (messages || ((await client.conversations.replies({ channel, ts: rootTs, limit: 100 })).messages || [])).filter((m) => !m.bot_id);
+    const key = `imgs:${rootTs}`;
+    const given = new Set(String((store && store.getMeta(key)) || "").split(",").filter(Boolean));
+    const files = si.imageFiles(msgs, { max: 40 }).filter((f) => !given.has(f.id)).slice(0, 8);
+    if (!files.length) return "";
+    const got = await si.download(files, { tokens: [process.env.SLACK_BOT_TOKEN, process.env.SLACK_USER_TOKEN], log });
+    const savedIds = got.saved.map((x) => x.id);
+    if (store && savedIds.length) store.setMeta(key, [...given, ...savedIds].join(","));
+    log(`thread images ${rootTs}: ${got.saved.length} attached, ${got.failed.length} couldn't be opened`);
+    return si.block(got, "this Slack thread");
+  } catch (e) { log(`thread images ${rootTs} failed: ${e.message}`); return ""; }
+}
+
+async function fetchLinkedTickets(text, hubspot, log, { skip = [] } = {}) {
   if (!hubspot) return "";
-  const ids = [...new Set([...String(text).matchAll(/record\/0-5\/(\d+)/g)].map((m) => m[1]))].slice(0, 3);
+  const ids = [...new Set([...String(text).matchAll(/record\/0-5\/(\d+)/g)].map((m) => m[1]))].filter((id) => !skip.map(String).includes(id)).slice(0, 3);
   if (!ids.length) return "";
   const parts = [];
   for (const id of ids) {
+    // The first linked ticket is read WHOLE: every email, the contact's other threads and its
+    // screenshots, same as a ticket card's thread. A pasted link used to bring only the last 6
+    // emails as text, so "look at his recent screenshots" had nothing to look at (Rowan
+    // Endacott, 2026-10-23: his invoice screenshots held the amount, card and descriptor).
+    if (id === ids[0] && hubspot.fetchTicketExtras) {
+      try {
+        const x = await hubspot.fetchTicketExtras(id, { downloadDir: require("os").tmpdir() });
+        const b = require("./ticketThread").block(id, x);
+        if (b) {
+          const t = await hubspot.fetchTicket(id).catch(() => ({}));
+          parts.push([
+            `--- HUBSPOT TICKET ${id} (read whole from HubSpot just now) ---`,
+            `Pipeline: ${t.pipelineName || "?"}${t.stageName ? " · " + t.stageName : ""}`,
+            `From: ${[t.senderName, t.senderEmail || x.senderEmail].filter(Boolean).join(" ") || "?"}`,
+            `Subject: ${t.subject || "(none)"}`,
+            b,
+            `--- END TICKET ${id} ---`,
+          ].join("\n"));
+          if (log) log(`ticket link ${id} read whole (${x.thread.length} emails, ${x.screenshots.length} screenshots)`);
+          continue;
+        }
+      } catch (e) { if (log) log(`ticket link ${id} whole read failed, falling back: ${e.message}`); }
+    }
     try {
       const t = await hubspot.fetchTicket(id);
       let body = cleanBody(t.body);
@@ -1104,9 +1148,11 @@ async function main() {
           const rootTs = (shortcut.message && (shortcut.message.thread_ts || shortcut.message.ts)) || shortcut.message_ts;
           let context = "";
           let linkHarvest = "";
+          let threadImages = "";
           try {
             const rep = await client.conversations.replies({ channel, ts: rootTs, limit: 50 });
             linkHarvest = (rep.messages || []).map(attachLinks).filter(Boolean).join(" ");
+            threadImages = await threadImagesBlock(client, channel, rootTs, { messages: rep.messages || [], log });
             context = (rep.messages || [])
               .map((m) => `${m.user ? "<@" + m.user + ">" : (m.username || "message")}: ${String(m.text || "").replace(/\s+/g, " ").trim()}`)
               .filter((l) => l.split(": ").slice(1).join(": ").length)
@@ -1117,6 +1163,7 @@ async function main() {
           const prompt = [
             "A support agent ran me on this Slack thread. Review it and help: summarize the customer's issue or question, determine the accurate answer/resolution, and give a clear recommended reply or next steps. If a specific question is raised, answer it directly.",
             "", "--- THREAD ---", context, "--- END THREAD ---",
+            ...(threadImages ? ["", threadImages] : []),
           ].join("\n");
           log(`ask_mio_va shortcut from ${shortcut.user.id} on thread ${rootTs}`);
           const linked = await fetchLinkedTickets(context, hubspot, log) +
@@ -1259,16 +1306,20 @@ async function main() {
           if (chatSession && !wantsBuild(ask)) {
             log(`app_mention from ${event.user} on ${rootTs} [chat] (resume ${chatSession.slice(0, 8)}…): ${effectiveAsk.slice(0, 80)}`);
             const usageId = usage.record({ source: "mention", action: "app_mention", user_id: event.user, channel, mode: "chat", prompt: effectiveAsk, thread_ts: rootTs });
-            enqueueAsk({ prompt: effectiveAsk || "(continue)", channel, thread_ts: rootTs, mode: "chat", resume: chatSession, log, statusTs, usageId, ephemeralUser });
+            // Images posted since the session last looked (e.g. a screenshot pasted with this ask).
+            const newImages = await threadImagesBlock(client, channel, rootTs, { store, log });
+            enqueueAsk({ prompt: [effectiveAsk || "(continue)", newImages].filter(Boolean).join("\n\n"), channel, thread_ts: rootTs, mode: "chat", resume: chatSession, log, statusTs, usageId, ephemeralUser });
             return;
           }
           // (3) FIRST turn in this thread → read it once to seed context; the worker
           //     captures + stores a session id so later pings take path (2).
           let context = "";
           let linkHarvest = "";
+          let threadImages = "";
           try {
             const rep = await client.conversations.replies({ channel, ts: rootTs, limit: 50 });
             linkHarvest = (rep.messages || []).map(attachLinks).filter(Boolean).join(" ");
+            threadImages = await threadImagesBlock(client, channel, rootTs, { messages: rep.messages || [], store, log });
             context = (rep.messages || [])
               .filter((m) => m.ts !== statusTs) // drop our own "Requesting…" placeholder
               .map((m) => {
@@ -1296,13 +1347,14 @@ async function main() {
               log(`app_mention: ticket ${threadTicket} read whole (${x.thread.length} emails, ${x.screenshots.length} screenshots)`);
             } catch (e) { log(`app_mention: ticket ${threadTicket} read failed: ${e.message}`); }
           }
-          const linked = await fetchLinkedTickets(`${event.text}\n${context}`, hubspot, log) +
+          const linked = await fetchLinkedTickets(`${event.text}\n${context}`, hubspot, log, { skip: threadTicket ? [threadTicket] : [] }) +
             await fetchLinkedSlackThreads(`${event.text}\n${attachLinks(event)}\n${context}\n${linkHarvest}`, slackReader, log, { skip: [`${channel}/${rootTs}`] });
           const prompt = [
             effectiveAsk ? `A support agent mentioned me in this Slack thread and asked / forwarded: "${effectiveAsk}"` : `A support agent mentioned me in this Slack thread and wants an analysis.`,
             context ? `Use the thread below as context — summarize the issue, answer the question / do the analysis, and give a clear recommendation or next steps.`
                     : `Answer their request directly.`,
             ...(context ? ["", "--- THREAD ---", context, "--- END THREAD ---"] : []),
+            ...(threadImages ? ["", threadImages] : []),
             ...(ticketWhole ? ["", ticketWhole] : []),
             ...(communityFull ? ["", "--- FULL COMMUNITY DISCUSSION (post + comments + replies) ---", communityFull, "--- END COMMUNITY DISCUSSION ---"] : []),
             linked,

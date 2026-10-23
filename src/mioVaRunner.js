@@ -567,8 +567,14 @@ function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thin
     // Zapier MCP (zapierMcp.js): read or write per run; its config file is private
     // and removed when the run ends. Its args go last: --disallowedTools takes a list.
     const zap = require("./zapierMcp").zapierMcpArgs(zapier);
+    // Screenshots this prompt lists (ticket or Slack downloads) go in AS IMAGES via stream-json
+    // input, so the model sees them without having to choose to open them (src/images.js).
+    const imgPaths = require("./images").pathsIn(promptString);
+    const imgMsg = imgPaths.length ? require("./images").userMessage(promptString, imgPaths) : null;
+    const inputArgs = imgMsg && imgMsg.attached ? ["--input-format", "stream-json"] : [];
+    if (inputArgs.length) console.log(new Date().toISOString(), `[mioda] attaching ${imgMsg.attached} image(s) to the prompt`);
     console.log(new Date().toISOString(), `[mioda] spawn (model=${model}${effort ? ` effort=${effort}` : ""}${configDir ? " [BACKUP account]" : ""} MAX_THINKING_TOKENS=${thinkTokens}${resume ? ` resume=${String(resume).slice(0, 8)}…` : ""}${zap.mode !== "off" ? ` zapier=${zap.mode}` : ""})`);
-    const child = spawn("claude", ["-p", ...resumeArgs, ...effortArgs, "--dangerously-skip-permissions", "--model", model, "--output-format", "stream-json", "--verbose", "--include-partial-messages", ...extraArgs, ...zap.args], {
+    const child = spawn("claude", ["-p", ...resumeArgs, ...effortArgs, "--dangerously-skip-permissions", "--model", model, "--output-format", "stream-json", ...inputArgs, "--verbose", "--include-partial-messages", ...extraArgs, ...zap.args], {
       cwd: cwd || MIOVA_DIR, shell: true, env: buildSpawnEnv({ thinkTokens, configDir, devOnly, zapMode: zap.mode, envAllow }),
     });
     let buf = "", result = null, err = "", lastProgress = Date.now(), done = false, curTool = null, sessionSeen = false;
@@ -639,7 +645,7 @@ function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thin
       if (result != null) finish(resolve, result);
       else finish(reject, new Error(err.trim() || `claude exited ${code} without a result`));
     });
-    child.stdin.write(promptString);
+    child.stdin.write(inputArgs.length ? imgMsg.line : promptString);
     child.stdin.end();
   });
 }
