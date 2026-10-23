@@ -41,8 +41,9 @@ Never Read a whole large file; `generated/docs/mio-openapi.json` is about 3 MB.
    - say you can't see it
    - list what to ask them for: the hub URL, a screenshot, the exact error, and the steps they took
 5. **Check live Jira for every ticket you mention.** Look it up in `live/jira.md`.
-   - If its status there differs from what a notes file says, use the live status and say the note may be out of date. For example: "MIO-5966 is now Deployed (10-24), so a per-connection switch may exist; check Account → Integrations."
+   - If its status there differs from what a notes file says, use the live status and say the note may be out of date. Use this pattern, with the real ticket and the date from the file: "MIO-1234 is now Deployed (<date>), so this may have changed; check <screen>."
    - A ticket's status covers only that ticket's work. What users can see in the admin is decided by `generated/admin-map.md` and `generated/releases.md`.
+   - **Check the file's "Generated" time first.** If it's more than an hour old, or the file is missing, say ticket statuses may be out of date.
 6. **Unknown means unknown.** If these files don't cover it, say "I don't know yet" and suggest asking in #8-mio-development. Never guess, and never fill a gap from V2.
 7. **Cite your sources on the last line**, starting "Sources:".
    - Docs: `https://docs.member.dev/<path without .md>`

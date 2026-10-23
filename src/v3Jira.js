@@ -2,20 +2,24 @@
 // (launchd com.mioda.v3-jira) it writes v3desk/live/jira.md: the live status of every MIO
 // ticket the curated V3 notes cite, plus what moved in the last 14 days. The bot's
 // CLAUDE.md says this file's status beats anything written in the notes, so answers follow
-// Jira straight away. When a cited ticket changes status, one alert (DA thread in
-// #mio-agent-logs) names the note lines that mention it, so the wording gets updated.
-// It lives in live/, not generated/, because the nightly refresh swaps generated/ whole.
+// Jira straight away. When a cited ticket's stage changes (pending, merged, shipped, closed),
+// one alert (DA thread in #mio-agent-logs) names the note lines that mention it, so the
+// wording gets updated. It lives in live/, not generated/, because the nightly refresh
+// swaps generated/ whole.
 //   node src/v3Jira.js
 require("./env");
 const fs = require("fs");
 const path = require("path");
 const https = require("https");
 const { V3_DIR } = require("./v3Prompt");
+const { withRetry } = require("./v3Knowledge");
 
 const KEY = /\bMIO-\d{1,6}\b/g;
-const CURATED = ["v3-facts.md", "known-gaps.md", "migration.md", "CLAUDE.md"];
+// CLAUDE.md is left out on purpose: its examples aren't citations.
+const CURATED = ["v3-facts.md", "known-gaps.md", "migration.md"];
 const FIELDS = "summary,status,updated,created,issuetype";
-const LIMITS = { shipped: 150, merged: 100, qa: 60, created: 100 };
+const LIMITS = { shipped: 150, merged: 100, qa: 60, closed: 40, created: 100 };
+const ALERT_AFTER_FAILS = 2; // one blip is normal; two runs in a row is worth a look
 const STATE = () => process.env.V3_JIRA_STATE || path.join(__dirname, "..", "data", "v3-jira-state.json");
 
 // Every MIO key in the curated notes, with where it's cited.
@@ -36,23 +40,25 @@ function citedKeys(dir = V3_DIR) {
 
 function stage(status) {
   const s = String(status || "").toLowerCase();
-  if (/^(done|deployed|closed|released|resolved)$/.test(s)) return "shipped";
+  if (/^(done|deployed|released|resolved|closed)$/.test(s)) return "shipped";
+  if (/won.?t|cancel|reject|duplicate|obsolete|declined/.test(s)) return "closed";
   if (/merged/.test(s)) return "merged";
   if (/qa|review|testing/.test(s)) return "qa";
   return "open";
 }
+// What a note's wording depends on: In Progress and In QA bouncing doesn't change it.
+const coarse = (status) => { const g = stage(status); return g === "qa" || g === "open" ? "pending" : g; };
 
 const day = (iso) => String(iso || "").slice(0, 10);
 const cell = (s) => String(s || "").replace(/\|/g, "/").replace(/\s+/g, " ").trim();
 const statusOf = (it) => (it.fields && it.fields.status && it.fields.status.name) || "?";
 const line = (it) => `- ${it.key} (${statusOf(it)}, ${day(it.fields.updated)}): ${cell(it.fields.summary)}`;
 
-function render({ cited, citedIssues, missing = [], recent, now, days }) {
-  const generatedAt = new Date(now).toISOString();
+function render({ cited, citedIssues, missing = [], errored = {}, recent, truncated = false, now, days }) {
   const byKey = new Map(citedIssues.map((it) => [it.key, it]));
   const L = [
     "# V3 Jira status (live)", "",
-    `Generated ${generatedAt} from Jira project MIO, refreshed every 10 minutes. **This status beats any status written in v3-facts.md, known-gaps.md or migration.md.** If a note describes a ticket as open but it shows Deployed or Done here, the note is out of date: say so and give the date.`, "",
+    `Generated ${new Date(now).toISOString()} from Jira project MIO, refreshed every 10 minutes. **This status beats any status written in v3-facts.md, known-gaps.md or migration.md.** If a note describes a ticket as open but it shows Deployed or Done here, the note is out of date: say so and give the date.`, "",
     "Status meaning: Deployed / Done = shipped. Merged = on main (backend main deploys to production on push; admin and portal changes need a release, see generated/releases.md). In QA / In Progress / To Do = not shipped.", "",
     "A ticket's status says whether THAT ticket's work shipped. A ticket can stay open after part of it shipped, or be Deployed on the backend with no admin screen yet. For what users can see in the admin, generated/admin-map.md and generated/releases.md decide.", "",
     "## Tickets the V3 notes cite", "",
@@ -61,11 +67,12 @@ function render({ cited, citedIssues, missing = [], recent, now, days }) {
   for (const [key, refs] of [...cited.entries()].sort()) {
     const where = refs.map((r) => `${r.file}:${r.line}`).join(", ");
     const it = byKey.get(key);
-    L.push(it ? `| ${key} | ${statusOf(it)} | ${day(it.fields.updated)} | ${cell(it.fields.summary)} | ${where} |`
-      : `| ${key} | ${missing.includes(key) ? "not found in Jira" : "unknown"} |  |  | ${where} |`);
+    if (it) L.push(`| ${key} | ${statusOf(it)} | ${day(it.fields.updated)} | ${cell(it.fields.summary)} | ${where} |`);
+    else if (missing.includes(key)) L.push(`| ${key} | not found in Jira |  |  | ${where} |`);
+    else L.push(`| ${key} | unknown (Jira error${errored[key] ? `; last known: ${errored[key]}` : ""}) |  |  | ${where} |`);
   }
   const since = now - days * 864e5;
-  const groups = { shipped: [], merged: [], qa: [], created: [] };
+  const groups = { shipped: [], merged: [], qa: [], closed: [], created: [] };
   for (const it of recent) {
     const g = stage(statusOf(it));
     if (g !== "open") groups[g].push(it);
@@ -78,22 +85,23 @@ function render({ cited, citedIssues, missing = [], recent, now, days }) {
     if (items.length > cap) L.push(`(${items.length - cap} more not listed)`);
   };
   L.push("", `## Moved in the last ${days} days (newest first)`);
+  if (truncated) L.push("", `(Jira returned more than ${recent.length} tickets; only the most recently updated are listed.)`);
   section("Shipped (Deployed / Done)", groups.shipped, LIMITS.shipped);
   section("Merged (on main; may not be live in the admin or portal yet)", groups.merged, LIMITS.merged);
   section("In QA", groups.qa, LIMITS.qa);
+  section("Closed without shipping (won't do, duplicate, cancelled)", groups.closed, LIMITS.closed);
   section(`New tickets (created in the last ${days} days, still open)`, groups.created, LIMITS.created);
   return L.join("\n") + "\n";
 }
 
-// Alert lines for cited tickets whose status moved since the last run. No previous state = silent.
-function changes(prev, citedIssues, cited) {
+// Alert lines for cited tickets whose coarse stage moved since the last run. No previous state = silent.
+function changes(prev, current, cited, summaries = {}) {
   const out = [];
-  for (const it of citedIssues) {
-    const before = prev[it.key];
-    const after = statusOf(it);
-    if (!before || before === after) continue;
-    const where = (cited.get(it.key) || []).map((r) => `${r.file}:${r.line}`).join(", ");
-    out.push(`[V3] ${it.key} moved ${before} → ${after}: "${cell(it.fields.summary)}". The V3 notes cite it at ${where}. Answers already use the new status; update the wording in v3desk.`);
+  for (const [key, after] of Object.entries(current)) {
+    const before = prev[key];
+    if (!before || coarse(before) === coarse(after)) continue;
+    const where = (cited.get(key) || []).map((r) => `${r.file}:${r.line}`).join(", ");
+    out.push(`[V3] ${key} moved ${before} → ${after}${summaries[key] ? `: "${summaries[key]}"` : ""}. The V3 notes cite it at ${where}. Answers already use the new status; update the wording in v3desk.`);
   }
   return out;
 }
@@ -102,52 +110,75 @@ async function searchRecent({ get, days = 14, maxPages = 10 }) {
   const jql = encodeURIComponent(`project = MIO AND updated >= -${days}d ORDER BY updated DESC`);
   const out = [];
   let token = null;
+  let truncated = false;
   for (let page = 0; page < maxPages; page++) {
     const r = await get(`/search/jql?jql=${jql}&maxResults=100&fields=${FIELDS}${token ? `&nextPageToken=${encodeURIComponent(token)}` : ""}`);
     out.push(...(r.issues || []));
-    if (r.isLast || !r.nextPageToken) break;
+    if (r.isLast || !r.nextPageToken) { token = null; break; }
     token = r.nextPageToken;
   }
-  return out;
+  if (token) truncated = true;
+  return Object.assign(out, { truncated });
 }
 
+// Cited tickets not already in the recent search. A 404 is "not found"; an auth error stops
+// the run (nothing else will work); any other error marks just that ticket unknown.
 async function fetchCited({ get, keys, concurrency = 5 }) {
-  const found = [], missing = [];
+  const found = [], missing = [], errored = [];
   let i = 0;
   await Promise.all(Array.from({ length: Math.min(concurrency, keys.length) }, async () => {
     while (i < keys.length) {
       const key = keys[i++];
       try { found.push(await get(`/issue/${key}?fields=${FIELDS}`)); }
-      catch (e) { if (e.status === 404) missing.push(key); else throw e; }
+      catch (e) {
+        if (e.status === 404) missing.push(key);
+        else if (e.status === 401 || e.status === 403) throw e;
+        else errored.push(key);
+      }
     }
   }));
-  return { found, missing };
+  return { found, missing, errored };
 }
 
-function readState(file) { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return {}; } }
+function readState(file) { try { return JSON.parse(fs.readFileSync(file, "utf8")) || {}; } catch { return {}; } }
 function writeAtomic(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(`${file}.tmp`, text);
-  fs.renameSync(`${file}.tmp`, file);
+  const tmp = `${file}.${process.pid}.tmp`;
+  try { fs.writeFileSync(tmp, text); fs.renameSync(tmp, file); }
+  catch (e) { try { fs.rmSync(tmp, { force: true }); } catch {} throw e; }
 }
+// The same failure from different tickets or paths counts as one problem.
+const errorKey = (msg) => String(msg).replace(/\/\S*/g, "").replace(/MIO-\d+/g, "").replace(/\s+/g, " ").trim();
 
-async function run({ dir = V3_DIR, statePath = STATE(), get, alert = () => {}, now = Date.now, days = 14, log = () => {} }) {
+async function run({ dir = V3_DIR, statePath = STATE(), get, alert = () => {}, now = Date.now, days = 14, log = () => {}, sleep }) {
   const state = readState(statePath);
+  const prevStatus = state.status || {};
   const say = (level, text) => { try { alert(level, text); } catch (e) { log("alert failed: " + e.message); } };
+  const getR = (p) => withRetry(() => get(p), sleep ? { sleep } : {});
   try {
     const cited = citedKeys(dir);
-    const { found, missing } = await fetchCited({ get, keys: [...cited.keys()] });
-    const recent = await searchRecent({ get, days });
-    writeAtomic(path.join(dir, "live", "jira.md"), render({ cited, citedIssues: found, missing, recent, now: now(), days }));
-    for (const text of changes(state.status || {}, found, cited)) say("info", text);
-    if (state.error) say("info", `[V3] Jira sync is working again (was failing: ${state.error}).`);
-    writeAtomic(statePath, JSON.stringify({ status: Object.fromEntries(found.map((it) => [it.key, statusOf(it)])), error: null, at: new Date(now()).toISOString() }));
-    log(`ok: ${found.length} cited (${missing.length} not found), ${recent.length} recent`);
-    return { ok: true, cited: found.length, missing: missing.length, recent: recent.length };
+    const recent = await searchRecent({ get: getR, days });
+    const inRecent = new Map(recent.map((it) => [it.key, it]));
+    const { found, missing, errored } = await fetchCited({ get: getR, keys: [...cited.keys()].filter((k) => !inRecent.has(k)) });
+    const citedIssues = [...found, ...[...cited.keys()].filter((k) => inRecent.has(k)).map((k) => inRecent.get(k))];
+    const current = Object.fromEntries(citedIssues.map((it) => [it.key, statusOf(it)]));
+    const carried = Object.fromEntries(errored.filter((k) => prevStatus[k]).map((k) => [k, prevStatus[k]]));
+    writeAtomic(path.join(dir, "live", "jira.md"), render({ cited, citedIssues, missing, errored: carried, recent, truncated: recent.truncated, now: now(), days }));
+    // State first, alerts after: a failed state write must not repeat the same alerts next run.
+    writeAtomic(statePath, JSON.stringify({ status: { ...carried, ...current }, failCount: 0, error: null, at: new Date(now()).toISOString() }));
+    const summaries = Object.fromEntries(citedIssues.map((it) => [it.key, cell(it.fields.summary)]));
+    for (const text of changes(prevStatus, current, cited, summaries)) say("info", text);
+    if ((state.failCount || 0) >= ALERT_AFTER_FAILS) say("info", `[V3] Jira sync is working again (was failing: ${state.error}).`);
+    if (errored.length) log(`warning: ${errored.length} cited ticket(s) unreadable this run: ${errored.join(", ")}`);
+    log(`ok: ${citedIssues.length} cited (${missing.length} not found, ${errored.length} errored), ${recent.length} recent${recent.truncated ? " (truncated)" : ""}`);
+    return { ok: true, cited: citedIssues.length, missing: missing.length, errored: errored.length, recent: recent.length };
   } catch (e) {
     const msg = String(e.message || e).slice(0, 200);
-    if (state.error !== msg) say("fail", `[V3] Jira sync failed, the bot keeps the last good status file: ${msg}`);
-    writeAtomic(statePath, JSON.stringify({ ...state, error: msg }));
+    const failCount = (state.failCount || 0) + 1;
+    const key = errorKey(msg);
+    const alerted = failCount >= ALERT_AFTER_FAILS && state.alerted !== key;
+    try { writeAtomic(statePath, JSON.stringify({ ...state, failCount, error: msg, alerted: alerted ? key : state.alerted || null })); } catch (we) { log("state write failed: " + we.message); }
+    if (alerted) say("fail", `[V3] Jira sync has failed ${failCount} runs in a row; the bot keeps the last good status file: ${msg}`);
     log("failed: " + msg);
     return { ok: false, error: msg };
   }
@@ -182,4 +213,4 @@ async function main() {
 
 if (require.main === module) main().catch((e) => { console.error("[v3-jira] crashed:", e.message); process.exit(1); });
 
-module.exports = { citedKeys, stage, render, changes, searchRecent, fetchCited, run, jiraGet };
+module.exports = { citedKeys, stage, coarse, render, changes, searchRecent, fetchCited, run, jiraGet, errorKey };
