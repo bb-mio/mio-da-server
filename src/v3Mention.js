@@ -3,12 +3,15 @@
 // Design: docs/plans/2026-10-23-v3-assistant-design.md
 const SESSION_PREFIX = "v3session:"; // the DA uses chatsession: — never collide
 
+// A mention with an uploaded screenshot (file_share) or "also send to channel" reply (thread_broadcast) is still a real ask.
+const OK_SUBTYPES = new Set(["file_share", "thread_broadcast"]);
+
 const attachText = (msg) => (msg.attachments || [])
   .map((a) => [a.author_name, a.title, a.text || a.fallback].filter(Boolean).join(" — "))
   .join(" ").replace(/\s+/g, " ").trim();
 
 function parseMention(event) {
-  if (!event || event.bot_id || event.subtype) return null;
+  if (!event || event.bot_id || (event.subtype && !OK_SUBTYPES.has(event.subtype))) return null;
   const ask = String(event.text || "").replace(/<@[A-Z0-9]+>/g, "").trim() || attachText(event);
   return { ask, channel: event.channel, rootTs: event.thread_ts || event.ts, user: event.user, inThread: Boolean(event.thread_ts) };
 }

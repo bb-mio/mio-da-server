@@ -39,3 +39,12 @@ test("correction box: modal shape, text read back, alert escapes the text", () =
   const a = m.correctionAlert({ user: "U9", link: "https://x/p1", text: "a <b> & c" });
   assert.match(a, /^\[V3\] 👎 correction from <@U9> on <https:\/\/x\/p1\|this answer>: "a &lt;b&gt; &amp; c"$/);
 });
+
+test("parseMention: accepts file_share and thread_broadcast, still drops edits and deletions", () => {
+  const f = m.parseMention({ text: "<@U0V3> see screenshot", subtype: "file_share", channel: "C1", ts: "3.0", user: "U9" });
+  assert.equal(f.ask, "see screenshot");
+  const b = m.parseMention({ text: "<@U0V3> any update?", subtype: "thread_broadcast", channel: "C1", ts: "4.0", thread_ts: "1.0", user: "U9" });
+  assert.equal(b.rootTs, "1.0");
+  assert.equal(m.parseMention({ text: "x", subtype: "message_changed", channel: "C1", ts: "1" }), null);
+  assert.equal(m.parseMention({ text: "x", subtype: "message_deleted", channel: "C1", ts: "1" }), null);
+});
