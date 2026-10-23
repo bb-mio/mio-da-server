@@ -2191,17 +2191,30 @@ async function main() {
         note: ({ channel, ts }, text) => (DRY_RUN ? Promise.resolve() : v3Web.chat.update({ channel, ts, text })),
       });
 
+      const V3_FAIL_TEXT = "⚠️ I couldn't answer that right now. Try again in a few minutes.";
       const spawnV3 = ({ channel, rootTs, prompt, statusTs, resume, usageId }) => v3Pool.schedule(false, (done) => {
-        const { spawn } = require("child_process");
-        const args = [path.join(__dirname, "v3Worker.js"), channel, rootTs, prompt, statusTs || "", resume || ""];
-        log(`[v3] spawning worker in ${channel} for ${rootTs}${resume ? " (resume)" : ""}…`);
-        const child = spawn(process.execPath, args, {
-          cwd: path.join(__dirname, ".."),
-          env: { ...process.env, MIODA_USAGE_ID: usageId ? String(usageId) : "" },
-          stdio: "inherit",
-        });
-        child.on("exit", (code) => { log(`[v3] worker exited (${code})`); if (usageId && code !== 0) usage.finish(usageId, { status: "error", error: `worker exited ${code}` }); done(); });
-        child.on("error", (e) => { log(`[v3] spawn error: ${e.message}`); if (usageId) usage.finish(usageId, { status: "error", error: e.message }); done(); });
+        const failNote = () => { if (statusTs && !DRY_RUN) v3Web.chat.update({ channel, ts: statusTs, text: V3_FAIL_TEXT }).catch(() => {}); };
+        try {
+          const { spawn } = require("child_process");
+          const args = [path.join(__dirname, "v3Worker.js"), channel, rootTs, prompt, statusTs || "", resume || ""];
+          log(`[v3] spawning worker in ${channel} for ${rootTs}${resume ? " (resume)" : ""}…`);
+          const child = spawn(process.execPath, args, {
+            cwd: path.join(__dirname, ".."),
+            env: { ...process.env, MIODA_USAGE_ID: usageId ? String(usageId) : "" },
+            stdio: "inherit",
+          });
+          child.on("exit", (code) => {
+            log(`[v3] worker exited (${code})`);
+            if (code !== 0) { if (usageId) usage.finish(usageId, { status: "error", error: `worker exited ${code}` }); failNote(); }
+            done();
+          });
+          child.on("error", (e) => { log(`[v3] spawn error: ${e.message}`); if (usageId) usage.finish(usageId, { status: "error", error: e.message }); failNote(); done(); });
+        } catch (e) {
+          log(`[v3] spawn failed: ${e.message}`);
+          if (usageId) usage.finish(usageId, { status: "error", error: e.message });
+          failNote();
+          done();
+        }
       }, statusTs ? { channel, ts: statusTs, base: V3_BASE } : null);
 
       v3App.event("app_mention", async ({ event, client }) => {
@@ -2218,11 +2231,12 @@ async function main() {
             try { messages = (await client.conversations.replies({ channel: m.channel, ts: m.rootTs, limit: 50 })).messages || []; }
             catch (e) { log("[v3] thread read failed: " + e.message); }
           }
+          const ask = m.ask.slice(0, 4000);
           const imagePaths = await slackImages.downloadImages(slackImages.imageFilesFrom([event, ...messages]), { token: process.env.SLACK_V3_BOT_TOKEN, dir: V3_IMAGES }).catch(() => []);
-          const prompt = buildV3Prompt({ ask: m.ask, followUp: Boolean(resume), threadText: v3m.threadText(messages, { skipTs: [statusTs, event.ts] }), imagePaths });
-          log(`[v3] app_mention from ${m.user} on ${m.rootTs}${resume ? " (resume)" : ""}: ${m.ask.slice(0, 80)}`);
-          const usageId = usage.record({ source: "v3", action: "app_mention", user_id: m.user, channel: m.channel, mode: resume ? "chat" : "answer", prompt: m.ask, thread_ts: m.rootTs });
-          spawnV3({ channel: m.channel, rootTs: m.rootTs, prompt, statusTs, resume, usageId });
+          const prompt = buildV3Prompt({ ask, followUp: Boolean(resume), threadText: v3m.threadText(messages, { skipTs: [statusTs, event.ts] }), imagePaths });
+          log(`[v3] app_mention from ${m.user} on ${m.rootTs}${resume ? " (resume)" : ""}: ${ask.slice(0, 80)}`);
+          const usageId = usage.record({ source: "v3", action: "app_mention", user_id: m.user, channel: m.channel, mode: resume ? "chat" : "answer", prompt: ask, thread_ts: m.rootTs });
+          spawnV3({ channel: m.channel, rootTs: m.rootTs, prompt, statusTs, resume, usageId }).catch((e) => log("[v3] schedule failed: " + e.message));
         } catch (e) { log("[v3] app_mention error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
 
@@ -2248,16 +2262,24 @@ async function main() {
           const meta = JSON.parse(view.private_metadata || "{}");
           const text = v3m.correctionText(view);
           if (!text) return;
-          const row = { at: new Date().toISOString(), user: body.user.id, ...meta, correction: text };
-          require("fs").appendFileSync(path.join(__dirname, "..", "data", "v3-corrections.jsonl"), JSON.stringify(row) + "\n");
+          const row = { ...meta, at: new Date().toISOString(), user: body.user.id, correction: text };
+          try {
+            const fs = require("fs");
+            const file = path.join(__dirname, "..", "data", "v3-corrections.jsonl");
+            fs.mkdirSync(path.dirname(file), { recursive: true });
+            fs.appendFileSync(file, JSON.stringify(row) + "\n");
+          } catch (e) { log("[v3] correction file write failed: " + e.message); }
           let link = "";
           try { link = (await client.chat.getPermalink({ channel: meta.channel, message_ts: meta.answerTs })).permalink; } catch {}
-          require("./ops/events").emit({ agent: "da", level: "info", text: v3m.correctionAlert({ user: body.user.id, link, text }) });
-          await client.chat.postEphemeral({ channel: meta.channel, user: body.user.id, thread_ts: meta.threadTs, text: "Thanks. Brandon will review it and update my V3 notes." });
+          try { require("./ops/events").emit({ agent: "da", level: "info", text: v3m.correctionAlert({ user: body.user.id, link, text }) }); }
+          catch (e) { log("[v3] correction alert failed: " + e.message); }
+          try { await client.chat.postEphemeral({ channel: meta.channel, user: body.user.id, thread_ts: meta.threadTs, text: "Thanks. Brandon will review it and update my V3 notes." }); }
+          catch (e) { log("[v3] correction thanks failed: " + e.message); }
         } catch (e) { log("[v3] correction save failed: " + e.message); }
       });
 
-      await v3App.start();
+      // Race a timeout so a hung Socket Mode handshake can never block the rest of the DA's startup.
+      await Promise.race([v3App.start(), new Promise((_, rej) => setTimeout(() => rej(new Error("start timed out after 30s")), 30000).unref())]);
       log(`V3 assistant active (concurrency ${Math.max(1, Number(process.env.V3_CONCURRENCY || 1))})`);
     } catch (e) {
       log("V3 assistant failed to start: " + e.message);
