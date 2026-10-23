@@ -506,9 +506,48 @@ function killTree(child) {
   } catch { try { child.kill(); } catch {} }
 }
 
+// Env allowlist for a scoped spawn (the V3 assistant). Entries are exact names or a
+// prefix ending in "*". It runs LAST, after auth + egress set their vars, so an
+// allowlist must name those too. No allowlist = the full env (the DA path).
+function filterEnv(env, allow) {
+  if (!Array.isArray(allow)) return env;
+  const exact = new Set(allow.filter((a) => !a.endsWith("*")));
+  const prefixes = allow.filter((a) => a.endsWith("*")).map((a) => a.slice(0, -1));
+  const out = {};
+  for (const [k, v] of Object.entries(env)) if (exact.has(k) || prefixes.some((p) => k.startsWith(p))) out[k] = v;
+  return out;
+}
+
+// The spawn's env (moved out of spawnMioVaOnce, 2026-10-23, so it can be tested and scoped).
+function buildSpawnEnv({ thinkTokens = MAX_THINKING, configDir, devOnly = false, zapMode = "off", envAllow, base = process.env } = {}) {
+  // Auth: prefer the PRIMARY account's long-lived setup-token (CLAUDE_CODE_OAUTH_TOKEN)
+  // — it bypasses the launchd-unreachable keychain and has no refresh token to rotate,
+  // avoiding the refresh-reuse "OAuth token revoked" bug. claudeAuthEnv strips it for a
+  // backup config dir (so failover switches accounts) and when it's unset (file cred).
+  const e = { ...base, MAX_THINKING_TOKENS: String(thinkTokens), ...(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}) };
+  require("./claudeAuthEnv")(e, { configDir });
+  // A dev-only run (replicate on fkw) gets no production API token at all.
+  if (devOnly) { delete e.MIO_BEARER_TOKEN; delete e.MIO_BEARER_TOKEN_STRIPE; }
+  // claude 2.1.272 tries to open the login KEYCHAIN (which a launchd daemon can't
+  // unlock — no login session) BEFORE falling back to the config-dir file cred, and
+  // errors "OAuth session expired" instead of falling back. Point HOME at a
+  // keychain-less dir so claude skips the keychain and uses .credentials.json.
+  e.HOME = process.env.MIODA_CLAUDE_HOME || "/Users/brandon/.mioda-home";
+  // Route the spawn's tools through the egress guard + load the node write-guard so
+  // Nova writes are blocked tool-agnostically (see egress-proxy/egress-env.js).
+  require("../egress-proxy/egress-env")(e);
+  // Prepend the DA write-guard shims so the agent's git/gh/curl resolve to versions
+  // that BLOCK + alert on a GitHub write (read-only policy). Scoped to the DA's spawn.
+  e.PATH = "/Users/brandon/nova-tools/da-shims:" + (e.PATH || process.env.PATH || "");
+  // zapBrowser (Zapier's editor; its step tests write to Membership.io) only runs
+  // on write-enabled Zapier runs; set explicitly so it's never inherited.
+  e.ZAPB_ALLOWED = zapMode === "write" ? "1" : "";
+  return filterEnv(e, envAllow);
+}
+
 // One claude spawn. Rejects with a `.stalled` error if no output arrives for
 // STALL_MS (a hung first response) so the caller can retry.
-function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thinkTokens = MAX_THINKING, model = MODEL, stallMs = STALL_MS, resume, onSessionId, onTool, onEvidence, cwd, extraArgs = [], effort = process.env.MIOVA_EFFORT, configDir = process.env.MIOVA_CLAUDE_CONFIG_DIR, zapier = "off", devOnly = false } = {}) {
+function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thinkTokens = MAX_THINKING, model = MODEL, stallMs = STALL_MS, resume, onSessionId, onTool, onEvidence, cwd, extraArgs = [], effort = process.env.MIOVA_EFFORT, configDir = process.env.MIOVA_CLAUDE_CONFIG_DIR, zapier = "off", devOnly = false, envAllow } = {}) {
   const { spawn } = require("child_process");
   return new Promise((resolve, reject) => {
     // Resume a prior claude session (a Slack thread's ongoing chat) when given an
@@ -524,31 +563,7 @@ function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thin
     const zap = require("./zapierMcp").zapierMcpArgs(zapier);
     console.log(new Date().toISOString(), `[mioda] spawn (model=${model}${effort ? ` effort=${effort}` : ""}${configDir ? " [BACKUP account]" : ""} MAX_THINKING_TOKENS=${thinkTokens}${resume ? ` resume=${String(resume).slice(0, 8)}…` : ""}${zap.mode !== "off" ? ` zapier=${zap.mode}` : ""})`);
     const child = spawn("claude", ["-p", ...resumeArgs, ...effortArgs, "--dangerously-skip-permissions", "--model", model, "--output-format", "stream-json", "--verbose", "--include-partial-messages", ...extraArgs, ...zap.args], {
-      cwd: cwd || MIOVA_DIR, shell: true, env: (() => {
-        // Auth: prefer the PRIMARY account's long-lived setup-token (CLAUDE_CODE_OAUTH_TOKEN)
-        // — it bypasses the launchd-unreachable keychain and has no refresh token to rotate,
-        // avoiding the refresh-reuse "OAuth token revoked" bug. claudeAuthEnv strips it for a
-        // backup config dir (so failover switches accounts) and when it's unset (file cred).
-        const e = { ...process.env, MAX_THINKING_TOKENS: String(thinkTokens), ...(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}) };
-        require("./claudeAuthEnv")(e, { configDir });
-        // A dev-only run (replicate on fkw) gets no production API token at all.
-        if (devOnly) { delete e.MIO_BEARER_TOKEN; delete e.MIO_BEARER_TOKEN_STRIPE; }
-        // claude 2.1.272 tries to open the login KEYCHAIN (which a launchd daemon can't
-        // unlock — no login session) BEFORE falling back to the config-dir file cred, and
-        // errors "OAuth session expired" instead of falling back. Point HOME at a
-        // keychain-less dir so claude skips the keychain and uses .credentials.json.
-        e.HOME = process.env.MIODA_CLAUDE_HOME || "/Users/brandon/.mioda-home";
-        // Route the spawn's tools through the egress guard + load the node write-guard so
-        // Nova writes are blocked tool-agnostically (see egress-proxy/egress-env.js).
-        require("../egress-proxy/egress-env")(e);
-        // Prepend the DA write-guard shims so the agent's git/gh/curl resolve to versions
-        // that BLOCK + alert on a GitHub write (read-only policy). Scoped to the DA's spawn.
-        e.PATH = "/Users/brandon/nova-tools/da-shims:" + (e.PATH || process.env.PATH || "");
-        // zapBrowser (Zapier's editor; its step tests write to Membership.io) only runs
-        // on write-enabled Zapier runs; set explicitly so it's never inherited.
-        e.ZAPB_ALLOWED = zap.mode === "write" ? "1" : "";
-        return e;
-      })(),
+      cwd: cwd || MIOVA_DIR, shell: true, env: buildSpawnEnv({ thinkTokens, configDir, devOnly, zapMode: zap.mode, envAllow }),
     });
     let buf = "", result = null, err = "", lastProgress = Date.now(), done = false, curTool = null, sessionSeen = false;
     const emit = (msg) => { if (onProgress) { try { onProgress(msg); } catch {} } }; const evid = (x) => { if (onEvidence) { try { onEvidence(x); } catch {} } }; const seenTools = new Set(); const tool = (id, name) => { if (!name) return; if (id) { if (seenTools.has(id)) return; seenTools.add(id); } if (onTool) { try { onTool(String(name)); } catch {} } };
@@ -623,6 +638,12 @@ function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thin
   });
 }
 
+// The Gemini/Ollama chain. llmFallback:false (the V3 assistant) skips it: Gemini runs in
+// mio-va/ and would answer from V2 knowledge, Ollama from none. "Try again" is better.
+function wantsLlmFallback(opts, err) {
+  return opts.noFallback !== true && opts.llmFallback !== false && fallback.isApiOutage(err);
+}
+
 // Retry a stalled/failed first response up to MAX_ATTEMPTS (the hang is almost
 // always the initial API request, and a fresh request usually streams fine).
 //
@@ -694,7 +715,7 @@ async function runMioVaRaw(promptString, opts = {}) {
     }
   }
 
-  if (opts.noFallback !== true && fallback.isApiOutage(lastErr)) {
+  if (wantsLlmFallback(opts, lastErr)) {
     console.log(new Date().toISOString(), `[mioda] claude unavailable (${lastErr.message}) — trying backup LLM`);
     try {
       const r = await fallback.runFallback(promptString, opts.fallbackText || "", {
@@ -840,4 +861,4 @@ function runSuccess(inquiryText, { onProgress, onTool, onFallback } = {}) {
   });
 }
 
-module.exports = { endpointOf, buildPrompt, buildAskPrompt, runMioVaForTicket, runMioVaAsk, runMioVaRaw, runSuccess, describeTool, redact, cleanDraft, extractReply, stripMarkdown, humanizeReply, offersDraft, pickModel, MIOVA_DIR, SUCCESS_DIR };
+module.exports = { filterEnv, buildSpawnEnv, wantsLlmFallback, endpointOf, buildPrompt, buildAskPrompt, runMioVaForTicket, runMioVaAsk, runMioVaRaw, runSuccess, describeTool, redact, cleanDraft, extractReply, stripMarkdown, humanizeReply, offersDraft, pickModel, MIOVA_DIR, SUCCESS_DIR };
