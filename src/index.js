@@ -2194,6 +2194,10 @@ async function main() {
       const V3_FAIL_TEXT = "⚠️ I couldn't answer that right now. Try again in a few minutes.";
       const spawnV3 = ({ channel, rootTs, prompt, statusTs, resume, usageId }) => v3Pool.schedule(false, (done) => {
         const failNote = () => { if (statusTs && !DRY_RUN) v3Web.chat.update({ channel, ts: statusTs, text: V3_FAIL_TEXT }).catch(() => {}); };
+        // Release the pool slot exactly once: Node can fire 'exit' after 'error', and a double
+        // done() drives the pool's active count negative.
+        let ended = false;
+        const end = () => { if (ended) return; ended = true; done(); };
         try {
           const { spawn } = require("child_process");
           const args = [path.join(__dirname, "v3Worker.js"), channel, rootTs, prompt, statusTs || "", resume || ""];
@@ -2203,17 +2207,26 @@ async function main() {
             env: { ...process.env, MIODA_USAGE_ID: usageId ? String(usageId) : "" },
             stdio: "inherit",
           });
+          // Listener bodies can throw (usage.finish hits SQLite); the slot is still released.
           child.on("exit", (code) => {
-            log(`[v3] worker exited (${code})`);
-            if (code !== 0) { if (usageId) usage.finish(usageId, { status: "error", error: `worker exited ${code}` }); failNote(); }
-            done();
+            try {
+              log(`[v3] worker exited (${code})`);
+              if (code !== 0) { if (usageId) usage.finish(usageId, { status: "error", error: `worker exited ${code}` }); failNote(); }
+            } catch (e) { log(`[v3] exit handler failed: ${e.message}`); } finally { end(); }
           });
-          child.on("error", (e) => { log(`[v3] spawn error: ${e.message}`); if (usageId) usage.finish(usageId, { status: "error", error: e.message }); failNote(); done(); });
+          child.on("error", (e) => {
+            try {
+              log(`[v3] spawn error: ${e.message}`);
+              if (usageId) usage.finish(usageId, { status: "error", error: e.message });
+              failNote();
+            } catch (e2) { log(`[v3] error handler failed: ${e2.message}`); } finally { end(); }
+          });
         } catch (e) {
-          log(`[v3] spawn failed: ${e.message}`);
-          if (usageId) usage.finish(usageId, { status: "error", error: e.message });
-          failNote();
-          done();
+          try {
+            log(`[v3] spawn failed: ${e.message}`);
+            if (usageId) usage.finish(usageId, { status: "error", error: e.message });
+            failNote();
+          } catch (e2) { log(`[v3] spawn-failure handler failed: ${e2.message}`); } finally { end(); }
         }
       }, statusTs ? { channel, ts: statusTs, base: V3_BASE } : null);
 
@@ -2282,7 +2295,8 @@ async function main() {
       await Promise.race([v3App.start(), new Promise((_, rej) => setTimeout(() => rej(new Error("start timed out after 30s")), 30000).unref())]);
       log(`V3 assistant active (concurrency ${Math.max(1, Number(process.env.V3_CONCURRENCY || 1))})`);
     } catch (e) {
-      log("V3 assistant failed to start: " + e.message);
+      if (/start timed out/.test(e.message)) log("V3 assistant start timed out after 30s (may still connect)");
+      else log("V3 assistant failed to start: " + e.message);
     }
   }
 
