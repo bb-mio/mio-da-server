@@ -117,8 +117,37 @@ test("buildReleases caps at 25 per section and notes the trim", async () => {
     const md = fs.readFileSync(out, "utf8");
     assert.match(md, /v3\.30\.0/);
     assert.doesNotMatch(md, /v3\.5\.0/);
-    assert.ok(md.trimEnd().endsWith("(older releases trimmed)"));
+    assert.ok(md.trimEnd().endsWith("(older portal releases trimmed)"));
+    assert.match(md, /\(older admin releases trimmed\)\n\n## Hub portal/);
+    assert.ok(!fs.existsSync(`${out}.tmp`));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("hub release body headings are demoted", () => {
+  const out = rel.hubReleasesSince([{ tag_name: "v1", published_at: "2026-10-23T00:00:00Z", body: "## What's Changed\n* x\n# Admin\n## Admin" }], SINCE);
+  assert.ok(out[0].includes("#### What's Changed"));
+  assert.ok(!/^##? /m.test(out[0].replace(/^### Hub portal.*\n/, "")));
+  assert.ok(!/^## /m.test(out[0]));
+});
+
+test("garbage input throws", async () => {
+  assert.throws(() => rel.changelogSince(null, SINCE), /changelog/);
+  assert.throws(() => rel.changelogSince("# Changelog\nnothing", SINCE), /changelog/);
+  assert.throws(() => rel.hubReleasesSince({ message: "rate limited" }, SINCE), /not an array/);
+});
+
+test("BREAKING CHANGES subsection is kept", () => {
+  const md = "## [2.0.0](https://x/c) (2026-10-23)\n\n### \u26A0 BREAKING CHANGES\n\n* drop v1 api\n\n### Tests\n\n* t\n";
+  const out = rel.changelogSince(md, SINCE);
+  assert.match(out[0], /#### \u26A0 Breaking changes\n\n\* drop v1 api/);
+  assert.doesNotMatch(out[0], /Tests/);
+});
+
+test("v-prefixed headings parse and bad dates are skipped", () => {
+  const md = "## v1.2.0 (2026-10-23)\n\n### Features\n\n* a\n\n## 1.1.0 (2026-13-45)\n\n### Features\n\n* b\n";
+  const out = rel.changelogSince(md, SINCE);
+  assert.equal(out.length, 1);
+  assert.match(out[0], /^### Admin v1\.2\.0 /);
 });
