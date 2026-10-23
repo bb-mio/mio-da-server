@@ -29,7 +29,9 @@ async function runV3({ channel, rootTs, prompt, statusTs = null, resume = null, 
   const secs = () => Math.round((now() - start) / 1000);
   const steps = [];
   const render = () => `🔎 *Checking V3…* _(${secs()}s)_\n${steps.slice(-3).map((s) => `• ${s}`).join("\n") || "• 📚 Reading the V3 notes…"}`;
-  const stopBeat = statusTs && every ? every(() => slack.update({ ts: statusTs, text: render() }).catch(() => {}), 12000) : null;
+  const stopRaw = statusTs && every ? every(() => slack.update({ ts: statusTs, text: render() }).catch(() => {}), 12000) : null;
+  let stopped = false;
+  const stopBeat = () => { if (stopRaw && !stopped) { stopped = true; stopRaw(); } };
   let sessionId = null;
   const opts = {
     cwd: knowledgeDir, model,
@@ -44,18 +46,25 @@ async function runV3({ channel, rootTs, prompt, statusTs = null, resume = null, 
     try {
       answer = await run(prompt, { ...opts, resume: resume || undefined });
     } catch (e) {
-      if (!resume) throw e;
+      // Retry fresh only for a lost session; never for a timeout, usage limit or auth failure.
+      const retryable = !(e.usageLimit || e.authFail || /timed out|usage limit|authenticat/i.test(String(e.message)));
+      if (!resume || !retryable) throw e;
       log(`resume failed (${e.message}); starting a fresh session`);
       store.setMeta(sessionKey(rootTs), "");
+      sessionId = null;
       answer = await run(prompt, opts);
     }
-    if (sessionId) store.setMeta(sessionKey(rootTs), sessionId);
+    stopBeat();
+    if (sessionId) {
+      try { store.setMeta(sessionKey(rootTs), sessionId); } catch (e) { log(`could not store session: ${e.message}`); }
+    }
     const body = (staleNote(knowledgeAgeDays(knowledgeDir, now())) + slackifyLinks(String(answer || "")).trim()).slice(0, 11500);
     await slack.post({ thread_ts: rootTs, text: body.slice(0, 2900), blocks: [{ type: "markdown", text: body }, feedbackBlock(rootTs)] });
     if (statusTs) await slack.update({ ts: statusTs, text: `✅ Answered in ${secs()}s` }).catch(() => {});
     usage.finish(usageId, { status: "ok", duration_ms: now() - start, model });
     return { ok: true, text: body };
   } catch (e) {
+    stopBeat();
     usage.finish(usageId, { status: "error", duration_ms: now() - start, error: e.message });
     const msg = `⚠️ I couldn't answer that right now (${String(e.message).slice(0, 120)}). Try again in a few minutes.`;
     if (statusTs) await slack.update({ ts: statusTs, text: msg }).catch(() => {});
