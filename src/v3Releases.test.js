@@ -81,3 +81,44 @@ test("buildReleases with sha skips the deployments lookup", async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("changelogSince keeps only support-relevant subsections and skips doc-only versions", () => {
+  const md = `# Changelog
+
+## [2.0.0](https://x/compare/a...b) (2026-10-23)
+
+### Features
+
+* **a:** shiny (MIO-1) ([#1](https://x/issues/1)) ([abcdef1](https://x/commit/abcdef1))
+
+### Documentation
+
+* **agents:** Codex reviews on gpt-6.1-sol (MIO-2) ([#2](https://x/issues/2))
+
+## [1.9.0](https://x/compare/a...b) (2026-10-22)
+
+### Documentation
+
+* **specs:** only docs ([#3](https://x/issues/3))
+`;
+  const out = rel.changelogSince(md, SINCE);
+  assert.equal(out.length, 1);
+  assert.match(out[0], /^### Admin v2\.0\.0 \(2026-10-23\)\n\n#### Features\n\n\* \*\*a:\*\* shiny/);
+  assert.doesNotMatch(out[0], /Codex|Documentation/);
+});
+
+test("buildReleases caps at 25 per section and notes the trim", async () => {
+  const { dir, out } = tmpOut();
+  try {
+    const cl = Array.from({ length: 30 }, (_, i) => `## [3.${30 - i}.0](https://x/c) (2026-10-23)\n\n### Features\n\n* item${30 - i}\n`).join("\n");
+    const hub = Array.from({ length: 30 }, (_, i) => ({ tag_name: `v0.${i}.0`, published_at: "2026-10-23T11:00:00Z", body: "x" }));
+    const gh = async (p) => (p.includes("CHANGELOG") ? cl : hub);
+    assert.deepStrictEqual(await rel.buildReleases({ gh, sha: "abc123def", outFile: out, now: () => NOW }), { admin: 25, portal: 25 });
+    const md = fs.readFileSync(out, "utf8");
+    assert.match(md, /v3\.30\.0/);
+    assert.doesNotMatch(md, /v3\.5\.0/);
+    assert.ok(md.trimEnd().endsWith("(older releases trimmed)"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
