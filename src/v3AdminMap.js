@@ -13,58 +13,134 @@ const FILES = {
   hubNav: "src/features/hubs/hub-nav-config.ts",
 };
 
-const stripComments = (s) => String(s).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
-
-// The text inside the first open/close pair after "<marker> … =".
-function sliceAfter(src, marker, open, close) {
-  const i = src.indexOf(marker);
-  if (i < 0) throw new Error(`admin map: "${marker}" not found`);
-  const start = src.indexOf(open, src.indexOf("=", i));
-  let depth = 0;
-  for (let j = start; j < src.length; j++) {
-    if (src[j] === open) depth++;
-    else if (src[j] === close && --depth === 0) return src.slice(start + 1, j);
+// ---- string-aware scanner (skips '…', "…" and `…` with backslash escapes) ----
+function skipString(src, i) {
+  const q = src[i];
+  for (let j = i + 1; j < src.length; j++) {
+    if (src[j] === "\\") j++;
+    else if (src[j] === q) return j + 1;
   }
-  throw new Error(`admin map: "${marker}" never closes`);
+  throw new Error("admin map: unterminated string literal");
 }
-function objects(body) {
-  const out = [];
-  let depth = 0, s = -1;
-  for (let j = 0; j < body.length; j++) {
-    if (body[j] === "{") { if (!depth) s = j; depth++; }
-    else if (body[j] === "}" && --depth === 0) out.push(body.slice(s, j + 1));
+const isQuote = (c) => c === "'" || c === '"' || c === "`";
+
+function stripComments(src) {
+  const s = String(src);
+  let out = "";
+  for (let i = 0; i < s.length;) {
+    const c = s[i];
+    if (isQuote(c)) { const j = skipString(s, i); out += s.slice(i, j); i = j; }
+    else if (c === "/" && s[i + 1] === "/") { while (i < s.length && s[i] !== "\n") i++; }
+    else if (c === "/" && s[i + 1] === "*") {
+      const j = s.indexOf("*/", i + 2);
+      if (j < 0) throw new Error("admin map: unterminated block comment");
+      out += " "; i = j + 2;
+    } else { out += c; i++; }
   }
   return out;
 }
-const str = (o, k) => { const m = o.match(new RegExp(`\\b${k}:\\s*'([^']*)'`)); return m ? m[1] : null; };
+
+const decl = (name) => new RegExp(`(?:export\\s+)?const\\s+${name}(?![\\w$])`);
+
+// The text inside the first open/close pair after "<declaration> … =".
+function sliceAfter(src, name, open, close, file) {
+  const m = decl(name).exec(src);
+  if (!m) throw new Error(`admin map: ${file}: "${name}" not found`);
+  const eq = src.indexOf("=", m.index);
+  const start = eq < 0 ? -1 : src.indexOf(open, eq);
+  if (start < 0) throw new Error(`admin map: ${file}: "${name}" has no ${open}`);
+  let depth = 0;
+  for (let j = start; j < src.length; j++) {
+    if (isQuote(src[j])) { j = skipString(src, j) - 1; continue; }
+    if (src[j] === open) depth++;
+    else if (src[j] === close && --depth === 0) return src.slice(start + 1, j);
+  }
+  throw new Error(`admin map: ${file}: "${name}" never closes`);
+}
+
+// Top-level comma-separated elements of an array body, trimmed, empties dropped.
+function elements(body) {
+  const out = [];
+  let depth = 0, from = 0;
+  for (let j = 0; j < body.length; j++) {
+    const c = body[j];
+    if (isQuote(c)) { j = skipString(body, j) - 1; continue; }
+    if (c === "{" || c === "[" || c === "(") depth++;
+    else if (c === "}" || c === "]" || c === ")") depth--;
+    else if (c === "," && depth === 0) { out.push(body.slice(from, j)); from = j + 1; }
+  }
+  out.push(body.slice(from));
+  return out.map((e) => e.trim()).filter(Boolean);
+}
+function objects(body, file, what) {
+  return elements(body).map((e) => {
+    if (e[0] !== "{") throw new Error(`admin map: ${file}: ${what} has a non-object element: ${e.slice(0, 40)}`);
+    return e;
+  });
+}
+
+const unesc = (v) => v.replace(/\\(.)/g, "$1");
+const str = (o, k) => {
+  const m = o.match(new RegExp(`\\b${k}:\\s*(?:'((?:[^'\\\\]|\\\\.)*)'|"((?:[^"\\\\]|\\\\.)*)"|`+"`((?:[^`\\\\$]|\\\\.)*)`"+`)`));
+  return m ? unesc(m[1] ?? m[2] ?? m[3]) : null;
+};
 const bool = (o, k) => { const m = o.match(new RegExp(`\\b${k}:\\s*(true|false)\\b`)); return m ? m[1] === "true" : null; };
 const flags = (body) => Object.fromEntries([...body.matchAll(/(\w+):\s*(true|false)\b/g)].map((m) => [m[1], m[2] === "true"]));
 
+function build(o, file, what, strs, bools, optionalStr = []) {
+  const r = {};
+  for (const k of strs) {
+    r[k] = str(o, k);
+    if (r[k] === null && !optionalStr.includes(k)) throw new Error(`admin map: ${file}: ${what} is missing string field "${k}": ${o.slice(0, 60).replace(/\s+/g, " ")}`);
+  }
+  for (const k of bools) {
+    r[k] = bool(o, k);
+    if (r[k] === null) throw new Error(`admin map: ${file}: ${what} needs a literal true/false "${k}": ${o.slice(0, 60).replace(/\s+/g, " ")}`);
+  }
+  return r;
+}
+function needFlags(f, keys, file, what) {
+  for (const k of keys) if (typeof f[k] !== "boolean") throw new Error(`admin map: ${file}: ${what} is missing "${k}"`);
+  return f;
+}
+
 function parseAreas(src) {
+  const f = FILES.areas;
   const s = stripComments(src);
-  const hold = s.match(/HOLD_SEQUENCE_DELIVERY_IN_PRODUCTION\s*=\s*(true|false)/);
+  const hold = s.match(/HOLD_SEQUENCE_DELIVERY_IN_PRODUCTION\s*(?::\s*\w+\s*)?=\s*(true|false)\b/);
+  if (!hold) throw new Error(`admin map: ${f}: HOLD_SEQUENCE_DELIVERY_IN_PRODUCTION not found`);
   return {
-    platform: objects(sliceAfter(s, "export const platformAreas", "[", "]")).map((o) => ({ id: str(o, "id"), label: str(o, "label"), path: str(o, "path"), enabled: bool(o, "enabled") })),
-    hub: objects(sliceAfter(s, "export const hubAreas", "[", "]")).map((o) => ({ id: str(o, "id"), label: str(o, "label"), segment: str(o, "segment"), group: str(o, "group"), enabled: bool(o, "enabled") })),
-    subFlags: flags(sliceAfter(s, "export const areaSubFlags", "{", "}")),
-    platformSubFlags: flags(sliceAfter(s, "export const platformSubFlags", "{", "}")),
-    sequenceDeliveryHeld: hold ? hold[1] === "true" : null,
+    platform: objects(sliceAfter(s, "platformAreas", "[", "]", f), f, "platformAreas").map((o) => build(o, f, "platform area", ["id", "label", "path"], ["enabled"])),
+    hub: objects(sliceAfter(s, "hubAreas", "[", "]", f), f, "hubAreas").map((o) => build(o, f, "hub area", ["id", "label", "segment", "group"], ["enabled"])),
+    subFlags: needFlags(flags(sliceAfter(s, "areaSubFlags", "{", "}", f)), ["settingsV2"], f, "areaSubFlags"),
+    platformSubFlags: needFlags(flags(sliceAfter(s, "platformSubFlags", "{", "}", f)), ["accountV2", "libraryV2"], f, "platformSubFlags"),
+    sequenceDeliveryHeld: hold[1] === "true",
   };
 }
 
 function parseAccount(src) {
+  const f = FILES.account;
   const s = stripComments(src);
-  const body = sliceAfter(s, "export const ACCOUNT_SECTIONS", "[", "]");
-  const refs = [...body.matchAll(/^\s*([A-Z][A-Z0-9_]+)\s*,?\s*$/gm)].map((m) => `{${sliceAfter(s, `const ${m[1]}`, "{", "}")}}`);
-  return [...refs, ...objects(body)].map((o) => ({ id: str(o, "id"), label: str(o, "label"), to: str(o, "to"), sub: str(o, "sub") }));
+  const body = sliceAfter(s, "ACCOUNT_SECTIONS", "[", "]", f);
+  const objs = elements(body).map((e) => {
+    if (e[0] === "{") return e;
+    if (/^[A-Z][A-Z0-9_]*$/.test(e)) return `{${sliceAfter(s, e, "{", "}", f)}}`;
+    throw new Error(`admin map: ${f}: ACCOUNT_SECTIONS has an element I cannot resolve: ${e.slice(0, 40)}`);
+  });
+  const out = objs.map((o) => build(o, f, "account section", ["id", "label", "to", "sub"], [], ["sub"]));
+  if (!out.length) throw new Error(`admin map: ${f}: no account sections parsed`);
+  return out;
 }
 
 function parseSettingsPages(src) {
-  return objects(sliceAfter(stripComments(src), "const SETTINGS_PAGES", "[", "]")).map((o) => ({ id: str(o, "id"), label: str(o, "label") }));
+  const f = FILES.hubNav;
+  const out = objects(sliceAfter(stripComments(src), "SETTINGS_PAGES", "[", "]", f), f, "SETTINGS_PAGES").map((o) => build(o, f, "settings page", ["id", "label"], []));
+  if (!out.length) throw new Error(`admin map: ${f}: no settings pages parsed`);
+  return out;
 }
 
 function renderAdminMap({ areas, account, settingsPages, sha, generatedAt }) {
-  const on = (b) => (b === true ? "✅ live" : b === false ? "⛔ off in prod" : "❓ unknown");
+  const on = (b) => (b ? "✅ live" : "⛔ off in prod");
   const L = [
     "# V3 admin map (PROD)", "",
     `Generated ${generatedAt} from ${REPO} @ ${sha} (the Production deployment). Prod ignores dev overrides, so this is what users see at https://app.member.dev. Use these labels for click paths.`, "",
@@ -79,8 +155,7 @@ function renderAdminMap({ areas, account, settingsPages, sha, generatedAt }) {
   L.push("", "## Hub Settings", "");
   const v2 = areas.subFlags.settingsV2;
   if (v2 === false) L.push(`⛔ **The new Settings page (settingsV2) is OFF in prod.** Hub → Settings opens the single **General settings** form. These sections in docs/guides/admin-hub-settings.md do NOT exist in the prod admin yet: ${settingsPages.map((p) => `**${p.label}**`).join(", ")}.`);
-  else if (v2 === true) L.push("Hub → Settings has these sections:", ...settingsPages.map((p) => `- ${p.label} (\`/hubs/{hubId}/${p.id}\`)`));
-  else L.push("❓ settingsV2 state unknown.");
+  else L.push("Hub → Settings has these sections:", ...settingsPages.map((p) => `- ${p.label} (\`/hubs/{hubId}/${p.id}\`)`));
   if (areas.sequenceDeliveryHeld === true) {
     L.push("", "## Holds", "", "⛔ **Sequence delivery is held in prod** (MIO-5018): the controls that start sequence emails (Activate, Resume, Add someone, Enroll in sequence) are disabled with \"Sequence delivery is temporarily unavailable. You can keep managing drafts.\"");
   }
@@ -103,10 +178,16 @@ function makeGh({ token = process.env.GITHUB_TOKEN, fetchImpl = fetch, sleep } =
   }, retry);
 }
 
+// The newest Production deployment whose latest status is "success".
 async function prodSha(gh) {
-  const deps = await gh(`/repos/${REPO}/deployments?environment=Production&per_page=1`);
-  if (!Array.isArray(deps) || !deps[0] || !deps[0].sha) throw new Error("no Production deployment found");
-  return deps[0].sha;
+  const deps = await gh(`/repos/${REPO}/deployments?environment=Production&per_page=5`);
+  if (!Array.isArray(deps) || !deps.length) throw new Error("no Production deployment found");
+  for (const d of deps) {
+    if (!d || !d.sha || d.id === undefined) continue;
+    const st = await gh(`/repos/${REPO}/deployments/${d.id}/statuses?per_page=1`);
+    if (Array.isArray(st) && st[0] && st[0].state === "success") return d.sha;
+  }
+  throw new Error("no successful Production deployment among the latest 5");
 }
 
 async function buildAdminMap({ gh, outFile, now = Date.now }) {

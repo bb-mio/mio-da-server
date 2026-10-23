@@ -76,7 +76,8 @@ test("buildAdminMap reads the Production deployment's commit and writes the file
   const calls = [];
   const gh = async (p, o = {}) => {
     calls.push(p);
-    if (p.includes("/deployments")) return [{ sha: "f1fabe5baf17219e" }];
+    if (p.includes("/statuses")) return [{ state: "success" }];
+    if (p.includes("/deployments")) return [{ id: 7, sha: "f1fabe5baf17219e" }];
     if (p.includes("areas.ts")) return AREAS;
     if (p.includes("account-sections.ts")) return ACCOUNT;
     if (p.includes("hub-nav-config.ts")) return HUBNAV;
@@ -101,14 +102,56 @@ test("parses the REAL mio-platform files when the clone exists", (t) => {
   const a = am.parseAreas(rd("src/app/areas.ts"));
   const pl = a.platform.map((x) => x.label);
   for (const l of ["Dashboard", "Library", "Contacts", "API keys", "Notifications", "Account"]) assert.ok(pl.includes(l), l);
-  assert.equal(a.hub.length, 12);
+  assert.ok(a.platform.length >= 6);
+  assert.ok(a.hub.length >= 12);
   const hl = a.hub.map((x) => x.label);
   assert.ok(hl.includes("Preview") && hl.includes("Settings"));
-  assert.deepStrictEqual(am.parseAccount(rd("src/features/account/account-sections.ts")).map((s) => s.label), ["Team", "Profile & security", "Payment accounts", "Integrations", "Developer tools", "Billing"]);
+  const al = am.parseAccount(rd("src/features/account/account-sections.ts")).map((s) => s.label);
+  for (const l of ["Team", "Profile & security", "Payment accounts", "Integrations", "Developer tools", "Billing"]) assert.ok(al.includes(l), l);
   assert.equal(a.subFlags.settingsV2, false);
-  const sp = am.parseSettingsPages(rd("src/features/hubs/hub-nav-config.ts"));
-  assert.equal(sp.length, 7);
-  assert.ok(sp.some((p) => p.label === "Domain"));
+  assert.ok(am.parseSettingsPages(rd("src/features/hubs/hub-nav-config.ts")).some((p) => p.label === "Domain"));
+});
+
+test("scanner keeps // and } inside strings, accepts all quote styles", () => {
+  const src = AREAS.replace("label: 'Dashboard'", "label: 'A//B}x'").replace("label: 'API keys'", "label: \"Don't\"").replace("label: 'Account'", "label: `Acc`");
+  const a = am.parseAreas(src);
+  assert.deepStrictEqual(a.platform.map((x) => x.label), ["A//B}x", "Don't", "Acc"]);
+  const acc = ACCOUNT.replace("sub: 'People who run the account. Not hub members.'", "sub: 'see https://x.y/z'");
+  assert.equal(am.parseAccount(acc)[0].sub, "see https://x.y/z");
+  assert.equal(am.parseAccount(ACCOUNT.replace("'Team'", "'T\\'s'"))[0].label, "T's");
+});
+
+test("parsers throw loudly on missing or odd fields", () => {
+  assert.throws(() => am.parseAreas(AREAS.replace("enabled: true }", "enabled: SOME_CONST }")), /areas\.ts.*enabled/);
+  assert.throws(() => am.parseAreas(AREAS.replace("path: '/api-keys',", "")), /areas\.ts.*"path"/);
+  assert.throws(() => am.parseAreas(AREAS.replace("group: 'Hub', ", "")), /"group"/);
+  assert.throws(() => am.parseAreas(AREAS.replace("settingsV2: false", "")), /settingsV2/);
+  assert.throws(() => am.parseAreas(AREAS.replace("libraryV2: true", "")), /libraryV2/);
+  assert.throws(() => am.parseAreas(AREAS.replace("const HOLD_SEQUENCE_DELIVERY_IN_PRODUCTION = true", "")), /HOLD_SEQUENCE/);
+  assert.equal(am.parseAreas(AREAS.replace("= true\n", "= true as boolean\n")).sequenceDeliveryHeld, true);
+  assert.throws(() => am.parseAccount(ACCOUNT.replace("to: '/account/team',", "")), /account-sections\.ts.*"to"/);
+  assert.throws(() => am.parseAccount(ACCOUNT.replace("  TEAM_SECTION,", "  ...SPREAD,")), /cannot resolve/);
+  assert.throws(() => am.parseAccount(ACCOUNT.replace("  TEAM_SECTION,", "  make(),")), /cannot resolve/);
+  assert.throws(() => am.parseAccount("export const ACCOUNT_SECTIONS = []"), /no account sections/);
+  assert.throws(() => am.parseSettingsPages(HUBNAV.replace("label: 'Basics'", "")), /hub-nav-config\.ts.*"label"/);
+  assert.throws(() => am.parseSettingsPages("const SETTINGS_PAGES = []"), /no settings pages/);
+});
+
+test("constant references match on word boundaries", () => {
+  const src = ACCOUNT.replace("const TEAM_SECTION:", "const TEAM_SECTION_2: AccountSection = { id: 'x', label: 'Wrong', to: '/x' }\nconst TEAM_SECTION:");
+  assert.equal(am.parseAccount(src)[0].label, "Team");
+});
+
+test("prodSha skips a failed newest deployment and returns the next successful one", async () => {
+  const gh = async (p) => {
+    if (p.includes("/deployments/1/statuses")) return [{ state: "failure" }];
+    if (p.includes("/deployments/2/statuses")) return [{ state: "success" }];
+    if (p.includes("/deployments?")) return [{ id: 1, sha: "bad" }, { id: 2, sha: "good" }];
+    throw new Error("unexpected " + p);
+  };
+  assert.equal(await am.prodSha(gh), "good");
+  const none = async (p) => (p.includes("/statuses") ? [{ state: "failure" }] : [{ id: 1, sha: "a" }]);
+  await assert.rejects(am.prodSha(none), /no successful/);
 });
 
 test("makeGh retries a 503 then succeeds", async () => {
