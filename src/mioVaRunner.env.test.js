@@ -12,16 +12,23 @@ test("filterEnv: keeps exact names and * prefixes, drops the rest", () => {
   assert.deepStrictEqual(out, { PATH: "/bin", LC_ALL: "C", LC_CTYPE: "UTF-8" });
 });
 
-test("buildSpawnEnv without envAllow keeps every credential (the DA path is unchanged)", () => {
+// The egress guard is a no-op when EGRESS_DISABLE=1; pin it off so tests ignore the ambient env.
+function withEgressOn(fn) {
+  const saved = process.env.EGRESS_DISABLE;
+  delete process.env.EGRESS_DISABLE;
+  try { return fn(); } finally { if (saved === undefined) delete process.env.EGRESS_DISABLE; else process.env.EGRESS_DISABLE = saved; }
+}
+
+test("buildSpawnEnv without envAllow keeps every credential (the DA path is unchanged)", () => withEgressOn(() => {
   const e = buildSpawnEnv({ thinkTokens: 1000, base: { PATH: "/bin", MIO_BEARER_TOKEN: "x", HUBSPOT_TOKEN: "y" } });
   assert.equal(e.MIO_BEARER_TOKEN, "x");
   assert.equal(e.HUBSPOT_TOKEN, "y");
   assert.equal(e.MAX_THINKING_TOKENS, "1000");
   assert.match(e.PATH, /da-shims/);
   assert.ok(e.HTTPS_PROXY, "egress proxy still applied");
-});
+}));
 
-test("buildSpawnEnv with an allowlist drops V2 credentials, keeps CLI + egress vars", () => {
+test("buildSpawnEnv with an allowlist drops V2 credentials, keeps CLI + egress vars", () => withEgressOn(() => {
   const e = buildSpawnEnv({
     thinkTokens: 1000,
     base: { PATH: "/bin", MIO_BEARER_TOKEN: "x", HUBSPOT_TOKEN: "y" },
@@ -31,6 +38,13 @@ test("buildSpawnEnv with an allowlist drops V2 credentials, keeps CLI + egress v
   assert.equal(e.HUBSPOT_TOKEN, undefined);
   assert.ok(e.PATH && e.HOME && e.HTTPS_PROXY && e.NODE_OPTIONS);
   assert.equal(e.MAX_THINKING_TOKENS, "1000");
+}));
+
+test("filterEnv fails closed: non-array allowlist or bare * throws", () => {
+  const env = { PATH: "/bin", MIO_BEARER_TOKEN: "x" };
+  assert.throws(() => filterEnv(env, "PATH"), TypeError);
+  assert.throws(() => filterEnv(env, null), TypeError);
+  assert.throws(() => filterEnv(env, ["*"]), TypeError);
 });
 
 test("wantsLlmFallback: llmFallback:false skips Gemini/Ollama; default keeps it", () => {

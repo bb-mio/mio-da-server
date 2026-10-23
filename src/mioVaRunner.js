@@ -508,9 +508,15 @@ function killTree(child) {
 
 // Env allowlist for a scoped spawn (the V3 assistant). Entries are exact names or a
 // prefix ending in "*". It runs LAST, after auth + egress set their vars, so an
-// allowlist must name those too. No allowlist = the full env (the DA path).
+// allowlist must name those too. No allowlist (undefined) = the full env (the DA path).
+// It fails closed: a non-array allowlist or a bare "*" throws rather than allowing all.
+// For claude to still work a scoped allowlist must include: PATH, HOME,
+// MAX_THINKING_TOKENS, CLAUDE_CODE_OAUTH_TOKEN (primary auth), CLAUDE_CONFIG_DIR (the
+// backup account), the proxy/CA vars and NODE_OPTIONS (the egress guard).
 function filterEnv(env, allow) {
-  if (!Array.isArray(allow)) return env;
+  if (allow === undefined) return env;
+  if (!Array.isArray(allow)) throw new TypeError("envAllow must be an array of names");
+  if (allow.some((a) => a === "*")) throw new TypeError('envAllow: a bare "*" would allow everything');
   const exact = new Set(allow.filter((a) => !a.endsWith("*")));
   const prefixes = allow.filter((a) => a.endsWith("*")).map((a) => a.slice(0, -1));
   const out = {};
@@ -698,6 +704,7 @@ async function runMioVaRaw(promptString, opts = {}) {
   // is set. The backup dir has its own file credential, isolated from the primary. A primary session id can't resume in another account, so
   // resume is dropped for the backup attempt.
   const BACKUP_DIR = process.env.CLAUDE_BACKUP_CONFIG_DIR;
+  // llmFallback deliberately does not gate this: the backup is the same model reading the same folder.
   if (opts.noFallback !== true && BACKUP_DIR && fallback.isApiOutage(lastErr)) {
     console.log(new Date().toISOString(), `[mioda] primary claude limited — trying BACKUP account (brandon.b, sonnet/xhigh)`);
     if (opts.onProgress) { try { opts.onProgress("🔁 Primary Claude limited — switching to backup account…"); } catch {} }
