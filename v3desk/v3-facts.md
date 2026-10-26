@@ -60,7 +60,7 @@ Sources are written in brackets:
   - New recordings arrive about 5 to 10 minutes after Zoom finishes them. V3 checks Zoom every 5 minutes, because Zoom's webhooks never arrived [MIO-5336, S 10-21].
   - It looks back 2 days, and only takes recordings that started after the connection was made.
   - A recording deleted in V3 never comes back on its own; manual import still works.
-  - Files are dated by import time, not the meeting date [MIO-5965].
+  - Files now keep the Zoom meeting's start time as the recorded date, not import time (MIO-5965, Deployed 2026-10-26). Check the admin to confirm dates show correctly.
   - Auto-import pauses when storage is full; the Integrations card says so [MIO-5167].
   - The download limit is 5 GB per recording.
 - **Moving from V2:** engineering can copy a team's V2 Zoom connection at cut-over, so the owner doesn't reconnect [MIO-5780, on prod 10-22]. It's run per team by an operator, not automatically.
