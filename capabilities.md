@@ -103,6 +103,11 @@ couldn't view it, say "not verified" and keep it out of the customer reply.
   `hub_products[].prices[].hidden` (1 = hidden, 0/null = shown). `hubs/{hub}/prices` does NOT carry it
   (`can_purchase: true` there means nothing about display). Read the flag AND look at the page.
   Diana Mascari's hub 62576 had it hidden already; the DA told her to hide it anyway.
+- **A paid hub's sign-up order** (its `/register` page): email ("Account details") → "Select your plan" →
+  payment → a magic link by email → they set up their profile and **password**. The password comes AFTER
+  payment (Brandon, 2026-10-26; the page itself says "we'll send a magic link to set up your profile and
+  password"). The DA told Diana "enter your test email and create a password, then choose your plan":
+  wrong order, written without looking. Steps for any flow come from the pages you viewed, in their order.
 - **A member the owner adds from Members** (Add/Invite) is put on the default free tier, hidden or not,
   and never sees a payment step: Loki logs `Assigned audience to default free tier {"audience_id":…,
   "hub_id":…,"price_id":…}`. An owner testing their paywall that way will "get in free". The real test is
