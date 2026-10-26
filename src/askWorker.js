@@ -323,10 +323,13 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
       // step with draft.js by hand — the three loops mirror it; consolidate into
       // one screenshot.js helper if a third caller ever needs them.)
       const path = require("path"), fs = require("fs");
-      const { extractPreviewUrls, extractClickShots, extractImpersonations, mintMagicLink, captureUrl } = require("./screenshot");
+      const { planShots, extractImpersonations, mintMagicLink, captureUrl } = require("./screenshot");
       const tmp = (n) => path.join(require("os").tmpdir(), `shot-ask-${process.pid}-${n}.png`);
       let n = 0;
-      const previews = extractPreviewUrls(answer), clicks = extractClickShots(answer), imps = extractImpersonations(answer);
+      // Hub ids are resolved to the hub's live address; requests that can't run come back as notes.
+      const planned = await planShots(answer).catch((e) => ({ previews: [], clicks: [], notes: [`📸 Couldn't read the capture requests: ${e.message}`] }));
+      const previews = planned.previews, clicks = planned.clicks, imps = extractImpersonations(answer);
+      for (const note of planned.notes) { log(note); await slack.post({ thread_ts, text: note }).catch(() => {}); }
       // Zapier builds (zapBrowser.js): the DA screenshots each step it built and tested
       // and lists them as ZAP_SHOT lines; only files zapBrowser wrote are uploaded.
       const zapShots = require("./zapBrowser").extractZapShots(answer);

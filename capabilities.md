@@ -84,6 +84,30 @@ finds nothing and is the WRONG check. Query the account's subscription entitleme
 answerable from Chargebee entitlements — do NOT claim "Player V2 isn't a Chargebee thing" or "you can only
 check it empirically." (Confirmed 2026-08-26 — the DA wrongly told a human the opposite.)
 
+### What members and visitors see: look, never assume (Brandon, 2026-10-26)
+A claim about what someone SEES (a price on the plan step, a page, a menu item, a button, a section)
+comes from viewing it as them during the run, then reading the image. Never from data fields. If you
+couldn't view it, say "not verified" and keep it out of the customer reply.
+- **The hub's address, any team:** `node src/hubUrl.js <hub id|hash>`, read from the hub record (owner-read
+  `hubs/{hub}`): `domain` (custom domain) → `custom_subdomain_url` (e.g. composerscircle.membership.io) →
+  `subdomain_url` (hub-xxxx.membership.io). Nova's hub page shows only `domain`, which is why it looked
+  unknowable. It never is.
+- **A visitor's view (logged out):** `node src/screenshot.js --hub <id|hash> --path /register <out.png>`, or
+  `HUB_SHOT: hub=<id|hash> path=/register` in the answer for the agent. **A member's view:**
+  `impersonate-view.mjs`. A capture line in the answer runs after you've answered: it's for the agent,
+  not your verification.
+- **The default free tier.** Every hub has a free price the platform creates (`is_default_free_tier: true`,
+  `can_delete: false`, e.g. "Free Access - <hub>"). It **shows on the register page's Select Your Plan step
+  until the owner hides it**: Payments > Pricing > Customize in Editor > the eye icon next to the free
+  price > Hidden. It can't be deleted. Whether it's hidden is on the hub record (owner-read `hubs/{hub}`):
+  `hub_products[].prices[].hidden` (1 = hidden, 0/null = shown). `hubs/{hub}/prices` does NOT carry it
+  (`can_purchase: true` there means nothing about display). Read the flag AND look at the page.
+  Diana Mascari's hub 62576 had it hidden already; the DA told her to hide it anyway.
+- **A member the owner adds from Members** (Add/Invite) is put on the default free tier, hidden or not,
+  and never sees a payment step: Loki logs `Assigned audience to default free tier {"audience_id":…,
+  "hub_id":…,"price_id":…}`. An owner testing their paywall that way will "get in free". The real test is
+  the register page in a private window.
+
 ### Cancellation / refund / "I was still charged" disputes — the methodology that avoids a false close
 The expensive mistake here is concluding "no cancellation history" from the current ticket alone and closing
 on an unhappy customer (the Vicki case, Aug 2026). Do ALL of this before answering:

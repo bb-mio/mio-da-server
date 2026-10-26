@@ -3,7 +3,7 @@
 // competes with the server's Socket Mode / poll event loop.
 
 const { runMioVaForTicket, extractReply, stripMarkdown, humanizeReply } = require("./mioVaRunner");
-const { extractPreviewUrls, extractClickShots, extractImpersonations, mintMagicLink, captureUrl } = require("./screenshot");
+const { planShots, extractImpersonations, mintMagicLink, captureUrl } = require("./screenshot");
 const shots = require("./shots");
 const { slackifyLinks, quoteSections } = require("./format");
 const { createEvidenceLog } = require("./evidence");
@@ -126,9 +126,12 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
     if (process.env.MIOVA_SCREENSHOTS !== "0") {
       const tmp = (n) => require("path").join(require("os").tmpdir(), `shot-${ticket.id}-${n}.png`);
       let n = 0;
+      // Hub ids resolved to the hub's live address; a request that can't run is said, not dropped.
+      const planned = await planShots(draft).catch((e) => ({ previews: [], clicks: [], notes: [`📸 Couldn't read the capture requests: ${e.message}`] }));
+      for (const note of planned.notes) { log(note); await slack.post({ thread_ts, text: note }).catch(() => {}); }
 
       // 1. plain preview screenshots (build proof / visual state)
-      for (const url of extractPreviewUrls(draft)) {
+      for (const url of planned.previews) {
         const out = tmp(n++);
         try {
           await captureUrl(url, out);
@@ -142,7 +145,7 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
       }
 
       // 2. click-through: click an element, report where it actually navigates
-      for (const cs of extractClickShots(draft)) {
+      for (const cs of planned.clicks) {
         const out = tmp(n++);
         try {
           const r = await captureUrl(cs.url, out, { click: cs.click });

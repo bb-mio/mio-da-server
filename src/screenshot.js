@@ -10,9 +10,21 @@ const MIO_HOST = "https://app.membership.io";
 // paywall — screenshotting one only yields the login/payment page. Drop those.
 const PAID_HUB_HOST = process.env.MIOVA_PAID_HUB_HOST || "hub-q6xzkr1jxm.membership.io";
 
+// A hub's page on membership.io: any <name>.membership.io that isn't one of our own sites. Hubs use
+// hub-xxxx.membership.io AND custom subdomains (composerscircle.membership.io); only the first
+// was recognized until 2026-10-26, so a shot of a custom-subdomain hub was silently dropped.
+const OUR_SITES = /^(?:app|help|www|api|status|blog|docs|cdn|assets)\.membership\.io$/i;
+function isHubUrl(u) {
+  try { const h = new URL(u).host; return /^[a-z0-9-]+\.membership\.io$/i.test(h) && !OUR_SITES.test(h); } catch { return false; }
+}
+const trimUrl = (u) => String(u).replace(/[.,;]+$/, "");
+
 function extractPreviewUrls(text, max = 3) {
-  const re = /https?:\/\/hub-[a-z0-9]+\.membership\.io[^\s)\]>"'`]*/gi;
-  const found = (String(text).match(re) || []).map((u) => u.replace(/[.,;]+$/, ""));
+  const s = String(text || "");
+  const found = [];
+  // An explicit "PLAIN SHOT: <url>" line can be any host: a hub on its own custom domain.
+  for (const m of s.matchAll(/PLAIN SHOT:\s*<?(https?:\/\/[^\s>|`"')\]]+)/gi)) found.push(trimUrl(m[1]));
+  for (const m of s.matchAll(/https?:\/\/[a-z0-9-]+\.membership\.io[^\s)\]>"'`|]*/gi)) if (isHubUrl(m[0])) found.push(trimUrl(m[0]));
   // exclude URLs that are consumed by a click/impersonate directive (shot separately)
   const directiveUrls = new Set([
     ...extractClickShots(text, 9).map((d) => d.url),
@@ -34,13 +46,55 @@ function extractLogin(text) {
 
 // CLICK-THROUGH directive (guest pages — answers "does this button go to the right place?"):
 //   SHOT_CLICK: https://hub-xxxx.membership.io/register >> Join Now
+// Any host is accepted here (it's an explicit request): a hub on a custom domain included.
 function extractClickShots(text, max = 3) {
-  const re = /SHOT_CLICK:\s*(https?:\/\/hub-[a-z0-9]+\.membership\.io\S*)\s*>>\s*([^\n]+)/gi;
+  const re = /SHOT_CLICK:\s*<?(https?:\/\/[^\s>|]+)(?:\|[^>]*)?>?\s*>>\s*([^\n]+)/gi;
   const out = []; let m;
   while ((m = re.exec(String(text || ""))) && out.length < max) {
-    out.push({ url: m[1].trim().replace(/[.,;]+$/, ""), click: m[2].trim().replace(/[`*"]/g, "") });
+    out.push({ url: trimUrl(m[1].trim()), click: m[2].trim().replace(/[`*"]/g, "") });
   }
   return out;
+}
+
+// BY HUB ID — the address is resolved from the hub record (src/hubUrl.js), so the DA never needs
+// the customer to paste a link:
+//   HUB_SHOT: hub=<id|hash> [path=/register]
+//   SHOT_CLICK: hub=<id|hash> [path=/register] >> Join Now
+function extractHubShots(text, max = 3) {
+  const out = [];
+  const s = String(text || "");
+  for (const m of s.matchAll(/HUB_SHOT:\s*hub=([A-Za-z0-9]+)(?:\s+path=(\S+))?/gi)) out.push({ hub: m[1], path: (m[2] || "").replace(/[`*]/g, ""), click: null });
+  for (const m of s.matchAll(/SHOT_CLICK:\s*hub=([A-Za-z0-9]+)(?:\s+path=(\S+))?\s*>>\s*([^\n]+)/gi)) out.push({ hub: m[1], path: (m[2] || "").replace(/[`*]/g, ""), click: m[3].trim().replace(/[`*"]/g, "") });
+  return out.slice(0, max);
+}
+
+// Every capture the answer asks for, with hub ids resolved to their live address, plus a note for
+// each request that can't run, so the thread (and the agent) know it didn't happen instead of the
+// request vanishing. → { previews: [url], clicks: [{ url, click }], notes: [text] }
+async function planShots(text, { resolveHub = (h) => require("./hubUrl").resolve(h) } = {}) {
+  const s = String(text || "");
+  const previews = extractPreviewUrls(s);
+  const clicks = extractClickShots(s);
+  const notes = [];
+  for (const h of extractHubShots(s)) {
+    try {
+      const r = await resolveHub(h.hub);
+      const url = require("./hubUrl").pageUrl(r.url, h.path);
+      if (h.click) clicks.push({ url, click: h.click }); else if (!previews.includes(url)) previews.push(url);
+    } catch (e) {
+      notes.push(`📸 Couldn't find the address of hub ${h.hub}${h.path ? ` (${h.path})` : ""}: ${String(e.message).slice(0, 140)}`);
+    }
+  }
+  // A capture request in a shape none of the above reads (no URL, a typo): say so.
+  const taken = [...previews, ...clicks.map((c) => c.url)];
+  for (const m of s.matchAll(/^[ \t>*•-]*(PLAIN SHOT|SHOT_CLICK|HUB_SHOT):?[^\n]*$/gim)) {
+    const line = m[0].trim();
+    const url = (line.match(/https?:\/\/[^\s>|`"')\]]+/) || [])[0];
+    const byHub = /hub=[A-Za-z0-9]+/i.test(line);
+    if (byHub || (url && taken.includes(trimUrl(url)))) continue;
+    notes.push(`📸 Couldn't run this capture (no address it could use): ${line.slice(0, 160)}`);
+  }
+  return { previews, clicks, notes };
 }
 
 // IMPERSONATE directive (view AS a member, no password):
@@ -136,21 +190,29 @@ async function captureUrl(url, outPath, { timeoutMs = 30000, login, click, sessi
   }
 }
 
-module.exports = { extractPreviewUrls, extractLogin, extractClickShots, extractImpersonations, mintMagicLink, captureUrl };
+module.exports = { extractPreviewUrls, extractLogin, extractClickShots, extractHubShots, planShots, isHubUrl, extractImpersonations, mintMagicLink, captureUrl };
 
 // CLI for the DA: one page on a chosen engine, e.g. a Safari-only or iPhone-only problem.
 //   node src/screenshot.js <url> <out.png> [--engine webkit|firefox|chromium] [--device "iPhone 15"|iphone|ipad|android]
 //        [--login <email> <password>] [--click "Button label"]
+//   node src/screenshot.js --hub <id|hash> [--path /register] <out.png> [...same options]
+// --hub resolves the hub's live address from its record (src/hubUrl.js): custom domain, custom
+// subdomain or hub-xxxx, whichever members use. A logged-out page is what a VISITOR sees; for
+// what a member sees use impersonate-view.mjs.
 // --login is for test accounts we made (never a customer's password): it fills the page's
 // sign-in form, submits, and comes back to the url.
 if (require.main === module) {
   const a = process.argv.slice(2);
   const opt = (k) => { const i = a.indexOf(`--${k}`); return i >= 0 ? a[i + 1] : undefined; };
   const li = a.indexOf("--login");
-  const [url, out] = a.filter((x, i) => !x.startsWith("--") && !(i > 0 && a[i - 1].startsWith("--")) && !(li >= 0 && i === li + 2));
-  if (!url || !out) { console.error('usage: node src/screenshot.js <url> <out.png> [--engine webkit|firefox|chromium] [--device "iPhone 15"] [--login <email> <password>] [--click "Label"]'); process.exit(2); }
+  const pos = a.filter((x, i) => !x.startsWith("--") && !(i > 0 && a[i - 1].startsWith("--")) && !(li >= 0 && i === li + 2));
+  const hub = opt("hub");
+  const usage = 'usage: node src/screenshot.js <url> <out.png> | --hub <id|hash> [--path /register] <out.png>  [--engine webkit|firefox|chromium] [--device "iPhone 15"] [--login <email> <password>] [--click "Label"]';
+  const out = hub ? pos[0] : pos[1];
+  if (!out || (!hub && !pos[0])) { console.error(usage); process.exit(2); }
   const login = li >= 0 ? { email: a[li + 1], password: a[li + 2] } : undefined;
-  captureUrl(url, out, { engine: opt("engine"), device: opt("device"), login, click: opt("click") })
-    .then((r) => { console.log(`${require("./browsers").label(r)}: ${out}${r.landedUrl ? ` | clicked → ${r.landedUrl}` : ""}`); process.exit(0); })
+  (hub ? require("./hubUrl").resolve(hub).then((r) => require("./hubUrl").pageUrl(r.url, opt("path"))) : Promise.resolve(pos[0]))
+    .then((url) => captureUrl(url, out, { engine: opt("engine"), device: opt("device"), login, click: opt("click") }).then((r) => ({ r, url })))
+    .then(({ r, url }) => { console.log(`${require("./browsers").label(r)}: ${url} → ${out}${r.landedUrl ? ` | clicked → ${r.landedUrl}` : ""}`); process.exit(0); })
     .catch((e) => { console.error(`screenshot failed: ${e.message.split("\n")[0]}`); process.exit(1); });
 }
