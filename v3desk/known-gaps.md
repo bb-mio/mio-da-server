@@ -11,7 +11,7 @@ These are things support will run into, with the Jira ticket (MIO- prefix) so a 
 | MIO-5251 | Trial start and end dates don't appear on V3 subscriptions. | Open | Check the trial dates in Stripe. |
 | MIO-5964 | A product the creator took off sale can still be bought at checkout. | Fix in QA (High) | Refund and remove access by hand if it happens. |
 | MIO-5260 | A buyer with two checkout tabs open can pay for two subscriptions on the same hub. | Fix held for review | Refund the duplicate. |
-| MIO-5966 | Zoom auto-import can't be turned off for a connection; every new cloud recording is imported. | Planned | Delete unwanted recordings from the Library. Deleted ones don't come back. |
+| MIO-5966 | Zoom auto-import can't be turned off for a connection; every new cloud recording is imported. | Merged 2026-10-26, not yet confirmed in admin | Check the admin for a per-connection off switch; if missing, delete unwanted recordings from the Library. Deleted ones don't come back. |
 | MIO-5967 | Zoom recordings land in the Library only, not in a playlist (V2 could feed playlists). | Planned | Add recordings to playlists by hand. |
 | MIO-5965 | Imported Zoom recordings and podcast episodes are dated by import time, not the meeting or episode date. | Merged 2026-10-26 | Fix is merged to main, not confirmed live in the admin yet. Check there before telling customers it's resolved. |
 | MIO-5257 | Some podcast episodes (mp3 without an ID3 tag) won't play in Safari or on iPhone. | Open | Play in Chrome, or re-upload the file normally. |
