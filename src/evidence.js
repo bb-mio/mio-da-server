@@ -61,6 +61,22 @@ function createEvidenceLog({ maxBytes = 24000, maxResultChars = 1500, maxCallCha
       if (omitted) parts.push(`(${omitted} more tool call(s) omitted for length)`);
       return parts.join("\n\n");
     },
+    // Every call in order, redacted, for a timed-out run's write-up (timeoutPartial.js).
+    // render() keeps the EARLIEST calls within its budget; a cut-off run needs the latest.
+    entries() {
+      return order.map((id, n) => {
+        const c = calls.get(id);
+        const i = c.input || {};
+        return {
+          n: n + 1,
+          name: c.name,
+          description: i.description ? redactSecrets(String(i.description)) : "",
+          call: redactSecrets(describeInput(i)).slice(0, maxCallChars),
+          result: c.result == null ? null : redactSecrets(c.result).trim(),
+          isError: c.isError,
+        };
+      });
+    },
   };
 }
 

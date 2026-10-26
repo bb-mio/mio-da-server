@@ -91,6 +91,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
     let usedTier = null;
     let fastLane = null; // set when the answer came from the account lookup (src/fastLane.js)
     let exportHandled = false; // the export pipeline took this request (src/exportPipeline.js)
+    let timedOut = null; // set when the run hit its time limit and posted partial findings (timeoutPartial.js)
     const toolTally = {};
     const onProgress = (a) => { if (a !== steps[steps.length - 1]) steps.push(a); };
     const onFallback = (t) => { usedTier = t; };
@@ -108,6 +109,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
       onFallback, onTool, onEvidence: evidence.onEvidence,
       videoFiles, onVideo: (b) => { videoSeen = b; },
       onFastLane: (q) => { fastLane = q; },
+      partialOnTimeout: true, onTimedOut: (i) => { timedOut = i; },
       // Exports post their CSV in THIS thread (never a DM; never a client channel).
       onExportRequest: async (pre) => {
         if (viaUrl || mode !== "answer") return false;
@@ -137,7 +139,8 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
     // with the critique, so the revision has everything it already checked in context.
     const REVIEWABLE = new Set(["answer", "chat", "community"]);
     // A fast-lane answer is a value read off the account record: nothing for Codex to check.
-    const reviewed = REVIEWABLE.has(mode) && !fastLane ? await runReviewLoop({
+    // Partial findings from a timeout skip it too: a revision would re-run what just ran out of time.
+    const reviewed = REVIEWABLE.has(mode) && !fastLane && !timedOut ? await runReviewLoop({
       mode: "quick",
       question: prompt + videoSeen,
       answer: firstAnswer,
@@ -168,11 +171,13 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
     const answer = reviewed ? reviewed.answer : firstAnswer;
     const reviewBlock = reviewed ? reviewed.block : "";
     usage.finish(usageId, {
-      status: "ok",
+      status: timedOut ? "partial" : "ok",
       duration_ms: Date.now() - usageStart,
       model: fastLane ? "fast-lane" : usedTier ? usedTier.model : (process.env.MIOVA_MODEL || "sonnet"),
       fallback_tier: usedTier ? usedTier.n : null,
+      ...(timedOut ? { error: `timed out; partial findings posted (${timedOut.source})` } : {}),
     });
+    const doneLine = () => (timedOut ? `⏱️ *Mio DA timed out, partial findings below* — ${secs()}s` : `✅ *Mio DA finished* — ${secs()}s`);
     if (usageId && Object.keys(toolTally).length) { try { const s = openStore(); s.setMeta("tools:uid:" + usageId, JSON.stringify(toolTally)); s.close(); } catch (e) { log("tools store failed: " + e.message); } }
     if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
     // Persist this thread's conversation for the next @mention: remember the
@@ -205,10 +210,10 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
       log(`answer posted EPHEMERAL to ${EPHEMERAL_USER} [${mode}]`);
     } else if (viaUrl) {
       await respondUrl({ response_type: "in_channel", text: gfmToMrkdwn(md + (reviewBlock ? "\n\n" + reviewBlock : "")).slice(0, 38000) });
-    } else if (mode === "draft" && thread_ts) {
+    } else if (mode === "draft" && thread_ts && !timedOut) { // partial findings are never a copyable customer reply
       // A produced customer-facing reply → store it (so Copy reply works) and post
       // it as a humanized, copyable quote block with Copy / Add context buttons.
-      await slack.update({ ts: statusTs, text: `✅ *Mio DA finished* — ${secs()}s` }).catch(() => {});
+      await slack.update({ ts: statusTs, text: doneLine() }).catch(() => {});
       try {
         const { createStore } = require("./store");
         const path = require("path");
@@ -228,7 +233,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
       ] });
     } else if (mode === "replicate" && thread_ts) {
       // Reproduction steps → post as a skimmable list with an Add-context refine.
-      await slack.update({ ts: statusTs, text: `✅ *Mio DA finished* — ${secs()}s` }).catch(() => {});
+      await slack.update({ ts: statusTs, text: doneLine() }).catch(() => {});
       await slack.post({ text: "Mio DA replication steps", thread_ts, blocks: [
         { type: "section", text: { type: "mrkdwn", text: "🔁 *Steps to reproduce*" } },
         { type: "markdown", text: md },
@@ -239,10 +244,10 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
         ] },
       ] });
     } else {
-      await slack.update({ ts: statusTs, text: `✅ *Mio DA finished* — ${secs()}s` }).catch(() => {});
+      await slack.update({ ts: statusTs, text: doneLine() }).catch(() => {});
       const blocks = [{ type: "markdown", text: md }];
       // Research mode → offer a one-click "build this" that runs the approved plan.
-      if (mode === "research" && thread_ts) {
+      if (mode === "research" && thread_ts && !timedOut) { // no "Build it" on a half-finished plan
         try {
           const { createStore } = require("./store");
           const path = require("path");
@@ -294,6 +299,10 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
         // there's nothing else to offer.
         actions.push(escalateButton(thread_ts));
         blocks.push({ type: "actions", elements: actions });
+      } else if (timedOut && thread_ts) {
+        // A timed-out draft, plan or build: its own buttons don't fit partial findings,
+        // but Escalate is on every DA thread reply.
+        blocks.push({ type: "actions", elements: [escalateButton(thread_ts)] });
       }
       await slack.post({ text: "Mio DA", thread_ts, blocks });
       if (reviewBlock) {
@@ -381,7 +390,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
         } catch (e2) { log(`zap screenshot failed (${zs.caption}): ${e2.message}`); }
       }
       await shots.post(slack, thread_ts, taken, log); // one standard message, numbered
-      if (any) await slack.update({ ts: statusTs, text: `✅ *Mio DA finished* — ${secs()}s` }).catch(() => {});
+      if (any) await slack.update({ ts: statusTs, text: doneLine() }).catch(() => {});
     }
     // Files the DA made for this answer (a CSV report), posted in THIS thread (src/files.js). A
     // client's channel only gets a private note: files never go there and are never DMed.

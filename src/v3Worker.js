@@ -33,6 +33,7 @@ async function runV3({ channel, rootTs, prompt, statusTs = null, resume = null, 
   let stopped = false;
   const stopBeat = () => { if (stopRaw && !stopped) { stopped = true; stopRaw(); } };
   let sessionId = null;
+  let timedOut = null; // the run hit its limit and wrote up partial findings (timeoutPartial.js)
   const opts = {
     cwd: knowledgeDir, model,
     extraArgs: V3_CLAUDE_ARGS, envAllow: V3_ENV_ALLOW, llmFallback: false,
@@ -40,6 +41,7 @@ async function runV3({ channel, rootTs, prompt, statusTs = null, resume = null, 
     fallbackText: prompt,
     onProgress: (a) => { if (a !== steps[steps.length - 1]) steps.push(a); },
     onSessionId: (sid) => { sessionId = sid; },
+    partialOnTimeout: true, onTimedOut: (i) => { timedOut = i; },
   };
   try {
     let answer;
@@ -60,8 +62,8 @@ async function runV3({ channel, rootTs, prompt, statusTs = null, resume = null, 
     }
     const body = (staleNote(knowledgeAgeDays(knowledgeDir, now())) + slackifyLinks(String(answer || "")).trim()).slice(0, 11500);
     await slack.post({ thread_ts: rootTs, text: body.slice(0, 2900), blocks: [{ type: "markdown", text: body }, feedbackBlock(rootTs)] });
-    if (statusTs) await slack.update({ ts: statusTs, text: `✅ Answered in ${secs()}s` }).catch(() => {});
-    usage.finish(usageId, { status: "ok", duration_ms: now() - start, model });
+    if (statusTs) await slack.update({ ts: statusTs, text: timedOut ? `⏱️ Timed out after ${secs()}s, partial answer below` : `✅ Answered in ${secs()}s` }).catch(() => {});
+    usage.finish(usageId, { status: timedOut ? "partial" : "ok", duration_ms: now() - start, model, ...(timedOut ? { error: `timed out; partial answer posted (${timedOut.source})` } : {}) });
     return { ok: true, text: body };
   } catch (e) {
     stopBeat();

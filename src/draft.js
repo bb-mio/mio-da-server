@@ -67,12 +67,16 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
     const onFallback = (t) => { usedTier = t; };
     const evidence = createEvidenceLog();
     let videoSeen = ""; // a watched customer video, so the reviewer can check claims against its transcript
-    const firstDraft = await runMioVaForTicket(ticket, { onProgress, onFallback, extraContext, onEvidence: evidence.onEvidence, onVideo: (b) => { videoSeen = b; } });
+    // A timeout posts partial findings with a disclaimer (timeoutPartial.js), not "couldn't finish".
+    let timedOut = null;
+    const firstDraft = await runMioVaForTicket(ticket, { onProgress, onFallback, extraContext, onEvidence: evidence.onEvidence, onVideo: (b) => { videoSeen = b; }, partialOnTimeout: true, onTimedOut: (i) => { timedOut = i; } });
     // Codex second opinion, only when the measure (reviewGate.js) says this draft is
     // worth one; a clean draft adds no delay. On a dispute, re-run the draft ONCE with the
     // critique in the same slot the "Add context & re-run" button uses, then re-review.
     // It posts after the review so an agent never acts on a flagged draft unchecked.
-    const reviewed = await runReviewLoop({
+    // Partial findings skip the review: they're labelled unverified, and a revision would
+    // re-run the draft that just ran out of time.
+    const reviewed = timedOut ? { answer: firstDraft, review: null, block: "" } : await runReviewLoop({
       mode: "quick",
       question: [ticket.subject, ticket.body || ticket.content].filter(Boolean).join("\n\n") + videoSeen,
       answer: firstDraft,
@@ -91,19 +95,29 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
     const taken = shots.collect(reviewed.answer); // every screenshot the DA took itself (src/shots.js)
     const draft = shots.strip(reviewed.answer);
     clearInterval(heartbeat); heartbeat = null;
-    await slack.update({ ts: statusTs, text: `✅ *Mio DA finished* — ${steps.length} steps · ${Math.round((Date.now() - start) / 1000)}s` }).catch(() => {});
-    // Save the draft so the Copy button can retrieve it; post with action buttons.
-    if (store.setMeta) store.setMeta(`draft:${ticket.id}`, draft.slice(0, 11000));
-    await slack.post({
-      text: "Mio DA draft", thread_ts,
-      blocks: [
-        { type: "markdown", text: slackifyLinks(analysisPart(draft)).slice(0, 8000) },
-        { type: "context", elements: [{ type: "mrkdwn", text: "✍️ *Suggested reply* — copy from the quote below:" }] },
-        ...replyQuote(draft),
+    const secsTaken = Math.round((Date.now() - start) / 1000);
+    await slack.update({ ts: statusTs, text: timedOut ? `⏱️ *Mio DA timed out, partial findings below* — ${steps.length} steps · ${secsTaken}s` : `✅ *Mio DA finished* — ${steps.length} steps · ${secsTaken}s` }).catch(() => {});
+    if (timedOut) {
+      // Partial findings are never offered as a copyable customer reply: no Suggested reply
+      // quote. "Add context & re-run" is how to finish it.
+      await slack.post({ text: "Mio DA partial findings (timed out)", thread_ts, blocks: [
+        { type: "markdown", text: slackifyLinks(draft).slice(0, 8000) },
         draftActions(ticket.id),
-      ],
-    });
-    log(`mio-da draft posted for ticket ${ticket.id}`);
+      ] });
+    } else {
+      // Save the draft so the Copy button can retrieve it; post with action buttons.
+      if (store.setMeta) store.setMeta(`draft:${ticket.id}`, draft.slice(0, 11000));
+      await slack.post({
+        text: "Mio DA draft", thread_ts,
+        blocks: [
+          { type: "markdown", text: slackifyLinks(analysisPart(draft)).slice(0, 8000) },
+          { type: "context", elements: [{ type: "mrkdwn", text: "✍️ *Suggested reply* — copy from the quote below:" }] },
+          ...replyQuote(draft),
+          draftActions(ticket.id),
+        ],
+      });
+    }
+    log(`mio-da ${timedOut ? `partial findings (timed out, ${timedOut.source})` : "draft"} posted for ticket ${ticket.id}`);
     if (reviewed.block) {
       await slack.post({ text: reviewed.block, thread_ts, blocks: [{ type: "section", text: { type: "mrkdwn", text: reviewed.block.slice(0, 2900) } }] })
         .catch((e) => log("review post failed: " + (e.data ? e.data.error : e.message)));

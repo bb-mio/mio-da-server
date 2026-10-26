@@ -60,11 +60,15 @@ const log = (...a) => console.log(new Date().toISOString(), "[engineer-worker]",
     // Videos uploaded into the thread itself (links in the text are found by the runner).
     const videoFiles = await require("./watchVideo").slackThreadVideos(channel, thread_ts).catch((e) => { log("thread video lookup failed: " + e.message); return []; });
     let videoSeen = ""; // the reviewer gets the transcript too
-    const firstFindings = await runEngineer(input, { onProgress, onTool, onFallback, onEvidence: evidence.onEvidence, videoFiles, onVideo: (b) => { videoSeen = b; } });
+    // A timeout posts partial findings with a disclaimer (timeoutPartial.js), not "couldn't finish".
+    let timedOut = null;
+    const firstFindings = await runEngineer(input, { onProgress, onTool, onFallback, onEvidence: evidence.onEvidence, videoFiles, onVideo: (b) => { videoSeen = b; }, partialOnTimeout: true, onTimedOut: (i) => { timedOut = i; } });
     // Codex second opinion: always reviewed on this path when CODEX_REVIEW=1. If it
     // disagrees, re-run the investigation ONCE with its critique, then re-review. Never
-    // blocks: a Codex failure just posts the findings flagged as unreviewed.
-    const reviewed = await runReviewLoop({
+    // blocks: a Codex failure just posts the findings flagged as unreviewed. Partial
+    // findings skip it: they're labelled unverified, and a revision would re-run the
+    // whole investigation that just ran out of time.
+    const reviewed = timedOut ? { answer: firstFindings, review: null, block: "", revised: false } : await runReviewLoop({
       mode: "deep",
       question: input + videoSeen,
       answer: firstFindings,
@@ -82,10 +86,11 @@ const log = (...a) => console.log(new Date().toISOString(), "[engineer-worker]",
     });
     const findings = reviewed.answer;
     usage.finish(usageId, {
-      status: "ok",
+      status: timedOut ? "partial" : "ok",
       duration_ms: Date.now() - usageStart,
       model: usedTier ? usedTier.model : (process.env.ENGINEER_MODEL || "sonnet"),
       fallback_tier: usedTier ? usedTier.n : null,
+      ...(timedOut ? { error: `timed out; partial findings posted (${timedOut.source})` } : {}),
     });
     // Backstop: even with the concise-output instructions, hard-cap the Slack post so a
     // verbose run can never dump a wall of text into the channel.
@@ -98,7 +103,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[engineer-worker]",
     const body = slackifyLinks(files.strip(shots.strip(findings || "(no findings returned)")));
     const key = thread_ts || statusTs || String(Date.now());
     try { const { createStore } = require("./store"); const p3 = require("path"); const s3 = createStore(process.env.STORE_PATH || p3.join(__dirname, "..", "data", "state.db")); s3.setMeta("findings:" + key, body); s3.close(); } catch (e) { log("findings store failed: " + e.message); }
-    if (statusTs) await slack.update({ ts: statusTs, text: `🔎 *Mio DA — findings* _(${secs()}s)_` }).catch(() => {});
+    if (statusTs) await slack.update({ ts: statusTs, text: timedOut ? `⏱️ *Mio DA timed out, partial findings below* _(${secs()}s)_` : `🔎 *Mio DA — findings* _(${secs()}s)_` }).catch(() => {});
     const escTs = thread_ts || statusTs;
     if (body.length <= PREVIEW_CHARS) {
       await slack.post({ text: body, thread_ts: escTs, blocks: [
@@ -152,7 +157,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[engineer-worker]",
       } catch (e) { log("draftctx refresh failed: " + e.message); }
     }
     const rv = reviewed.review;
-    log(`done in ${secs()}s (${(findings || "").length} chars)${rv ? ` · codex: ${rv.status === "ok" ? (rv.passed ? "pass" : "disputed") : rv.status}${reviewed.revised ? " (revised)" : ""}` : ""}`);
+    log(`${timedOut ? `timed out, partial findings posted (${timedOut.source})` : "done"} in ${secs()}s (${(findings || "").length} chars)${rv ? ` · codex: ${rv.status === "ok" ? (rv.passed ? "pass" : "disputed") : rv.status}${reviewed.revised ? " (revised)" : ""}` : ""}`);
   } catch (e) {
     usage.finish(usageId, { status: "error", duration_ms: Date.now() - usageStart, error: e.message });
     log("engineer run failed: " + e.message);

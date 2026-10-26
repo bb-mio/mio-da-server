@@ -3,6 +3,8 @@
 
 const fallback = require("./fallbackLlm");
 const uptimeLog = require("./uptimeLog"); // OAuth-failure detection + owner alert (see checkClaudeAuth)
+const timeoutPartial = require("./timeoutPartial"); // a timed-out run still posts what it found
+const { createEvidenceLog } = require("./evidence");
 
 const MIOVA_DIR = process.env.MIOVA_DIR || "C:\\mio-surface-server\\mio-va";
 // Two surfaces, two contexts. A month of usage showed ~90% of traffic is support-desk
@@ -581,7 +583,7 @@ function spawnMioVaOnce(promptString, { timeoutMs = TIMEOUT_MS, onProgress, thin
     let buf = "", result = null, err = "", lastProgress = Date.now(), done = false, curTool = null, sessionSeen = false;
     const emit = (msg) => { if (onProgress) { try { onProgress(msg); } catch {} } }; const evid = (x) => { if (onEvidence) { try { onEvidence(x); } catch {} } }; const seenTools = new Set(); const tool = (id, name) => { if (!name) return; if (id) { if (seenTools.has(id)) return; seenTools.add(id); } if (onTool) { try { onTool(String(name)); } catch {} } };
     const finish = (fn, arg) => { if (done) return; done = true; clearTimeout(timer); clearInterval(stall); killTree(child); zap.cleanup(); fn(arg); };
-    const timer = setTimeout(() => finish(reject, new Error("mio-da run timed out")), timeoutMs);
+    const timer = setTimeout(() => { const e = new Error("mio-da run timed out"); e.timedOut = true; e.limitMs = timeoutMs; finish(reject, e); }, timeoutMs);
     // Watchdog: fire if no real PROGRESS (a completed turn / tool call / result)
     // for STALL_MS. Basing this on actual turns — not raw stdout bytes — is key:
     // a hung request still dribbles keepalive/system bytes, which would keep
@@ -657,6 +659,28 @@ function wantsLlmFallback(opts, err) {
   return opts.noFallback !== true && opts.llmFallback !== false && fallback.isApiOutage(err);
 }
 
+// The run hit its time limit: write up what it found (timeoutPartial.js) and return that,
+// disclaimer first, as the answer. The write-up spawns use the run's own cwd, account and
+// env; the resume keeps its tools list (a resumed history full of tool calls needs one)
+// but gets one turn, and the fresh write-up gets no tools at all.
+async function partialAfterTimeout(err, opts, seen, sid) {
+  const limitMs = err.limitMs || opts.timeoutMs || TIMEOUT_MS;
+  const log = (m) => console.log(new Date().toISOString(), "[mioda]", m);
+  log(`timed out after ${timeoutPartial.limitText(limitMs)} (${seen.count()} tool calls) — writing up partial findings`);
+  const base = { ...opts, onEvidence: undefined, onTool: undefined, zapier: "off" };
+  const spawn = {
+    resume: (s, p, t) => spawnMioVaOnce(p, { ...base, ...t, resume: s, thinkTokens: 2000, extraArgs: [...(opts.extraArgs || []), "--max-turns", "1"] }),
+    fresh: (p, t) => spawnMioVaOnce(p, { ...base, ...t, resume: undefined, onSessionId: undefined, thinkTokens: 0, extraArgs: ["--tools", '""', "--strict-mcp-config"] }),
+  };
+  const r = await timeoutPartial.recoverPartial({
+    limitMs, sessionId: sid, question: opts.fallbackText, entries: seen.entries(), spawn, log, onProgress: opts.onProgress,
+    isBad: (t) => fallback.looksLikeUsageLimit(t) || uptimeLog.looksLikeAuthFail(t),
+  });
+  log(`partial findings ready (${r.source})`);
+  if (typeof opts.onTimedOut === "function") { try { opts.onTimedOut({ limitMs, source: r.source, steps: seen.count() }); } catch {} }
+  return r.text;
+}
+
 // Retry a stalled/failed first response up to MAX_ATTEMPTS (the hang is almost
 // always the initial API request, and a fresh request usually streams fine).
 //
@@ -665,6 +689,14 @@ function wantsLlmFallback(opts, err) {
 // rather than returning nothing — see fallbackLlm.js. The answer comes back
 // banner-labelled so nobody mistakes it for a normal Mio DA reply.
 async function runMioVaRaw(promptString, opts = {}) {
+  // partialOnTimeout (a first run someone is waiting on): keep the run's evidence and
+  // session id, so a timeout can still post what it found (timeoutPartial.js).
+  let seen = null, sid = null;
+  if (opts.partialOnTimeout) {
+    seen = createEvidenceLog();
+    const ev = opts.onEvidence, si = opts.onSessionId;
+    opts = { ...opts, onEvidence: (x) => { seen.onEvidence(x); if (ev) ev(x); }, onSessionId: (s) => { sid = s; if (si) si(s); } };
+  }
   let lastErr;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
@@ -703,6 +735,8 @@ async function runMioVaRaw(promptString, opts = {}) {
       if (opts.onProgress) { try { opts.onProgress("⏳ Model stalled — retrying…"); } catch {} }
     }
   }
+
+  if (seen && timeoutPartial.isTimeout(lastErr)) return partialAfterTimeout(lastErr, opts, seen, sid);
 
   // BACKUP CLAUDE ACCOUNT — when the primary hits its weekly/usage limit (or an
   // outage), run the SAME prompt under a SECOND Claude account (brandon.b, its own
@@ -773,9 +807,13 @@ function runMioVaForTicket(ticket, opts = {}) {
     .then((b) => { if (/\n  error: /.test(b) && opts.onProgress) opts.onProgress("🧭 error trace found in the logs"); return b; }, () => "");
   // Zapier tickets get the Zapier MCP read-only: drafts run on every new ticket, so
   // they never write (zapierMcp.js).
+  // A timed-out draft's partial findings skip cleanDraft: it slices from "Verdict:" or
+  // "Root cause:" and would cut off the timed-out disclaimer above them.
+  let timedOut = false;
+  const onTimedOut = (i) => { timedOut = true; if (typeof opts.onTimedOut === "function") opts.onTimedOut(i); };
   return require("./zapierMcp").zapierModeFor({ text: fallbackText, surface: "ticket" })
-    .then(async (zapier) => runMioVaRaw(withLessons(buildPrompt(ticket, opts) + await traceP + await videoBlock(fallbackText, opts), "desk"), { ...opts, model, fallbackText, cwd: DESK_DIR, zapier }))
-    .then(cleanDraft);
+    .then(async (zapier) => runMioVaRaw(withLessons(buildPrompt(ticket, opts) + await traceP + await videoBlock(fallbackText, opts), "desk"), { ...opts, onTimedOut, model, fallbackText, cwd: DESK_DIR, zapier }))
+    .then((out) => (timedOut ? out : cleanDraft(out)));
 }
 
 // Free-form ask (/mio-da): raw answer, no preamble-stripping. opts.mode selects

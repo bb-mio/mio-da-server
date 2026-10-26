@@ -7,6 +7,8 @@
 // and writes a report.
 
 const fallback = require("./fallbackLlm");
+const timeoutPartial = require("./timeoutPartial"); // a timed-out run still posts what it found
+const { createEvidenceLog } = require("./evidence");
 
 const ENGINEER_DIR = process.env.ENGINEER_DIR || "";
 const MODEL = process.env.ENGINEER_MODEL || "sonnet";
@@ -39,24 +41,26 @@ function describeTool(c) {
   return "🧰 Working…";
 }
 
-// One claude spawn. Rejects with a `.stalled` error if no output for stallMs.
-function spawnOnce(promptString, { onProgress, onTool, onEvidence } = {}) {
+// One claude spawn. Rejects with a `.stalled` error if no output for stallMs, and a
+// `.timedOut` one at timeoutMs. resume + extraArgs are for the timed-out write-up.
+function spawnOnce(promptString, { onProgress, onTool, onEvidence, onSessionId, resume, extraArgs = [], timeoutMs = TIMEOUT_MS, stallMs = STALL_MS, thinkTokens = MAX_THINKING } = {}) {
   const { spawn } = require("child_process");
   return new Promise((resolve, reject) => {
-    log(`spawn (model=${MODEL}${CLAUDE_CONFIG_DIR_ENG ? ` cfg=${CLAUDE_CONFIG_DIR_ENG}` : ""} MAX_THINKING_TOKENS=${MAX_THINKING})`);
+    log(`spawn (model=${MODEL}${CLAUDE_CONFIG_DIR_ENG ? ` cfg=${CLAUDE_CONFIG_DIR_ENG}` : ""} MAX_THINKING_TOKENS=${thinkTokens}${resume ? ` resume=${String(resume).slice(0, 8)}…` : ""})`);
+    const resumeArgs = resume ? ["--resume", String(resume)] : []; // must come right after -p
     const child = spawn(
       "claude",
-      ["-p", "--dangerously-skip-permissions", "--model", MODEL, "--output-format", "stream-json", "--verbose", "--include-partial-messages"],
-      { cwd: ENGINEER_DIR, shell: true, env: (() => { const e = { ...process.env, MAX_THINKING_TOKENS: String(MAX_THINKING), ...(CLAUDE_CONFIG_DIR_ENG ? { CLAUDE_CONFIG_DIR: CLAUDE_CONFIG_DIR_ENG } : {}) }; require("./claudeAuthEnv")(e, { configDir: CLAUDE_CONFIG_DIR_ENG }); e.HOME = process.env.MIODA_CLAUDE_HOME || "/Users/brandon/.mioda-home"; e.PATH = "/Users/brandon/nova-tools/da-shims:" + (e.PATH || process.env.PATH || ""); require("../egress-proxy/egress-env")(e); return e; })() }
+      ["-p", ...resumeArgs, "--dangerously-skip-permissions", "--model", MODEL, "--output-format", "stream-json", "--verbose", "--include-partial-messages", ...extraArgs],
+      { cwd: ENGINEER_DIR, shell: true, env: (() => { const e = { ...process.env, MAX_THINKING_TOKENS: String(thinkTokens), ...(CLAUDE_CONFIG_DIR_ENG ? { CLAUDE_CONFIG_DIR: CLAUDE_CONFIG_DIR_ENG } : {}) }; require("./claudeAuthEnv")(e, { configDir: CLAUDE_CONFIG_DIR_ENG }); e.HOME = process.env.MIODA_CLAUDE_HOME || "/Users/brandon/.mioda-home"; e.PATH = "/Users/brandon/nova-tools/da-shims:" + (e.PATH || process.env.PATH || ""); require("../egress-proxy/egress-env")(e); return e; })() }
     );
 
-    let buf = "", err = "", result = null, curTool = null, done = false;
+    let buf = "", err = "", result = null, curTool = null, done = false, sessionSeen = false;
     let lastProgress = Date.now();
     const emit = (m) => { if (onProgress) { try { onProgress(m); } catch {} } }; const evid = (x) => { if (onEvidence) { try { onEvidence(x); } catch {} } }; const seenTools = new Set(); const tool = (id, name) => { if (!name) return; if (id) { if (seenTools.has(id)) return; seenTools.add(id); } if (onTool) { try { onTool(String(name)); } catch {} } };
     const finish = (fn, arg) => { if (done) return; done = true; clearTimeout(timer); clearInterval(stall); try { child.kill("SIGKILL"); } catch {} fn(arg); };
-    const timer = setTimeout(() => finish(reject, new Error("engineer run timed out")), TIMEOUT_MS);
+    const timer = setTimeout(() => { const e = new Error("engineer run timed out"); e.timedOut = true; e.limitMs = timeoutMs; finish(reject, e); }, timeoutMs);
     const stall = setInterval(() => {
-      if (result == null && Date.now() - lastProgress > STALL_MS) {
+      if (result == null && Date.now() - lastProgress > stallMs) {
         log("stall watchdog fired — killing claude (silent " + Math.round((Date.now() - lastProgress) / 1000) + "s)");
         const e = new Error("model stalled (no output)"); e.stalled = true; finish(reject, e);
       }
@@ -70,6 +74,7 @@ function spawnOnce(promptString, { onProgress, onTool, onEvidence } = {}) {
         buf = buf.slice(nl + 1);
         if (!line) continue;
         let ev; try { ev = JSON.parse(line); } catch { continue; }
+        if (!sessionSeen && ev && ev.session_id) { sessionSeen = true; if (onSessionId) { try { onSessionId(String(ev.session_id)); } catch {} } }
         if (ev.type === "stream_event" && ev.event) {
           const e = ev.event;
           if (e.type === "content_block_start") {
@@ -109,8 +114,36 @@ function spawnOnce(promptString, { onProgress, onTool, onEvidence } = {}) {
   });
 }
 
+// The run hit its time limit: write up what it found (timeoutPartial.js) and return that,
+// disclaimer first, as the findings. Same cwd, account and env as the run; the resume keeps
+// the tools list but gets one turn, the fresh write-up gets no tools.
+async function partialAfterTimeout(err, opts, seen, sid) {
+  const limitMs = err.limitMs || TIMEOUT_MS;
+  log(`timed out after ${timeoutPartial.limitText(limitMs)} (${seen.count()} tool calls) — writing up partial findings`);
+  const base = { onProgress: opts.onProgress };
+  const spawn = {
+    resume: (s, p, t) => spawnOnce(p, { ...base, ...t, resume: s, thinkTokens: 2000, extraArgs: ["--max-turns", "1"] }),
+    fresh: (p, t) => spawnOnce(p, { ...base, ...t, thinkTokens: 0, extraArgs: ["--tools", '""', "--strict-mcp-config"] }),
+  };
+  const r = await timeoutPartial.recoverPartial({
+    limitMs, sessionId: sid, question: opts.fallbackText, entries: seen.entries(), spawn, log, onProgress: opts.onProgress,
+    isBad: (t) => fallback.looksLikeUsageLimit(t),
+  });
+  log(`partial findings ready (${r.source})`);
+  if (typeof opts.onTimedOut === "function") { try { opts.onTimedOut({ limitMs, source: r.source, steps: seen.count() }); } catch {} }
+  return r.text;
+}
+
 // Retry a stalled first response (the hang is almost always the initial request).
 async function spawnWithRetry(promptString, opts = {}) {
+  // partialOnTimeout (the first Investigate deeper run): keep the run's evidence and
+  // session id so a timeout can still post what it found.
+  let seen = null, sid = null;
+  if (opts.partialOnTimeout) {
+    seen = createEvidenceLog();
+    const ev = opts.onEvidence;
+    opts = { ...opts, onEvidence: (x) => { seen.onEvidence(x); if (ev) ev(x); }, onSessionId: (s) => { sid = s; } };
+  }
   let lastErr;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
@@ -127,6 +160,8 @@ async function spawnWithRetry(promptString, opts = {}) {
     }
     catch (e) { lastErr = e; if (!e.stalled || attempt === MAX_ATTEMPTS) break; log(`stalled — retry ${attempt + 1}/${MAX_ATTEMPTS}`); }
   }
+
+  if (seen && timeoutPartial.isTimeout(lastErr)) return partialAfterTimeout(lastErr, opts, seen, sid);
 
   // Anthropic down: fall through to the backup chain rather than losing the
   // investigation entirely. Tier 1 (gemini) can still read source and hit Sentry
@@ -185,7 +220,7 @@ function withLessons(prompt) {
 // onEvidence receives the run's tool calls/results (for the Codex reviewer); critique
 // is a reviewer critique to answer on a revision round. onFallback used to be dropped
 // here, so callers never learned a backup model had answered; it now passes through.
-async function runEngineer(input, { onProgress, onTool, onEvidence, onFallback, critique, videoFiles, onVideo } = {}) {
+async function runEngineer(input, { onProgress, onTool, onEvidence, onFallback, critique, videoFiles, onVideo, partialOnTimeout, onTimedOut } = {}) {
   if (!ENGINEER_DIR) throw new Error("ENGINEER_DIR not set — engineer is not configured on this server");
   // The investigation type and first lookups (src/prefetch.js), alongside the video watch.
   const prefetchP = critique ? null : require("./prefetch").prefetch(input, { log }).catch(() => null);
@@ -198,8 +233,8 @@ async function runEngineer(input, { onProgress, onTool, onEvidence, onFallback, 
   } catch (e) { log("video watch skipped: " + e.message); }
   const pre = prefetchP ? await prefetchP : null;
   if (pre && onProgress) { const s = require("./prefetch").statusLine(pre); if (s) onProgress(s); }
-  const raw = await spawnWithRetry(withLessons(buildPrompt(input, { critique }) + (pre ? pre.block : "") + video), { onProgress, onTool, onEvidence, onFallback, fallbackText: String(input || "").slice(0, 4000) });
+  const raw = await spawnWithRetry(withLessons(buildPrompt(input, { critique }) + (pre ? pre.block : "") + video), { onProgress, onTool, onEvidence, onFallback, partialOnTimeout, onTimedOut, fallbackText: String(input || "").slice(0, 4000) });
   return String(raw || "").trim();
 }
 
-module.exports = { runEngineer };
+module.exports = { runEngineer, spawnWithRetry }; // spawnWithRetry: for the timeout-partial test
