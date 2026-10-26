@@ -150,3 +150,19 @@ test("searchRecent follows nextPageToken, stops at the page cap and flags trunca
   const done = await vj.searchRecent({ get: async () => ({ issues: [issue("MIO-1", "Done")], isLast: true }), days: 14 });
   assert.equal(done.truncated, false);
 });
+
+test("run: stage changes go to onChanges; if it throws, they fall back to plain alerts", async (t) => {
+  const h = harness(t);
+  await vj.run(h.opts);
+  h.status = "Deployed";
+  const seen = [];
+  await vj.run({ ...h.opts, onChanges: async (list) => { seen.push(...list); } });
+  assert.equal(seen.length, 1);
+  assert.deepStrictEqual({ key: seen[0].key, before: seen[0].before, after: seen[0].after, updated: seen[0].updated }, { key: "MIO-5966", before: "To Do", after: "Deployed", updated: "2026-10-23" });
+  assert.deepStrictEqual(seen[0].refs, [{ file: "v3-facts.md", line: 1 }]);
+  assert.equal(h.alerts.length, 0, "a handled change isn't also alerted");
+  h.status = "Won't Do";
+  await vj.run({ ...h.opts, onChanges: async () => { throw new Error("slack down"); } });
+  assert.equal(h.alerts.length, 1);
+  assert.match(h.alerts[0][1], /MIO-5966 moved Deployed → Won't Do/);
+});

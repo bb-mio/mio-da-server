@@ -94,17 +94,18 @@ function render({ cited, citedIssues, missing = [], errored = {}, recent, trunca
   return L.join("\n") + "\n";
 }
 
-// Alert lines for cited tickets whose coarse stage moved since the last run. No previous state = silent.
-function changes(prev, current, cited, summaries = {}) {
+// Cited tickets whose coarse stage moved since the last run. No previous state = silent.
+function changeList(prev, current, cited, summaries = {}, updated = {}) {
   const out = [];
   for (const [key, after] of Object.entries(current)) {
     const before = prev[key];
     if (!before || coarse(before) === coarse(after)) continue;
-    const where = (cited.get(key) || []).map((r) => `${r.file}:${r.line}`).join(", ");
-    out.push(`[V3] ${key} moved ${before} → ${after}${summaries[key] ? `: "${summaries[key]}"` : ""}. The V3 notes cite it at ${where}. Answers already use the new status; update the wording in v3desk.`);
+    out.push({ key, before, after, summary: summaries[key] || "", updated: updated[key] || "", refs: cited.get(key) || [] });
   }
   return out;
 }
+const changeText = (c) => `[V3] ${c.key} moved ${c.before} → ${c.after}${c.summary ? `: "${c.summary}"` : ""}. The V3 notes cite it at ${c.refs.map((r) => `${r.file}:${r.line}`).join(", ")}. Answers already use the new status; update the wording in v3desk.`;
+function changes(prev, current, cited, summaries = {}) { return changeList(prev, current, cited, summaries).map(changeText); }
 
 async function searchRecent({ get, days = 14, maxPages = 10 }) {
   const jql = encodeURIComponent(`project = MIO AND updated >= -${days}d ORDER BY updated DESC`);
@@ -150,7 +151,9 @@ function writeAtomic(file, text) {
 // The same failure from different tickets or paths counts as one problem.
 const errorKey = (msg) => String(msg).replace(/\/\S*/g, "").replace(/MIO-\d+/g, "").replace(/\s+/g, " ").trim();
 
-async function run({ dir = V3_DIR, statePath = STATE(), get, alert = () => {}, now = Date.now, days = 14, log = () => {}, sleep }) {
+// onChanges(list): optional handler for stage changes (main() drafts note edits with it);
+// without one, each change is a plain alert.
+async function run({ dir = V3_DIR, statePath = STATE(), get, alert = () => {}, onChanges = null, now = Date.now, days = 14, log = () => {}, sleep }) {
   const state = readState(statePath);
   const prevStatus = state.status || {};
   const say = (level, text) => { try { alert(level, text); } catch (e) { log("alert failed: " + e.message); } };
@@ -167,7 +170,14 @@ async function run({ dir = V3_DIR, statePath = STATE(), get, alert = () => {}, n
     // State first, alerts after: a failed state write must not repeat the same alerts next run.
     writeAtomic(statePath, JSON.stringify({ status: { ...carried, ...current }, failCount: 0, error: null, at: new Date(now()).toISOString() }));
     const summaries = Object.fromEntries(citedIssues.map((it) => [it.key, cell(it.fields.summary)]));
-    for (const text of changes(prevStatus, current, cited, summaries)) say("info", text);
+    const updated = Object.fromEntries(citedIssues.map((it) => [it.key, day(it.fields.updated)]));
+    const list = changeList(prevStatus, current, cited, summaries, updated);
+    if (list.length && onChanges) {
+      try { await onChanges(list, { say, log }); }
+      catch (e) { log("change handler failed: " + e.message); for (const c of list) say("info", changeText(c)); }
+    } else {
+      for (const c of list) say("info", changeText(c));
+    }
     if ((state.failCount || 0) >= ALERT_AFTER_FAILS) say("info", `[V3] Jira sync is working again (was failing: ${state.error}).`);
     if (errored.length) log(`warning: ${errored.length} cited ticket(s) unreadable this run: ${errored.join(", ")}`);
     log(`ok: ${citedIssues.length} cited (${missing.length} not found, ${errored.length} errored), ${recent.length} recent${recent.truncated ? " (truncated)" : ""}`);
@@ -207,10 +217,23 @@ async function main() {
   const log = (...a) => console.log(new Date().toISOString(), "[v3-jira]", ...a);
   const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const alert = (level, text) => require("./ops/events").emit({ agent: "da", level, text: esc(text) });
-  const r = await run({ get: jiraGet, alert, log });
+  // Each change becomes a Keep / Edit / Discard draft in the V3 bot's thread; a change that
+  // can't be drafted falls back to the plain alert.
+  const onChanges = async (list, { say }) => {
+    if (!process.env.SLACK_V3_BOT_TOKEN) throw new Error("SLACK_V3_BOT_TOKEN is not set");
+    const { WebClient } = require("@slack/web-api");
+    const web = new WebClient(process.env.SLACK_V3_BOT_TOKEN);
+    const { draftForChange } = require("./v3Drafts");
+    const runClaude = require("./mioVaRunner").runMioVaRaw;
+    for (const change of list) {
+      try { const d = await draftForChange({ change, run: runClaude, web }); log(`drafted ${change.key}: ${d.status} (${d.edits.length} edit(s))`); }
+      catch (e) { log(`draft for ${change.key} failed: ${e.message}`); say("info", changeText(change) + ` (No draft: ${String(e.message).slice(0, 120)})`); }
+    }
+  };
+  const r = await run({ get: jiraGet, alert, onChanges, log });
   process.exit(r.ok ? 0 : 1);
 }
 
 if (require.main === module) main().catch((e) => { console.error("[v3-jira] crashed:", e.message); process.exit(1); });
 
-module.exports = { citedKeys, stage, coarse, render, changes, searchRecent, fetchCited, run, jiraGet, errorKey };
+module.exports = { citedKeys, stage, coarse, render, changes, changeList, searchRecent, fetchCited, run, jiraGet, errorKey };

@@ -2343,6 +2343,63 @@ async function main() {
         } catch (e) { log("[v3] correction save failed: " + e.message); }
       });
 
+      // Notes update drafts (src/v3Drafts.js): the v3Jira job posts them in the V3 bot's thread in
+      // #mio-agent-logs; Keep writes the edit into v3desk/ and commits it, Edit opens the wording
+      // first, Discard drops it. The card is updated in place with who did what.
+      const v3Drafts = require("./v3Drafts");
+      const updateDraftCard = (client, channel, ts, d) => client.chat.update({ channel, ts, text: `Notes update draft: ${d.key} (${d.status})`, blocks: v3Drafts.cardBlocks(d) });
+      const draftFail = (client, body, e) => client.chat.postEphemeral({ channel: body.channel.id, user: body.user.id, thread_ts: body.message.thread_ts || body.message.ts, text: `⚠️ ${String(e.message || e).slice(0, 200)}` }).catch(() => {});
+
+      v3App.action("v3_draft_keep", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const d = v3Drafts.keepDraft({ id: body.actions[0].value, user: body.user.id });
+          await updateDraftCard(client, body.channel.id, body.message.ts, d);
+          log(`[v3] draft ${d.id} (${d.key}) kept by ${body.user.id}${d.sha ? `, committed ${d.sha}` : ""}${d.commitError ? `, NOT committed: ${d.commitError}` : ""}`);
+        } catch (e) { log("[v3] draft keep failed: " + e.message); await draftFail(client, body, e); }
+      });
+
+      v3App.action("v3_draft_discard", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const d = v3Drafts.discardDraft({ id: body.actions[0].value, user: body.user.id });
+          await updateDraftCard(client, body.channel.id, body.message.ts, d);
+        } catch (e) { log("[v3] draft discard failed: " + e.message); await draftFail(client, body, e); }
+      });
+
+      v3App.action("v3_draft_edit", async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const d = v3Drafts.loadDraft(body.actions[0].value);
+          if (d.status !== "pending") return;
+          await client.views.open({ trigger_id: body.trigger_id, view: {
+            type: "modal", callback_id: "v3_draft_edit_submit",
+            title: { type: "plain_text", text: "Edit the note update" },
+            submit: { type: "plain_text", text: "Keep" },
+            private_metadata: JSON.stringify({ id: d.id, channel: body.channel.id, ts: body.message.ts }),
+            blocks: d.edits.map((e, i) => ({
+              type: "input", block_id: `edit_${i}`,
+              label: { type: "plain_text", text: `${e.file}:${e.line}`.slice(0, 150) },
+              element: { type: "plain_text_input", action_id: "text", multiline: true, initial_value: e.new.slice(0, 3000) },
+            })),
+          } });
+        } catch (e) { log("[v3] draft edit modal failed: " + e.message); await draftFail(client, body, e); }
+      });
+
+      v3App.view("v3_draft_edit_submit", async ({ ack, body, view, client }) => {
+        const meta = JSON.parse(view.private_metadata || "{}");
+        const values = view.state.values || {};
+        const texts = Object.keys(values).sort((a, b) => Number(a.split("_")[1]) - Number(b.split("_")[1])).map((k) => String(values[k].text.value || "").replace(/\s*\n\s*/g, " ").trim());
+        let d;
+        try { d = v3Drafts.keepDraft({ id: meta.id, user: body.user.id, newTexts: texts }); }
+        catch (e) { await ack({ response_action: "errors", errors: { edit_0: String(e.message).slice(0, 150) } }); return; }
+        await ack();
+        try {
+          await updateDraftCard(client, meta.channel, meta.ts, d);
+          log(`[v3] draft ${d.id} (${d.key}) edited and kept by ${body.user.id}${d.sha ? `, committed ${d.sha}` : ""}`);
+        } catch (e) { log("[v3] draft card update failed: " + e.message); }
+      });
+
       // Race a timeout so a hung Socket Mode handshake can never block the rest of the DA's startup.
       await Promise.race([v3App.start(), new Promise((_, rej) => setTimeout(() => rej(new Error("start timed out after 30s")), 30000).unref())]);
       log(`V3 assistant active (concurrency ${Math.max(1, Number(process.env.V3_CONCURRENCY || 1))})`);
