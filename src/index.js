@@ -46,15 +46,74 @@ const SUCCESS_CHANNEL = process.env.SUCCESS_CHANNEL_ID || "C07KVC68Y6Q";
 // "⏳ Requesting Mio DA… (Queue: 3/3, currently 4th)" (Brandon, 2026-10-13).
 const MAX_CONCURRENT = Math.max(1, Number(process.env.MIOVA_CONCURRENCY || 3));
 let queueSlack = null;
+const botWeb = () => { if (!queueSlack) { const { WebClient } = require("@slack/web-api"); queueSlack = new WebClient(process.env.SLACK_BOT_TOKEN); } return queueSlack; };
+// The Cancel button (src/runControl.js): every queued DA run is registered here.
+const runControl = require("./runControl");
+const procTree = require("./procTree");
+const runs = runControl.createRegistry();
 const workerPool = require("./workerPool").createPool({
   max: MAX_CONCURRENT,
   log: (m) => console.log(new Date().toISOString(), m),
-  note: ({ channel, ts }, text) => {
+  note: ({ channel, ts, runId }, text) => {
     if (process.env.DRY_RUN === "1") return Promise.resolve();
-    if (!queueSlack) { const { WebClient } = require("@slack/web-api"); queueSlack = new WebClient(process.env.SLACK_BOT_TOKEN); }
-    return queueSlack.chat.update({ channel, ts, text });
+    const run = runId ? runs.get(runId) : null;
+    // A live run's message keeps its Cancel button while it waits; after its first edit.
+    return Promise.resolve(run && run.ui).catch(() => {}).then(() => botWeb().chat.update({ channel, ts, text, ...(run ? { blocks: runControl.withControls({ text }, runId) } : {}) }));
   },
 });
+const sectionOf = (text) => [{ type: "section", text: { type: "mrkdwn", text: String(text || " ").slice(0, 2900) } }];
+const RUN_STDIO = ["inherit", "inherit", "inherit", "ipc"]; // ipc: the worker reports its status message
+const runEnv = (run) => ({ MIODA_RUN_ID: run.id, MIODA_STATUS_TS: run.statusTs || "" });
+
+// Register a DA run for the Cancel button and put the button on its message straight away.
+// statusTs: the message the worker will edit (pre-posted "Requesting…"); note: the request's
+// own message when it's a different one ("✍️ drafting the customer reply…").
+function registerRun({ kind, channel, threadTs, statusTs, note, usageId, log = () => {} }) {
+  const separateNote = note && note.ts && note.ts !== statusTs;
+  const run = runs.add({ kind, channel: (note && note.channel) || channel, threadTs: threadTs || null, statusTs: statusTs || null,
+    noteTs: separateNote ? note.ts : null, noteBase: separateNote ? note.base : null, usageId: usageId || null });
+  const ts = statusTs || (note && note.ts);
+  const text = (note && note.base) || "⏳ Requesting Mio DA…";
+  run.ui = ts && process.env.DRY_RUN !== "1"
+    ? botWeb().chat.update({ channel: run.channel, ts, text, blocks: runControl.withControls({ text }, run.id) }).catch((e) => log(`run ${run.id}: couldn't add the Cancel button: ${e.data ? e.data.error : e.message}`))
+    : Promise.resolve();
+  return run;
+}
+
+// The worker process of a run: it can tell us its status message, and Cancel can stop it.
+function trackChild(run, child) {
+  runs.started(run.id, child);
+  child.on("message", (m) => { if (m && m.type === "run-status") runs.setStatus(run.id, m.ts); });
+}
+
+// A run ended (finished, failed or cancelled): take the Cancel button off its messages. The
+// status message is re-read so the worker's last text (✅ finished, partial findings…) is kept.
+async function endRun(run, log = () => {}) {
+  if (!run || run.ended) return;
+  run.ended = true;
+  runs.end(run.id);
+  if (run.cancelledBy || process.env.DRY_RUN === "1") return; // Cancel already rewrote its messages
+  await new Promise((r) => setTimeout(r, 1500)); // let the worker's last edit land first
+  const web = botWeb();
+  if (run.noteTs) await web.chat.update({ channel: run.channel, ts: run.noteTs, text: run.noteBase, blocks: sectionOf(run.noteBase) }).catch(() => {});
+  if (!run.statusTs) return;
+  try {
+    const r = run.threadTs
+      ? await web.conversations.replies({ channel: run.channel, ts: run.threadTs, oldest: run.statusTs, latest: run.statusTs, inclusive: true, limit: 5 })
+      : await web.conversations.history({ channel: run.channel, oldest: run.statusTs, latest: run.statusTs, inclusive: true, limit: 1 });
+    const m = (r.messages || []).find((x) => x.ts === run.statusTs);
+    if (!m || !runControl.hasControls(m.blocks)) return;
+    await web.chat.update({ channel: run.channel, ts: run.statusTs, text: m.text || " ", blocks: runControl.withoutControls(m.blocks) || sectionOf(m.text) });
+  } catch (e) { log(`run ${run.id}: couldn't take the Cancel button off: ${e.data ? e.data.error : e.message}`); }
+}
+
+// Close a run's usage row from its exit: cancelled, failed, or (code 0) left to the worker.
+function finishUsage(run, usageId, code, errMsg) {
+  if (!usageId) return;
+  if (run && run.cancelledBy) usage.finish(usageId, { status: "cancelled", error: `cancelled by ${run.cancelledBy}` });
+  else if (errMsg) usage.finish(usageId, { status: "error", error: errMsg });
+  else if (code !== 0) usage.finish(usageId, { status: "error", error: `worker exited ${code}` });
+}
 // Queue a worker; start(done) must spawn the child and call done() when it exits. `note`
 // ({ channel, ts, base }) is the request's own message, for the queue line. Resolves when
 // THIS worker finishes.
@@ -67,20 +126,26 @@ const DRAFT_TYPES = new Set(["feasibility", "feature"]);
 // claude stream can't starve Socket Mode / polling. Serialized: one worker at a
 // time (the Go has 2 cores). The server just spawns and waits on the child.
 function enqueueDraft({ ticket, store, log, extraContext, statusTs }) {
-  const note = statusTs ? { channel: process.env.SLACK_TICKET_CHANNEL || process.env.SLACK_CHANNEL, ts: statusTs, base: "⏳ Requesting Mio DA…" } : null;
+  const ch = process.env.SLACK_TICKET_CHANNEL || process.env.SLACK_CHANNEL;
+  const note = statusTs ? { channel: ch, ts: statusTs, base: "⏳ Requesting Mio DA…" } : null;
   const thread_ts = store.get("ticket", ticket.id) || "";
+  const run = registerRun({ kind: `draft ${ticket.id}`, channel: ch, threadTs: thread_ts, statusTs, note, log });
+  if (note) note.runId = run.id;
   return scheduleWorker(false, (done) => {
-    const { spawn } = require("child_process");
-    // Fixed argv positions: [ticketId, thread_ts, extraContext, statusTs]. statusTs
-    // (if set) is a pre-posted "Requesting…" message the worker morphs into status.
-    const args = [path.join(__dirname, "draftWorker.js"), ticket.id, thread_ts, extraContext || "", statusTs || ""];
-    log(`spawning draft worker for ticket ${ticket.id}${extraContext ? " (with added context)" : ""}…`);
-    const child = spawn(process.execPath, args, {
-      cwd: path.join(__dirname, ".."), env: process.env, stdio: "inherit",
+    run.ui.finally(() => {
+      const { spawn } = require("child_process");
+      // Fixed argv positions: [ticketId, thread_ts, extraContext, statusTs]. statusTs
+      // (if set) is a pre-posted "Requesting…" message the worker morphs into status.
+      const args = [path.join(__dirname, "draftWorker.js"), ticket.id, thread_ts, extraContext || "", statusTs || ""];
+      log(`spawning draft worker for ticket ${ticket.id}${extraContext ? " (with added context)" : ""}…`);
+      const child = spawn(process.execPath, args, {
+        cwd: path.join(__dirname, ".."), env: { ...process.env, ...runEnv(run) }, stdio: RUN_STDIO,
+      });
+      trackChild(run, child);
+      child.on("exit", (code) => { log(`draft worker for ${ticket.id} exited (${code})${run.cancelledBy ? " (cancelled)" : ""}`); endRun(run, log); done(); });
+      child.on("error", (e) => { log(`draft worker spawn error: ${e.message}`); endRun(run, log); done(); });
     });
-    child.on("exit", (code) => { log(`draft worker for ${ticket.id} exited (${code})`); done(); });
-    child.on("error", (e) => { log(`draft worker spawn error: ${e.message}`); done(); });
-  }, note);
+  }, note, run.id);
 }
 
 // Free-form /mio-da ask — same worker+serialization pattern so it can't deadlock
@@ -179,23 +244,29 @@ const { looksLikeBuild, isRerunRequest, wantsBuild } = require("./buildIntent");
 
 function enqueueAsk({ prompt, channel, thread_ts, responseUrl, mode, log, statusTs, resume, usageId, ephemeralUser, queueNote }) {
   const note = statusTs ? { channel, ts: statusTs, base: "⏳ Requesting Mio DA…" } : queueNote && queueNote.ts ? { channel, ...queueNote } : null;
+  // An ephemeral run has no public message to carry the button, but a worker-posted status gets it.
+  const run = registerRun({ kind: `ask ${mode || "answer"}`, channel, threadTs: thread_ts, statusTs, note, usageId, log });
+  if (note) note.runId = run.id;
   // Execute builds are the only writes → cap them to one at a time (isBuild).
   return scheduleWorker(mode === "execute", (done) => {
-    const { spawn } = require("child_process");
-    const args = [path.join(__dirname, "askWorker.js"), channel, thread_ts || "", prompt, responseUrl || "", mode || "answer", statusTs || "", resume || ""];
-    log(`spawning ask worker in ${channel} [${mode || "answer"}]${resume ? " (resume)" : ""}${ephemeralUser ? " (ephemeral)" : ""}…`);
-    const child = spawn(process.execPath, args, {
-      cwd: path.join(__dirname, ".."),
-      // The worker closes out its own usage row — it is the only side that knows
-      // the outcome and whether the backup LLM was used.
-      env: { ...process.env, MIODA_USAGE_ID: usageId ? String(usageId) : "", MIODA_EPHEMERAL_USER: ephemeralUser || "" },
-      stdio: "inherit",
+    run.ui.finally(() => {
+      const { spawn } = require("child_process");
+      const args = [path.join(__dirname, "askWorker.js"), channel, thread_ts || "", prompt, responseUrl || "", mode || "answer", statusTs || "", resume || ""];
+      log(`spawning ask worker in ${channel} [${mode || "answer"}]${resume ? " (resume)" : ""}${ephemeralUser ? " (ephemeral)" : ""}…`);
+      const child = spawn(process.execPath, args, {
+        cwd: path.join(__dirname, ".."),
+        // The worker closes out its own usage row — it is the only side that knows
+        // the outcome and whether the backup LLM was used.
+        env: { ...process.env, ...runEnv(run), MIODA_USAGE_ID: usageId ? String(usageId) : "", MIODA_EPHEMERAL_USER: ephemeralUser || "" },
+        stdio: RUN_STDIO,
+      });
+      trackChild(run, child);
+      // Safety net: a worker that dies before finishing (crash, OOM, kill) would
+      // leave the row stuck on "started" forever. Close it from the exit code.
+      child.on("exit", (code) => { log(`ask worker exited (${code})${run.cancelledBy ? " (cancelled)" : ""}`); finishUsage(run, usageId, code); endRun(run, log); done(); });
+      child.on("error", (e) => { log(`ask worker spawn error: ${e.message}`); finishUsage(run, usageId, null, e.message); endRun(run, log); done(); });
     });
-    // Safety net: a worker that dies before finishing (crash, OOM, kill) would
-    // leave the row stuck on "started" forever. Close it from the exit code.
-    child.on("exit", (code) => { log(`ask worker exited (${code})`); if (usageId && code !== 0) usage.finish(usageId, { status: "error", error: `worker exited ${code}` }); done(); });
-    child.on("error", (e) => { log(`ask worker spawn error: ${e.message}`); if (usageId) usage.finish(usageId, { status: "error", error: e.message }); done(); });
-  }, note);
+  }, note, run.id);
 }
 
 // Deeper investigation — the DA runs its engineering-investigation capability
@@ -203,18 +274,23 @@ function enqueueAsk({ prompt, channel, thread_ts, responseUrl, mode, log, status
 // and posts findings back into the same thread AS THE DA. Gated on ENGINEER_DIR.
 function enqueueEngineer({ channel, thread_ts, input, statusTs, log, usageId }) {
   const note = statusTs ? { channel, ts: statusTs, base: "🔎 Mio DA is investigating this deeper…" } : null;
+  const run = registerRun({ kind: "engineer", channel, threadTs: thread_ts, statusTs, note, usageId, log });
+  if (note) note.runId = run.id;
   return scheduleWorker(false, (done) => {
-    const { spawn } = require("child_process");
-    const args = [path.join(__dirname, "engineerWorker.js"), channel, thread_ts || "", input || "", statusTs || ""];
-    log(`spawning engineer worker in ${channel}…`);
-    const child = spawn(process.execPath, args, {
-      cwd: path.join(__dirname, ".."),
-      env: { ...process.env, MIODA_USAGE_ID: usageId ? String(usageId) : "" },
-      stdio: "inherit",
+    run.ui.finally(() => {
+      const { spawn } = require("child_process");
+      const args = [path.join(__dirname, "engineerWorker.js"), channel, thread_ts || "", input || "", statusTs || ""];
+      log(`spawning engineer worker in ${channel}…`);
+      const child = spawn(process.execPath, args, {
+        cwd: path.join(__dirname, ".."),
+        env: { ...process.env, ...runEnv(run), MIODA_USAGE_ID: usageId ? String(usageId) : "" },
+        stdio: RUN_STDIO,
+      });
+      trackChild(run, child);
+      child.on("exit", (code) => { log(`engineer worker exited (${code})${run.cancelledBy ? " (cancelled)" : ""}`); finishUsage(run, usageId, code); endRun(run, log); done(); });
+      child.on("error", (e) => { log(`engineer worker spawn error: ${e.message}`); finishUsage(run, usageId, null, e.message); endRun(run, log); done(); });
     });
-    child.on("exit", (code) => { log(`engineer worker exited (${code})`); if (usageId && code !== 0) usage.finish(usageId, { status: "error", error: `worker exited ${code}` }); done(); });
-    child.on("error", (e) => { log(`engineer worker spawn error: ${e.message}`); if (usageId) usage.finish(usageId, { status: "error", error: e.message }); done(); });
-  }, note);
+  }, note, run.id);
 }
 
 // One-line problem summary for the Support Spy handoff. Spawned (not in-process)
@@ -812,6 +888,42 @@ async function main() {
       // spawn two parallel sessions on the same ticket. In-memory (single daemon).
       const RUN_DA_COOLDOWN_MS = Number(process.env.RUN_DA_COOLDOWN_MS || 30000);
       const runDaLast = new Map(); // ticketId -> last-accepted click ts
+      // ⏹ Cancel on a DA run (src/runControl.js): drop it if it's still waiting, or stop it and
+      // everything it started if it's working. Anyone who can see the button can use it.
+      boltApp.action(runControl.ACTION_ID, async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const runId = body.actions && body.actions[0] && body.actions[0].value;
+          const who = body.user && body.user.id;
+          const channel = body.channel && body.channel.id;
+          const msg = body.message || {};
+          const run = runs.get(runId);
+          if (!run || run.ended) {
+            // Already over: just take the stale button off the message that was clicked.
+            if (msg.ts && runControl.hasControls(msg.blocks)) await client.chat.update({ channel, ts: msg.ts, text: msg.text || " ", blocks: runControl.withoutControls(msg.blocks) || sectionOf(msg.text) }).catch(() => {});
+            await client.chat.postEphemeral({ channel, user: who, thread_ts: msg.thread_ts, text: "That run already finished." }).catch(() => {});
+            return;
+          }
+          if (run.cancelledBy) return;
+          run.cancelledBy = who;
+          const wasRunning = run.state === "running";
+          const text = runControl.cancelledText(run, who);
+          if (!wasRunning) {
+            workerPool.cancel(run.id);
+            finishUsage(run, run.usageId, null);
+            endRun(run, log);
+          } else if (run.child && run.child.pid) {
+            const pids = procTree.killTree(run.child.pid);
+            log(`run ${run.id} (${run.kind}): stopping ${pids.length} process(es)`);
+            await new Promise((r) => setTimeout(r, 1500)); // its last in-flight edit lands before ours
+          }
+          const statusTs = run.statusTs || msg.ts;
+          await client.chat.update({ channel: run.channel || channel, ts: statusTs, text, blocks: sectionOf(text) }).catch((e) => log(`cancel note failed: ${e.data ? e.data.error : e.message}`));
+          if (run.noteTs && run.noteTs !== statusTs) await client.chat.update({ channel: run.channel || channel, ts: run.noteTs, text: run.noteBase, blocks: sectionOf(run.noteBase) }).catch(() => {});
+          log(`run ${run.id} (${run.kind}) cancelled by ${who} while ${wasRunning ? "running" : "queued"}`);
+        } catch (e) { log("run_cancel error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
+
       boltApp.action("run_va", async ({ ack, body, client }) => {
         await ack();
         try {

@@ -5,6 +5,7 @@
 // slash command's response_url so the answer still lands where it was asked.
 //   node askWorker.js <channel> <thread_ts> <prompt> [response_url]
 require("./env");
+require("./runControl").workerInit(); // the Cancel button stops this run cleanly (src/runControl.js)
 
 const { createSlackClient } = require("./slackClient");
 const { runMioVaAsk, offersDraft, humanizeReply } = require("./mioVaRunner");
@@ -73,10 +74,13 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
   if (!EPHEMERAL_USER) try {
     if (preStatusTs) {
       statusTs = preStatusTs;
+      require("./runControl").reportStatus(statusTs);
       await slack.update({ ts: statusTs, text: render() }).catch(() => {});
     } else {
       const s = await slack.post({ text: "🔎 Mio DA is working on this…", thread_ts });
       statusTs = s.ts;
+      require("./runControl").reportStatus(statusTs); // the Cancel button rides on it from the next update
+      await slack.update({ ts: statusTs, text: render() }).catch(() => {});
     }
     heartbeat = setInterval(() => slack.update({ ts: statusTs, text: render() }).catch(() => {}), 12000);
   } catch (e) {

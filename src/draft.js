@@ -53,10 +53,12 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
     // If an entry point pre-posted a "Requesting Mio DA…" message, morph THAT one
     // (no duplicate); otherwise post a fresh status now.
     if (statusTs) {
+      require("./runControl").reportStatus(statusTs);
       await slack.update({ ts: statusTs, text: render() }).catch(() => {});
     } else {
       const s = await slack.post({ text: `🔎 Mio DA is looking into this ${ticket.type} ticket…`, thread_ts });
       statusTs = s.ts;
+      require("./runControl").reportStatus(statusTs); // the Cancel button rides on it from the next update
     }
     const push = () => slack.update({ ts: statusTs, text: render() })
       .catch((e) => log("status update failed: " + (e.data ? e.data.error : e.message)));

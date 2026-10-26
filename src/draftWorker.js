@@ -2,6 +2,7 @@
 // stream never starves the server's event loop. Invoked as:
 //   node draftWorker.js <ticketId> [thread_ts]
 require("./env");
+require("./runControl").workerInit(); // the Cancel button stops this run cleanly (src/runControl.js)
 const shots = require("./shots");
 shots.startRun(); // this run's screenshot folder, handed to the DA's tools (src/shots.js)
 process.on("exit", () => shots.finish());

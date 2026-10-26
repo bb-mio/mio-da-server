@@ -54,7 +54,11 @@ function createSlackClient({ token, channel, dryRun = false, log = console.log }
 
     async update({ ts, text, markdown, blocks }) {
       if (dryRun) { log(`[dry-run] update ${ts}: ${String(markdown || text).replace(/\s+/g, " ").slice(0, 120)}`); return; }
-      await web.chat.update({ channel: resolvedChannel || channel, ts, text: text || "Membership.io Digital Assistant", blocks: blocks || blocksFor(markdown) });
+      let b = blocks || blocksFor(markdown);
+      // A DA run's status message keeps its Cancel button through every update (src/runControl.js).
+      const runId = process.env.MIODA_RUN_ID;
+      if (runId && ts && String(ts) === process.env.MIODA_STATUS_TS) b = require("./runControl").withControls({ text, blocks: b }, runId);
+      await web.chat.update({ channel: resolvedChannel || channel, ts, text: text || "Membership.io Digital Assistant", blocks: b });
     },
 
     // Ephemeral message — visible ONLY to `user` in the channel ("Only visible to you").

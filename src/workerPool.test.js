@@ -88,3 +88,26 @@ test("a failed Slack edit never blocks the queue; drain waits for everything", a
   await done;
   await pool.drain();
 });
+
+test("a queued run can be cancelled: it never starts and the ones behind it move up", async () => {
+  const notes = [];
+  const pool = createPool({ max: 1, note: async (n, text) => notes.push([n.ts, text]) });
+  const started = [];
+  const a = job("a", started), b = job("b", started), c = job("c", started);
+  const base = "⏳ Requesting Mio DA…";
+  pool.schedule(false, a.start, { channel: "C1", ts: "ta", base }, "run-a");
+  let bDone = false;
+  pool.schedule(false, b.start, { channel: "C1", ts: "tb", base }, "run-b").then(() => { bDone = true; });
+  pool.schedule(false, c.start, { channel: "C1", ts: "tc", base }, "run-c");
+  await settle();
+  assert.deepEqual(notes.slice(-1), [["tc", `${base} (Queue: 1/1, currently 3rd)`]]);
+  assert.equal(pool.cancel("run-b"), true);
+  await settle();
+  assert.equal(bDone, true, "the cancelled run's promise resolves");
+  assert.deepEqual(notes.slice(-1), [["tc", `${base} (Queue: 1/1, currently 2nd)`]]);
+  assert.equal(pool.cancel("run-b"), false, "already gone");
+  assert.equal(pool.cancel("run-a"), false, "a running run isn't the pool's to cancel");
+  a.finish();
+  await settle();
+  assert.deepEqual(started, ["a", "c"]);
+});

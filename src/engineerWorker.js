@@ -3,6 +3,7 @@
 // the Slack thread. Read-only — it never mutates a production system.
 //   node engineerWorker.js <channel> <thread_ts> <input> [statusTs]
 require("./env");
+require("./runControl").workerInit(); // the Cancel button stops this run cleanly (src/runControl.js)
 const shots = require("./shots");
 shots.startRun(); // this run's screenshot folder, handed to the DA's tools (src/shots.js)
 process.on("exit", () => shots.finish());
@@ -38,8 +39,8 @@ const log = (...a) => console.log(new Date().toISOString(), "[engineer-worker]",
 
   let statusTs = preStatusTs, lastEdit = 0;
   try {
-    if (statusTs) await slack.update({ ts: statusTs, text: render() }).catch(() => {});
-    else { const s = await slack.post({ text: render(), thread_ts }); statusTs = s.ts; }
+    if (statusTs) { require("./runControl").reportStatus(statusTs); await slack.update({ ts: statusTs, text: render() }).catch(() => {}); }
+    else { const s = await slack.post({ text: render(), thread_ts }); statusTs = s.ts; require("./runControl").reportStatus(statusTs); }
   } catch (e) { log("status post failed: " + (e.data ? e.data.error : e.message)); }
 
   const onProgress = (msg) => {

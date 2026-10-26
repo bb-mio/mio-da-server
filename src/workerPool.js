@@ -51,10 +51,10 @@ function createPool({ max = 3, note = async () => {}, log = () => {} } = {}) {
   }
 
   // note: { channel, ts, base } for the request's message, or null when there is none
-  // (automatic drafts, ephemeral replies).
-  function schedule(isBuild, start, noteRef = null) {
+  // (automatic drafts, ephemeral replies). key: the run's id, so a queued run can be cancelled.
+  function schedule(isBuild, start, noteRef = null, key = null) {
     return new Promise((resolve) => {
-      const job = { isBuild, note: noteRef && noteRef.channel && noteRef.ts && noteRef.base ? noteRef : null, shown: null };
+      const job = { isBuild, note: noteRef && noteRef.channel && noteRef.ts && noteRef.base ? noteRef : null, shown: null, key, resolve };
       job.start = (done) => start(() => { done(); resolve(); });
       queue.push(job);
       pump();
@@ -63,13 +63,24 @@ function createPool({ max = 3, note = async () => {}, log = () => {} } = {}) {
     });
   }
 
+  // Drop a run that is still WAITING (the Cancel button, 2026-10-26): it never starts, its
+  // schedule() promise resolves, and everyone behind it moves up. false = not queued (running or gone).
+  function cancel(key) {
+    const i = key == null ? -1 : queue.findIndex((j) => j.key === key);
+    if (i < 0) return false;
+    const [job] = queue.splice(i, 1);
+    job.resolve();
+    refresh();
+    return true;
+  }
+
   // Resolve once nothing is running or queued (shutdown drain).
   const drain = () => new Promise((resolve) => {
     (function check() { return active === 0 && queue.length === 0 ? resolve() : setTimeout(check, 200); })();
   });
 
   const stats = () => ({ active, queued: queue.length, max });
-  return { schedule, drain, stats };
+  return { schedule, cancel, drain, stats };
 }
 
 module.exports = { createPool, ordinal };
