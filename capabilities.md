@@ -402,6 +402,32 @@ raw lines of the kind that matters with `query … --limit 3` to quote as eviden
 - For a refund's "did they use it" USAGE signal prefer the Nova **team record** (`created_at`/`updated_at`/
   `quota_used`); reach for Loki for behaviour, errors, traces, and "what actually happened at time T".
 
+**🕰️ STATE AT TIME T — a record shows NOW, not THEN (rule, 2026-10-26).** Any "they shouldn't have been able to
+see/do X" or "it changed on its own" report is about the account's state AT THE MOMENT it happened. Tags, segment
+membership, prices, statuses and hub settings you read today are NOT evidence of that moment: staff and automations
+change them after the fact (often *because* of the incident). Before you conclude, or call the customer's premise
+wrong, rebuild the order of events from Loki:
+- **Dating a change needs a log line, never a column.** `taggables` has no timestamps, and `audiences.updated_at` moves
+  on every `location` ping, so neither one dates a tag. Admin edits on a contact are nginx write lines for its **audience
+  hash**: `query '{service_name="nginx"} |= "<audience hash>"'` and read the non-GET lines. Verified example: the
+  Contacts page adding a tag = `POST /api/internal/v2/tags/audience/<audience hash>`.
+- **What the member did, and when:** `query '{service_name="laravel"} |= "<audience id>"'` gives `Hub Registration`
+  (self-signup), `AudienceObserver@updated_audience_<id>` with the changed field names, `CreateLogTraceWithAttributes`
+  (every page/playlist/file they opened, with ids), and `CacheHubFileProgress-<hub id><file id><audience id>` with
+  `has_played`. Plays are also nginx `/nested/file/<file hash>/embed?…audience_hash=<audience hash>` lines.
+- **Their searches:** `query '{service_name="nginx"} |= "<hub hash>/search/files"'` (the `query=` is in the URL).
+  nginx lines carry no member id, and custom-domain hubs arrive from Cloudflare IPs, so match by user-agent and time
+  against that member's laravel lines.
+- **Old incidents:** ISO bounds, 24 h per call (`--from 2026-10-22T20:00:00Z --to 2026-10-23T20:00:00Z`). Loki keeps
+  ~60 days; past that the timeline is "unknown", never "the record shows".
+- **Look before you ask.** Only ask the customer for a time or sequence after Loki came back empty.
+- **Repro caveat:** impersonating that member today shows TODAY's access. If their state changed since, reproduce with
+  a member who is in the reporter's past state (for example, one outside the segment), or on dev.
+
+Why (Black Book thread, hub 37374, 2026-10-26): six DA runs read the member's current "Black Book" tag, dated it from
+`updated_at` (a location ping), "reproduced" as the now-tagged member, and told support the customer's premise was
+wrong. One nginx query showed staff added the tag at 01:10 UTC, an hour AFTER he searched and played the gated videos.
+
 ### GitHub source (searchie-inc) — READ-ONLY via `github-ro` ✅ deep
 Read the platform source to ground a diagnosis in the actual code — through the guarded wrapper, **never raw
 `gh`/curl with the token** (the wrapper holds the token, enforces GET-only, host-pins, and rate-limits):

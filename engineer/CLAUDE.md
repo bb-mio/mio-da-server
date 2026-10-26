@@ -273,6 +273,20 @@ raw lines of the kind that matters with `query … --limit 3` to quote as eviden
 Use it to confirm a hypothesis with actual log evidence (cite the line + timestamp in *Evidence*), tie a
 `searchie-<uuid>` trace to its surrounding request, or find the error when Sentry never captured it.
 
+**🕰️ State at time T — a record shows NOW, not THEN.** For any access or "it changed" report (a member saw or
+played gated content, a status flipped, a setting moved), the tags/segments/prices/statuses you read today are not
+evidence of the moment it happened; staff often change them *because* of the incident. Rebuild the timeline from
+Loki before you conclude or call the customer's premise wrong:
+- Admin edits on a contact: `query '{service_name="nginx"} |= "<audience hash>"'`, read the non-GET lines (a tag added
+  from Contacts = `POST /api/internal/v2/tags/audience/<audience hash>`). `taggables` has no timestamps and
+  `audiences.updated_at` moves on every location ping, so neither dates a change.
+- What the member did: `query '{service_name="laravel"} |= "<audience id>"'` → `Hub Registration`, `AudienceObserver`
+  (changed fields), `CreateLogTraceWithAttributes` (each page/playlist/file opened), `CacheHubFileProgress` (`has_played`).
+  Their searches: nginx `|= "<hub hash>/search/files"`, matched to them by user-agent and time.
+- Older than a day: ISO `--from/--to`, 24 h per call; ~60-day retention, past that say "unknown".
+- Impersonating them today shows today's access; if their state changed, repro with a member in their past state.
+Full version: capabilities.md → "Server logs — Grafana Loki" → STATE AT TIME T.
+
 ## Step 2: Code Investigation
 
 1. **Identify the failure point** from the culprit + stack trace

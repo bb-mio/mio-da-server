@@ -26,9 +26,9 @@ the internal-API token (via the mio-va CLAUDE.md).
 
 ## Scope (Tier 1)
 Reaches: Sentry (issues/traces/stack traces), GitHub source (searchie-inc), HubSpot
-tickets, membership.io internal API (read-only). Does NOT reach the DB or Loki — those
-need the VPN (Tier 2), which the Air does not have. The context tells the DA to say so
-rather than guess.
+tickets, membership.io internal API (read-only), production server logs in Grafana Loki
+(read-only via `~/nova-tools/loki-ro.mjs`, since 2026-08-27) and Nova (read-only). Does NOT
+run raw SQL on the DB — that needs the VPN (Tier 2), which the Air does not have.
 
 ## Deploy
 Copy `engineer/` and the new `src/*.js` to `~/mio-da-server`, set the env vars above,
