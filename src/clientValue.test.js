@@ -6,7 +6,7 @@ process.env.HS_DEAL_PIPELINES_FILE = path.join(os.tmpdir(), `cv-pipes-${process.
 process.env.CLIENT_REGISTRY_FILE = path.join(os.tmpdir(), `cv-reg-${process.pid}.json`);
 const test = require("node:test");
 const assert = require("node:assert");
-const { valueFrom, dealsFrom, levelOf, worth, planLabel, assess, cardLine, promptBlock } = require("./clientValue");
+const { valueFrom, dealsFrom, levelOf, levelWhy, worth, planLabel, assess, cardLine, promptBlock } = require("./clientValue");
 const { parseCanvasHtml } = require("./clientRegistry");
 
 const NOW = Date.parse("2026-10-27T12:00:00Z");
@@ -30,6 +30,17 @@ test("levels: Brandon's ten escalated customers (2026-10-27), by spend, tenure a
   assert.equal(levelOf({ spend: 2000, years: 1, extras: 2 }), "medium");
   assert.equal(levelOf({ spend: 1000, years: 3 }), "low");
   assert.equal(levelOf({ spend: 0, years: 0 }), null);
+});
+
+test("each level says which line it crossed", () => {
+  assert.equal(levelWhy({ level: "very_high", spend: 12405, years: 2.2 }), "over $11k");
+  assert.equal(levelWhy({ level: "very_high", spend: 6000, years: 1.1 }), "~$5.5k a year, over $5k a year");
+  assert.equal(levelWhy({ level: "high", spend: 8024, years: 5.1 }), "over $7.5k");
+  assert.equal(levelWhy({ level: "medium", spend: 6839, years: 7 }), "over $4k");
+  assert.equal(levelWhy({ level: "medium", spend: 2539, years: 3.3 }), "over $2k with 3 years");
+  assert.equal(levelWhy({ level: "medium", spend: 2100, years: 1.2, addons: ["AI-Chat"], extras: 1 }), "over $2k with extras (AI-Chat)");
+  assert.equal(levelWhy({ level: "low", spend: 1904, years: 1.9 }), "under $2k");
+  assert.equal(levelWhy({ level: "cancelled", status: "non_renewing" }), "non_renewing: not counted");
 });
 
 const PIPES = {
@@ -143,7 +154,8 @@ test("Shana: medium on her own, but she works for Matthias Barker (VIP), so the 
   assert.deepEqual(l.kinds.sort(), ["named", "works-for"]);
   assert.equal(l.value.level, "very_high");
   const line = cardLine(a);
-  assert.match(line, /^⚠️ \*Check before replying:\* \$5\.7k since \w{3} 2019 \(~\$\d+ a year\) · Legacy Business monthly \(true legacy, unmetered hours\), \$79\/mo · TME buyer · works for \*Matthias Barker \(VIP\)\*, very high value \$12k \(the canvas lists them as VA; their ticket from 2026-10-01 <https:\/\/app\.hubspot\.com\/contacts\/23365482\/record\/0-5\/48996840070\|Matthais Barker Hub Question>\)/);
+  assert.match(line, /^⚠️ \*Check before replying:\* 🟡 medium value: \$5\.7k spent \(\$4\.7k membership\.io \+ \$1k TME\), over \$4k · since \w{3} 2019 \(~\$\d+ a year\) · TME buyer · Legacy Business monthly \(true legacy, unmetered hours\), \$79\/mo · works for \*Matthias Barker \(VIP\)\*, very high value \(\$12k spent, over \$11k\) \(the canvas lists them as VA; their ticket from 2026-10-01 <https:\/\/app\.hubspot\.com\/contacts\/23365482\/record\/0-5\/48996840070\|Matthais Barker Hub Question>\)/);
+  assert.match(promptBlock(a), /Why this level: \$5,676 spent \(\$4,676 membership\.io \+ \$1,000 TME\), over \$4k, over 7\.2 years\. Indicators: TME buyer\./);
   assert.match(promptBlock(a), /Their own value: MEDIUM VALUE/);
   assert.match(promptBlock(a), /WORKS FOR Matthias Barker \(VIP\): the canvas lists them as VA/);
 });
@@ -153,7 +165,7 @@ test("a team member (platform user) on a client's team gets the client's caution
   const cb = fakeCb({ "m@matthiasjbarker.com": CB_MATTHIAS, "boss@small.co": { ...CB_MATTHIAS, customers: ["b"], paid: 900 } });
   const a = await assess("va@agency.co", { hs, cb, nova: null, reg: REG, teams: [{ teamId: 66251, teamName: "Matthias Barker", ownerEmail: "m@matthiasjbarker.com", role: "Member" }, { teamId: 1, teamName: "Own", ownerEmail: "va@agency.co", role: "Owner" }] });
   assert.ok(a.caution);
-  assert.match(cardLine(a), /^⚠️ \*Check before replying:\* works for \*Matthias Barker \(VIP\)\*, very high value \$12k \(team member \(platform user, role Member\) on their membership\.io team 66251 "Matthias Barker" in Nova\)/);
+  assert.match(cardLine(a), /^⚠️ \*Check before replying:\* works for \*Matthias Barker \(VIP\)\*, very high value \(\$12k spent, over \$11k\) \(team member \(platform user, role Member\) on their membership\.io team 66251 "Matthias Barker" in Nova\)/);
   const b = await assess("va@agency.co", { hs, cb, nova: null, reg: REG, teams: [{ teamId: 7, teamName: "Small Co", ownerEmail: "boss@small.co", role: "Admin" }] });
   assert.ok(!b.caution);
   assert.equal(cardLine(b), "");
@@ -183,7 +195,7 @@ test("a current Mastermind member is check-first even when they've paid us littl
   const hs = fakeHs({ contacts: { "j@r2r.com": { id: "31", props: { email: "j@r2r.com", mm_amt: "16200" } }, "gone@x.com": { id: "32", props: { email: "gone@x.com" } } }, deals: { "31": [{ dealname: "Monthly", amount: "16200", pipeline: "mm", dealstage: "act", closedate: "2026-06-25" }] } });
   const cb = fakeCb({ "j@r2r.com": { customers: ["j"], paid: 0, firstPaidAt: null, status: "active", planId: "creator-USD-Monthly", mrr: 0, addons: [] }, "gone@x.com": { customers: ["g"], paid: 5458, firstPaidAt: yearsAgo(6), status: "cancelled", planId: "pro-USD-Yearly", mrr: 0, addons: [] } });
   const j = await assess("j@r2r.com", { hs, cb, nova: null, teams: [], reg: REG });
-  assert.match(cardLine(j), /^🔴 \*Very high value, check before replying:\* \$16\.2k since Jun 2026 · Free \(Creator\) monthly · Mastermind member \(Purchased \/ Active\)/);
+  assert.match(cardLine(j), /^🔴 \*Very high value, check before replying:\* \$16\.2k spent \(\$16\.2k Mastermind\), over \$11k · since Jun 2026 · Mastermind member \(Purchased \/ Active\) · Free \(Creator\) monthly$/);
   const g = await assess("gone@x.com", { hs, cb, nova: null, teams: [], reg: REG });
   assert.equal(g.self.level, "cancelled");
   assert.ok(!g.caution);

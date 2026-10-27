@@ -193,6 +193,21 @@ function levelOf({ spend, years, cancelled, extras = 0 }) {
   return "low";
 }
 
+// Pure: which line the level crossed, in words ("over $11k", "$2k+ with 3 years").
+function levelWhy({ level, spend, years, addons = [], extras = 0, status }) {
+  const k = (n) => usd(n);
+  if (level === "cancelled") return `${status || "cancelled"}: not counted`;
+  if (level === "very_high") return spend >= T.veryHigh ? `over ${k(T.veryHigh)}` : `~${usd(spend / years)} a year, over ${k(T.veryHighPerYear)} a year`;
+  if (level === "high") return `over ${k(T.high)}`;
+  if (level === "medium") {
+    if (spend >= T.medium) return `over ${k(T.medium)}`;
+    if (years >= 2) return `over ${k(T.mediumWithTenure)} with ${Math.floor(years)} years`;
+    return `over ${k(T.mediumWithTenure)} with extras (${addons.slice(0, 3).join(", ") || `${extras}`})`;
+  }
+  if (level === "low") return spend < T.mediumWithTenure ? `under ${k(T.mediumWithTenure)}` : `under ${k(T.medium)}, under 2 years, no extras`;
+  return "nothing paid on record";
+}
+
 // Plan name with what kind of legacy it is (Brandon: the May 2023 legacy plans are metered, unlike the
 // true legacy plans with unmetered upload hours).
 function planLabel(planId, mrr) {
@@ -210,9 +225,18 @@ function worth(h, d, cb, { now = Date.now() } = {}) {
   const isMm = (x) => MASTERMIND_TRACKER.test(x.pipeline);
   const mastermindSpend = d.outside.filter(isMm).reduce((sum, x) => sum + x.amount, 0);
   // TME deals and the TME "…Amount" contact fields record the same purchases: take the larger.
-  const otherSpend = Math.max(d.outside.filter((x) => !isMm(x)).reduce((sum, x) => sum + x.amount, 0), h.tme);
+  const others = d.outside.filter((x) => !isMm(x));
+  const dealsOther = others.reduce((sum, x) => sum + x.amount, 0);
+  const otherSpend = Math.max(dealsOther, h.tme);
   const platform = hasCb ? cb.paid : h.hsSpend;
   const spend = platform + mastermindSpend + otherSpend;
+  // Where the money came from, for the card: membership.io, Mastermind, TME, Connect, …
+  const family = (p) => (/connect/i.test(p) ? "Connect" : /accelerator/i.test(p) ? "Accelerator" : /\b(dfy|dca)\b/i.test(p) ? "DFY" : "TME");
+  const parts = [];
+  if (platform > 0) parts.push({ label: "membership.io", amount: platform });
+  if (mastermindSpend > 0) parts.push({ label: "Mastermind", amount: mastermindSpend });
+  if (h.tme > dealsOther) parts.push({ label: "TME", amount: h.tme });
+  else for (const f of ["TME", "Connect", "Accelerator", "DFY"]) { const a = others.filter((x) => family(x.pipeline) === f).reduce((sum, x) => sum + x.amount, 0); if (a > 0) parts.push({ label: f, amount: a }); }
   const starts = [hasCb && cb.firstPaidAt ? cb.firstPaidAt * 1000 : null, d.firstAt, hasCb ? null : h.hsSince].filter(Boolean);
   const since = starts.length ? Math.min(...starts) : null;
   const years = since ? (now - since) / 3.156e10 : 0;
@@ -222,12 +246,17 @@ function worth(h, d, cb, { now = Date.now() } = {}) {
   const addons = hasCb ? cb.addons : h.hsAddons;
   const extras = addons.length + (h.mobileApp ? 1 : 0) + (h.customDomain ? 1 : 0);
   const level = levelOf({ spend, years, cancelled, extras });
+  const why = levelWhy({ level, spend, years, addons, extras, status });
+  const indicators = [];
+  if (d.mastermind) indicators.push(d.mastermind.state === "current" ? `Mastermind member (${d.mastermind.stage})` : d.mastermind.state === "paused" ? "Mastermind member, paused" : "former Mastermind member");
+  if (h.tmeBuyer || parts.some((x) => x.label === "TME")) indicators.push("TME buyer");
+  if (h.tmePartner) indicators.push("TME partner");
   const reasons = [];
   if (level === "very_high" || level === "high") reasons.push(`${LEVEL_LABEL[level]}: ${usdFull(spend)}${since ? ` since ${monthYear(since)}` : ""}${years >= 1 ? ` (~${usd(spend / years)} a year)` : ""}.`);
   if (mmCurrent) reasons.push(`Mastermind member (TME Mastermind Tracker: ${d.mastermind.stage}).`);
   if (h.dfy) reasons.push(`Done-for-you buyer or enquiry (${h.dfy}): someone else may own the reply.`);
   return {
-    spend, platform, platformSource: hasCb ? "Chargebee paid invoices" : "HubSpot Mio customer value (no Chargebee customer)",
+    spend, parts, why, indicators, platform, platformSource: hasCb ? "Chargebee paid invoices" : "HubSpot Mio customer value (no Chargebee customer)",
     mastermindSpend, otherSpend, outside: d.outside, mastermind: d.mastermind,
     since, years, level, cancelled, status,
     plan: planLabel(hasCb ? cb.planId : h.hsPlan, hasCb ? cb.mrr : 0), addons, extras,
@@ -408,32 +437,44 @@ function evidence(l, { slack = false } = {}) {
 }
 const verb = (l) => (l.audience ? "audience member (contact) in the hubs of" : l.weak ? "mentions" : l.kinds.includes("account") ? "on the account of" : "works for");
 
-// "$12.4k since Aug 2024 (~$5.6k a year) · Grow yearly"
+// "$5.7k spent ($4.7k membership.io + $1k TME), over $4k · since Aug 2019 (~$793 a year) · Legacy Business…"
+function spentText(v) {
+  const p = v.parts || [];
+  const split = p.length > 1 || (p.length === 1 && p[0].label !== "membership.io") ? ` (${p.map((x) => `${usd(x.amount)} ${x.label}`).join(" + ")})` : "";
+  return `${usd(v.spend)} spent${split}${v.why ? `, ${v.why}` : ""}`;
+}
 function summary(v) {
-  const bits = [`${usd(v.spend)}${v.since ? ` since ${monthYear(v.since)}` : ""}${v.years >= 1 ? ` (~${usd(v.spend / v.years)} a year)` : ""}`];
+  const bits = [spentText(v)];
+  if (v.since) bits.push(`since ${monthYear(v.since)}${v.years >= 1 ? ` (~${usd(v.spend / v.years)} a year)` : ""}`);
+  bits.push(...(v.indicators || []));
   if (v.plan) bits.push(v.plan);
   return bits.join(" · ");
 }
 
-// One context line for the ticket card; "" when there's nothing to flag.
+// One context line for the ticket card; "" when there's nothing to flag. Their own level is explained
+// whenever it's shown: what they spent and where (membership.io, TME, Mastermind), the line it crossed,
+// and the TME / Mastermind indicators (Brandon, 2026-10-27).
 function cardLine(a) {
   if (!a) return "";
   const s = a.self && a.self.found ? a.self : null;
   const lvl = s ? s.level : null;
-  const bits = [];
-  if (s && (lvl === "very_high" || lvl === "high" || lvl === "medium")) bits.push(summary(s));
-  if (s && s.mastermind && s.mastermind.state !== "former") bits.push(`Mastermind member (${s.mastermind.stage})`);
-  if (s && s.dfy) bits.push(`done-for-you enquiry (${String(s.dfy).replace(/;/g, ", ")}): the DFY team may own this`);
-  if (s && s.tmeBuyer && bits.length) bits.push("TME buyer");
-  for (const l of a.links.filter((x) => x.caution).slice(0, 2)) {
-    const v = l.value && l.value.found && l.value !== s && ["very_high", "high", "medium"].includes(l.value.level) ? `, ${LEVEL_LABEL[l.value.level].toLowerCase()} ${usd(l.value.spend)}` : "";
-    bits.push(`${verb(l)} *${linkLabel(l)}*${v} (${evidence(l, { slack: true })})`);
-  }
-  if (s && lvl === "cancelled" && bits.length) bits.push(`their own plan is ${s.status || "cancelled"}`);
+  const mmCurrent = !!(s && s.mastermind && s.mastermind.state !== "former");
   const head = lvl === "very_high" ? "🔴 *Very high value, check before replying:*"
     : lvl === "high" ? "🟠 *High value, check before replying:*"
     : a.caution ? "⚠️ *Check before replying:*"
     : lvl === "medium" ? "🟡 *Medium value:*" : null;
+  const bits = [];
+  if (s && (["very_high", "high", "medium"].includes(lvl) || mmCurrent)) {
+    // Under the ⚠️ heading the level isn't named yet: say it.
+    const prefix = head && head.startsWith("⚠️") ? (lvl === "medium" ? "🟡 medium value: " : lvl === "low" ? "low value: " : !lvl ? "no platform spend: " : "") : "";
+    bits.push(prefix + summary(s));
+  }
+  if (s && s.dfy) bits.push(`done-for-you enquiry (${String(s.dfy).replace(/;/g, ", ")}): the DFY team may own this`);
+  for (const l of a.links.filter((x) => x.caution).slice(0, 2)) {
+    const v = l.value && l.value.found && l.value !== s && ["very_high", "high", "medium"].includes(l.value.level) ? `, ${LEVEL_LABEL[l.value.level].toLowerCase()} (${spentText(l.value)})` : "";
+    bits.push(`${verb(l)} *${linkLabel(l)}*${v} (${evidence(l, { slack: true })})`);
+  }
+  if (s && lvl === "cancelled" && bits.length) bits.push(`their own plan is ${s.status || "cancelled"} (${usd(s.spend)} spent, not counted${s.indicators.length ? `; ${s.indicators.join(", ")}` : ""})`);
   if (head && bits.length) return `${head} ${bits.join(" · ")}`.slice(0, 2900);
   const aud = a.links.filter((l) => l.audience);
   if (aud.length) return `ℹ️ Audience member (contact) in the hubs of ${aud.map((l) => `*${linkLabel(l)}*`).join(", ")}: named in their tickets, but they're that client's customer, not their staff`.slice(0, 2900);
@@ -451,6 +492,7 @@ function promptBlock(a) {
   else if (!s.found) L.push("• Their own value: no HubSpot contact or Chargebee customer with this email.");
   else {
     L.push(`• Their own value: ${s.level ? LEVEL_LABEL[s.level].toUpperCase() : "NONE (nothing paid)"} · ${summary(s)}${s.status ? ` · plan status ${s.status}` : ""}${s.company ? ` · company ${s.company}` : ""}`);
+    L.push(`  Why this level: ${usdFull(s.spend)} spent${s.parts.length ? ` (${s.parts.map((x) => `${usdFull(x.amount)} ${x.label}`).join(" + ")})` : ""}, ${s.why}${s.years ? `, over ${s.years.toFixed(1)} years` : ""}. Indicators: ${s.indicators.length ? s.indicators.join(", ") : "no TME or Mastermind purchase"}.`);
     L.push(`  Spend ${usdFull(s.spend)} = ${usdFull(s.platform)} from ${s.platformSource}${s.mastermindSpend ? ` + ${usdFull(s.mastermindSpend)} Mastermind (Tracker)` : ""}${s.otherSpend ? ` + ${usdFull(s.otherSpend)} TME and other programmes bought outside Chargebee` : ""}.${s.chargebeeUrl ? ` Chargebee: ${s.chargebeeUrl}` : ""}${s.url ? ` HubSpot: ${s.url}` : ""}`);
     if (s.outside.length) L.push(`  Bought outside Chargebee: ${s.outside.slice(0, 6).map((x) => `${x.name || "deal"} ${usdFull(x.amount)} (${x.pipeline}, ${x.stage})`).join("; ")}`);
     if (s.mastermind) L.push(`  Mastermind: ${s.mastermind.state === "former" ? "former member" : s.mastermind.state === "paused" ? "paused member" : "CURRENT member"} (TME Mastermind Tracker: ${s.mastermind.name || "deal"} ${usdFull(s.mastermind.amount)}, ${s.mastermind.stage}).`);
@@ -473,7 +515,7 @@ function promptBlock(a) {
   return L.join("\n");
 }
 
-module.exports = { assess, valueFrom, dealsFrom, levelOf, worth, planLabel, cardLine, promptBlock, contactValue, propertyMeta, dealPipelines, pastTickets, novaTeams, novaAudienceTeams, hsClient, sameName, T };
+module.exports = { assess, valueFrom, dealsFrom, levelOf, levelWhy, worth, planLabel, cardLine, promptBlock, contactValue, propertyMeta, dealPipelines, pastTickets, novaTeams, novaAudienceTeams, hsClient, sameName, T };
 
 if (require.main === module) {
   const args = process.argv.slice(2);
