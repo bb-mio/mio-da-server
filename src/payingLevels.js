@@ -49,7 +49,7 @@ const HIGH_TIER_PLAN = /^(enterprise|summit-|scale-tme-plus-bundle|tme-grow|grow
 
 // Pure: the three levels for one lookup result (src/lookup.js lookupAccount).
 function levels(a) {
-  const out = { client: null, owns: [], audience: [], ours: [], highTier: [] };
+  const out = { client: null, owns: [], worksOn: [], audience: [], ours: [], highTier: [] };
   const b = (a && a.billing) || {};
   if (b.kind === "one") {
     const s = b.subscription;
@@ -61,9 +61,18 @@ function levels(a) {
   else if (b.kind === "notfound") out.client = { notfound: true };
   else out.client = { error: b.error || "Chargebee unavailable" };
 
-  for (const t of (a && a.teamHubs) || []) out.owns.push({ team: t.team.id, teamName: t.team.f.name || "?", hubs: Array.isArray(t.hubs) ? t.hubs.map((h) => h.f.title || String(h.id)) : [] });
-  // Owners are often members of their own hubs too; they pay nobody for those.
-  const ownTeams = new Set(out.owns.map((o) => String(o.team)));
+  // A team they're on with role Member/Admin is a client's team they work on as a TEAM MEMBER (a
+  // platform user with a seat), not their own: that client pays membership.io. Not to be confused
+  // with an AUDIENCE MEMBER, a contact in a client's hub (Brandon, 2026-10-27).
+  for (const t of (a && a.teamHubs) || []) {
+    const row = { team: t.team.id, teamName: t.team.f.name || "?", hubs: Array.isArray(t.hubs) ? t.hubs.map((h) => h.f.title || String(h.id)) : [] };
+    const role = t.team.f.role;
+    if (!role || /owner/i.test(role)) out.owns.push(row);
+    else out.worksOn.push({ ...row, role, owner: t.team.f["owner->email"] || null });
+  }
+  // Owners are often members of their own hubs too; they pay nobody for those (nor for the hubs of a
+  // client's team they work on).
+  const ownTeams = new Set([...out.owns, ...out.worksOn].map((o) => String(o.team)));
   const ownHubs = new Set(((a && a.teamHubs) || []).flatMap((t) => (Array.isArray(t.hubs) ? t.hubs.map((h) => String(h.id)) : [])));
   for (const m of (a && a.memberships) || []) {
     for (const h of Array.isArray(m.hubs) ? m.hubs : []) {
@@ -94,7 +103,8 @@ function render(a) {
   else if (c.error) client = `unknown (${c.error}).`;
   else client = `${c.name}${c.period ? `, ${c.period}` : ""}${c.amount != null ? ` ($${c.amount})` : ""}${c.addons.length ? ` + add-ons ${c.addons.join(", ")}` : ""} · ${c.status}${c.nextBillingAt ? ` · next billing ${day(c.nextBillingAt)}` : ""} (Chargebee ${c.plan}${c.count > 1 ? `; ${c.count} subscriptions on file, latest shown` : ""})`;
   L.push(`• AS A CLIENT, what they pay membership.io: ${client}`);
-  L.push(`  Their own teams and hubs: ${v.owns.length ? v.owns.map((o) => `team ${o.team} "${o.teamName}"${o.hubs.length ? ` (hubs: ${o.hubs.map((h) => `"${h}"`).join(", ")})` : " (no hubs)"}`).join("; ") : "none (no owner account with this email)"}`);
+  L.push(`  Their own teams and hubs: ${v.owns.length ? v.owns.map((o) => `team ${o.team} "${o.teamName}"${o.hubs.length ? ` (hubs: ${o.hubs.map((h) => `"${h}"`).join(", ")})` : " (no hubs)"}`).join("; ") : v.worksOn.length ? "none of their own (they're a team member on a client's team, below)" : "none (no owner account with this email)"}`);
+  if (v.worksOn.length) L.push(`• AS A TEAM MEMBER on a client's membership.io team, not their own (a platform user with a seat on that client's account, not a hub audience member; the client pays membership.io): ${v.worksOn.map((o) => `team ${o.team} "${o.teamName}", team role ${o.role}${o.owner ? `, owner ${o.owner}` : ""}${o.hubs.length ? ` (hubs: ${o.hubs.map((h) => `"${h}"`).join(", ")})` : ""}`).join("; ")}`);
   L.push(`• AS AN AUDIENCE MEMBER of our clients' hubs (they pay that client, not membership.io): ${v.audience.length ? v.audience.map((x) => `"${x.hub}" (client team "${x.teamName}" ${x.team})`).join(", ") : "none"}`);
   if (v.ours.length) L.push(`• IN OUR OWN HUBS (TME / Membership.io): ${v.ours.map((x) => `"${x.hub}" (${x.ours})`).join(", ")}`);
   return L.join("\n");

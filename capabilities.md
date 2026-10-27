@@ -272,6 +272,25 @@ Second opinions (Codex + Grok) now run on their own only for feasibility and imp
 ("is it possible / is there a way / how do I set up"); Investigate deeper is always reviewed; anything
 else only through the 🧪 Second opinion button.
 
+### Who is this, what are they worth, who do they work for? — `clientValue.js` ✅ desk + deep
+Every account lookup (lookup.js) now has a **CLIENT VALUE AND WHO THEY WORK FOR** section, and new ticket
+cards carry a ⚠️ Caution line (Brandon, 2026-10-27: Shana is Matthias Barker's community manager, so her
+ticket is "with caution, high spend"). It's the customer-caution check (check.py) in code:
+- **Their value:** lifetime spend = max(Mio customer value, total revenue) + every TME "…Amount" purchase;
+  TME programme flags; done-for-you; a cancelled or non-renewing plan. $1k+ is caution, $5k+ always escalates.
+- **Who they work for**, from evidence: the VIP/Enterprise canvas lists them (e.g. "(VA)"); they're a
+  team member on a client's team in Nova; their company email domain is a client's; or their own HubSpot
+  tickets name a client (typos allowed: "Matthais Barker"). They get the client's caution too.
+- **Two kinds of member — never mix them up:**
+  - **TEAM MEMBER**: a membership.io platform user with a seat on a client's team (Nova team role Member
+    or Admin). Staff working on that client's account; the client pays membership.io.
+  - **AUDIENCE MEMBER (contact)**: someone in a client's hub. The client's customer, who pays the client,
+    not us. A ticket from them naming the client is about their hub access, not a sign they work there.
+When the section says CAUTION, say so at the top of your answer with the reasons, and don't present a
+reply as ready to send: it needs escalating and discussing first. Re-check one email:
+`/usr/local/bin/node /Users/brandon/mio-da-server/src/clientValue.js <email> [--ticket <hubspot id>]`
+Is an email on the canvas? `/usr/local/bin/node /Users/brandon/mio-da-server/src/clientRegistry.js who <email>`
+
 ### Is Cloudflare breaking custom-domain hubs? — `cloudflareWatch.js` ✅ desk + deep
 `/usr/local/bin/node /Users/brandon/mio-da-server/src/cloudflareWatch.js check [<the hub's custom domain>]`
 Run it for "my hub is down / won't load / SSL error / 52x / timing out" on a hub with a CUSTOM DOMAIN. It

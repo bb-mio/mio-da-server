@@ -71,3 +71,17 @@ test("TME's other hubs (summits, workshops) are ours but not high-tier; Mastermi
   assert.match(lapsed, /^⭐ HIGH-TIER CUSTOMER: Mastermind purchase in HubSpot \(TME Mastermind: Purchase, Cancelled\)/, "Cancelled stays visible");
   assert.deepEqual(levels({ billing: { kind: "notfound" }, teamHubs: [], memberships: [], crm: { found: true, id: "9", mastermind: ["Cancelled"] } }).highTier, []);
 });
+
+test("a team member on a client's team (Nova role Member): not their own team, and not an audience member", () => {
+  const r = render({
+    billing: { kind: "notfound" },
+    teamHubs: [
+      { team: { id: 66251, f: { name: "Matthias Barker", role: "Member", "owner->email": "m@matthiasjbarker.com" } }, hubs: [hub(44801, "Matthias Barker Programs")] },
+      { team: { id: 29, f: { name: "Shana", role: "Owner" } }, hubs: [] },
+    ],
+    memberships: [{ hubs: [hub(44801, "Matthias Barker Programs", { label: "Matthias Barker", id: 66251 })] }],
+  });
+  assert.match(r, /Their own teams and hubs: team 29 "Shana" \(no hubs\)$/m);
+  assert.match(r, /AS A TEAM MEMBER on a client's membership\.io team, not their own \(a platform user with a seat on that client's account, not a hub audience member; the client pays membership\.io\): team 66251 "Matthias Barker", team role Member, owner m@matthiasjbarker\.com \(hubs: "Matthias Barker Programs"\)/);
+  assert.match(r, /AS AN AUDIENCE MEMBER of our clients' hubs \(they pay that client, not membership\.io\): none$/m);
+});

@@ -92,6 +92,11 @@ function buildTicketBlocks(ticket, { store, spam: pre } = {}) {
     blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: `👤 ${[who, mail].filter(Boolean).join("   ·   ")}` }] });
   }
 
+  // What they're worth and who they work for (clientValue.js, set by the poller): a caution line
+  // when a reply needs checking first, e.g. a VIP's assistant writing in.
+  const valueLine = ticket._value && !spam.spam ? require("./clientValue").cardLine(ticket._value) : "";
+  if (valueLine) blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: valueLine }] });
+
   // Cleaned, truncated body as an inline preview (raw email HTML is stripped).
   const preview = excerpt(ticket.body);
   if (preview) blocks.push({ type: "section", text: { type: "mrkdwn", text: `>${preview}` } });

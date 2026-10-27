@@ -37,6 +37,8 @@ const WIRED = [
   { name: "Cloudflare watch (custom-domain hubs vs Cloudflare status)", file: "src/cloudflareWatch.js", token: "cloudflareWatch.js" },
   { name: "Grok live web/X search (locked down)", file: "src/grok.js", token: "grok.js" },
   { name: "customer success precedent (Karleigh's and Paulina's Slack messages)", file: "src/successPrecedent.js", token: "successPrecedent.js" },
+  { name: "client value + who they work for (caution check, canvas, team members, tickets)", file: "src/clientValue.js", token: "clientValue.js" },
+  { name: "client list from the VIP/Enterprise canvas", file: "src/clientRegistry.js", token: "clientRegistry.js" },
 ];
 
 // Contexts that must each be able to SEE the registry (they are separate loads).

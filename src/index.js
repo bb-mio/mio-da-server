@@ -492,6 +492,8 @@ async function pollTicketsOnce({ hubspot, slack, store, chargebee }) {
 
   const draftEnabled = process.env.MIOVA_DRAFT !== "0";
   for (const t of toPost) {
+    // What the sender is worth and who they work for (clientValue.js): the card's caution line.
+    if (!t._spam && t.senderEmail && process.env.CLIENT_VALUE_CARD !== "0") t._value = await cardValue(t);
     await handleTicketEvent(t, { slack, store, spam: t._spam });
     store.mark("ticket", t.id);
     log(`handled ticket ${t.id}`);
@@ -513,6 +515,26 @@ async function pollTicketsOnce({ hubspot, slack, store, chargebee }) {
   if (newWatermark && newWatermark !== watermark) store.setMeta(TICKET_WATERMARK, newWatermark);
 
   return toPost.length;
+}
+
+// Capped, so a slow HubSpot or Nova never holds a card back; on a timeout the card posts without
+// the line and the DA run still gets the full check in its account lookup.
+async function cardValue(t) {
+  const started = Date.now();
+  let timer;
+  try {
+    const a = await Promise.race([
+      require("./clientValue").assess(t.senderEmail, { ticket: t, log }),
+      new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timed out")), Number(process.env.CLIENT_VALUE_TIMEOUT_MS || 20000)); }),
+    ]);
+    if (a.caution || a.links.length) log(`client value for ticket ${t.id}: ${a.caution ? "CAUTION" : "linked"} (${Date.now() - started} ms)`);
+    return a;
+  } catch (e) {
+    log(`client value for ticket ${t.id} skipped: ${e.message}`);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // email -> Slack user id, from SLACK_USER_MAPPING (JSON). Keys lowercased.

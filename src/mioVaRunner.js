@@ -878,7 +878,7 @@ async function runMioVaAsk(text, opts = {}) {
     if (quick) { if (opts.onFastLane) opts.onFastLane(quick); return quick.text; }
   }
   const success = await successP;
-  if (success && opts.onProgress) opts.onProgress("🤝 Found how Karleigh and Paulina handled this before");
+  if (success && opts.onProgress) opts.onProgress("🤝 Reviewing Slack messages...");
   const run = runMioVaRaw(withLessons(buildAskPrompt(text + video + (pre ? pre.block : "") + success, { mode: opts.mode }), scope), { ...opts, thinkTokens, timeoutMs, model, stallMs, fallbackText: text, noFallback, cwd: contextDirFor(opts.mode), zapier, devOnly: devRun });
   if (!isExec || devRun) return run;
   // Always hand the token back, success or failure. The agent may switch teams

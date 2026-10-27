@@ -54,13 +54,16 @@ function hubHash(id) {
   } catch { return null; }
 }
 
+// A team row from users→teams carries the user's role on it; no role (older rows) counts as theirs.
+const isOwnTeam = (team) => !team.f.role || /owner/i.test(team.f.role);
+
 const via = (target, parent, id, rel, type) => `/nova-api/${target}?viaResource=${parent}&viaResourceId=${id}&viaRelationship=${rel}&relationshipType=${type}&perPage=50`;
 
 // The HubSpot property that records TME Mastermind purchases (values: Purchase, Annual, Monthly,
 // Cancelled, Paused, Ascended, Partner). "Purchase" marks a Mastermind member (Brandon, 2026-10-19).
 const MASTERMIND_PROP = "n50__mechanical___tme_mastermind";
 
-async function lookupAccount(email, { nova = novaRo, chargebee = null, hubspot, concurrency = Number(process.env.LOOKUP_CONCURRENCY || 6) } = {}) {
+async function lookupAccount(email, { nova = novaRo, chargebee = null, hubspot, clientValue, concurrency = Number(process.env.LOOKUP_CONCURRENCY || 6) } = {}) {
   const started = Date.now();
   const limit = gate(concurrency);
   let reads = 0;
@@ -90,7 +93,16 @@ async function lookupAccount(email, { nova = novaRo, chargebee = null, hubspot, 
     Promise.all(members.map(async (a) => ({ audience: a, hubs: await soft(read(via("hubs", "audiences", a.id, "hubs", "belongsToMany"))) }))),
   ]);
 
-  // 3. The hubs on each of their own teams, at once.
+  // Their value and who they work for (clientValue.js), from the teams and memberships just read;
+  // runs alongside the hub reads below. On by default for real runs; tests pass their own HubSpot.
+  const valueOn = clientValue !== undefined ? !!clientValue : hubspot === undefined && !!process.env.HUBSPOT_TOKEN;
+  const valueP = !valueOn ? Promise.resolve(null) : require("./clientValue").assess(email, {
+    nova,
+    teams: ownerTeams.flatMap((o) => (Array.isArray(o.teams) ? o.teams : []).map((t) => ({ teamId: t.id, teamName: t.f.name || "?", ownerEmail: String(t.f["owner->email"] || "").toLowerCase(), role: String(t.f.role || "") }))),
+    audienceTeams: memberships.flatMap((m) => (Array.isArray(m.hubs) ? m.hubs : []).map((h) => h.f.team || {})).filter((t) => t.id).map((t) => ({ teamId: t.id, teamName: t.label || "?" })),
+  }).catch((e) => ({ error: e.message }));
+
+  // 3. The hubs on each team they're on (their own, or a client's they work on), at once.
   const teams = ownerTeams.flatMap((o) => (Array.isArray(o.teams) ? o.teams.map((t) => ({ user: o.user, team: t })) : []));
   const teamHubs = await Promise.all(teams.map(async (x) => ({ ...x, hubs: await soft(read(via("hubs", "teams", x.team.id, "hubs", "hasMany"))) })));
 
@@ -106,8 +118,9 @@ async function lookupAccount(email, { nova = novaRo, chargebee = null, hubspot, 
     hubDetails[h.id] = { rec, prices };
   }));
 
+  const value = await valueP;
   return {
-    email, ms: Date.now() - started, reads,
+    email, ms: Date.now() - started, reads, value,
     errors: [users, audiences].filter((x) => x && x.error).map((x) => x.error),
     owners: ownerTeams, teamHubs, hubDetails, memberships, billing, crm,
   };
@@ -124,6 +137,7 @@ function format(r) {
   // Who pays whom, worked out in code (payingLevels.js): audience members pay a client, clients
   // pay membership.io, TME / Enterprise / Mastermind pay large sums. Never mix them up.
   L.push("", "WHO PAYS WHOM (computed from everything below; read this first):", require("./payingLevels").render(r));
+  if (r.value) L.push("", r.value.error ? `CLIENT VALUE: ⚠️ ${r.value.error}` : require("./clientValue").promptBlock(r.value));
   L.push("", "AS A CLIENT: their owner/team accounts (Nova users). Clients pay membership.io; their plan is under CHARGEBEE:");
   if (!r.owners.length) L.push("• none: no user account with this email");
   for (const o of r.owners) {
@@ -131,7 +145,8 @@ function format(r) {
     if (o.teams && o.teams.error) L.push(`  ⚠️ teams: ${o.teams.error}`);
     for (const t of r.teamHubs.filter((x) => x.user.id === o.user.id)) {
       const hubs = Array.isArray(t.hubs) ? (t.hubs.length ? t.hubs.map(hubLine).join(" · ") : "no hubs") : `⚠️ ${t.hubs.error}`;
-      L.push(`  – team ${t.team.id} "${t.team.f.name || "?"}" · ${NOVA_UI}/teams/${t.team.id} · hubs: ${hubs}`);
+      const theirs = isOwnTeam(t.team);
+      L.push(`  – team ${t.team.id} "${t.team.f.name || "?"}"${theirs ? "" : ` (NOT THEIR OWN: they're a TEAM MEMBER, role "${t.team.f.role || "?"}", on a client's membership.io team, a platform user with a seat on that account (not a hub audience member); owner ${t.team.f["owner->email"] || "?"})`} · ${NOVA_UI}/teams/${t.team.id} · hubs: ${hubs}`);
       for (const h of Array.isArray(t.hubs) ? t.hubs : []) {
         const d = (r.hubDetails || {})[h.id];
         if (!d) continue;
@@ -177,7 +192,7 @@ function format(r) {
   return L.join("\n");
 }
 
-module.exports = { lookupAccount, format, hubHash, gate, novaRo };
+module.exports = { lookupAccount, format, hubHash, gate, novaRo, rowsOf, via, isOwnTeam };
 
 if (require.main === module) {
   require("./env");
