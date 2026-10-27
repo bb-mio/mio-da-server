@@ -61,7 +61,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Personalisation tokens ({{ first_name }}) | Text and button tokens | partial | Become {{viewer.first_name}}; work in headlines, text and buttons, not in page titles, menu labels or emails | [v3-facts] |
 | Embed code blocks and iframes | Embed-code block; iframes (Grow+) | partial | Only allowlisted iframe hosts work; eng adds new hosts (tockify.com added 10-15) | [migration] |
 | Custom CSS | Theme → Custom CSS (Scale) | partial | No admin field (Settings V2 off); set via API or MCP; V2 CSS doesn't carry and is rewritten by hand | [migration] |
-| Colours, fonts, logo, light/dark | Hub theme (Customize) | same | Hub editor appearance panel; carried by migration (very light primaries get a dark-mode lock) | MIO-4071 |
+| Colours, fonts, logo, light/dark | Hub theme (Customize) | same | Hub editor appearance panel; branding image edits stay a draft until Publish; carried by migration (very light primaries get a dark-mode lock) | MIO-4071, MIO-4289 |
 | Navigation menus | Header and footer menu | same | Editor nav panel, icons from the icon grid; carried by migration | [migration] |
 | Hub templates | Standard (Grow+) and premium (Scale) templates; Copy Template URL | partial | New hubs can start from the starter template where enabled; no template picker in the admin | [docs] |
 | Login and register pages | System login and register pages | same | Default Sign In and Sign Up pages with an editable brand panel | MIO-4532 |

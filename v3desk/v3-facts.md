@@ -156,12 +156,14 @@ Sources are written in brackets:
   - On a public hub, discussions can be members-only [MIO-4582], and a paid hub's discussions are members-only [MIO-5582].
 - **Signed-out visitors:**
   - can't play paid or scheduled lessons [MIO-5589/5698]
+  - going to a gated playlist, lesson or piece of content now sends them to sign-in instead of a 404 [MIO-5708, HUB v0.144.0]
   - are sent to login from the member directory
   - can see attachments on public posts [MIO-5427]
 - **Spaces and playlists:** spaces can be hidden [MIO-4711] or given explicit access grants [MIO-3235]. Playlists can be locked to "Specific people" [MIO-4947].
 - **Team admins** (not just owners) can use the admin, but money, credentials and access changes stay owner-only [MIO-4575]. Team invites go out by email [MIO-4629].
 - **Member roles in the admin:** hub → Members → a member's row menu, or **Role** in their record, sets **Admin**, **Moderator** or **Member** [MIO-6040, PL 1.29.0]. The docs say only the team owner can change roles; release 1.32.0 lets team admins set Moderator or clear a role [MIO-6081]. Banned, suspended or removed members have no role choices.
 - **Warning or banning a member** isn't done in the admin. Use the member's profile in the hub ("Open profile in hub") [docs admin-members].
+- **Muted members:** a muted member now sees a muted notice when trying to comment, instead of a retry error [MIO-5070, HUB v0.144.0].
 - **Achievements in the admin:** hub → Members → **Achievements** creates badges [MIO-6030, PL 1.31.0].
   - A badge is either given by hand, or earned automatically by a rule: log in N times, search N times, member for N days, or complete content (up to 50 items).
   - "Notify members who already qualify" only controls the backfill notifications; qualifying members get the badge either way.
@@ -188,6 +190,8 @@ Sources are written in brackets:
 ## 7. Pages and the editor
 
 - **Sign In / Sign Up pages:** every hub has default Sign In and Sign Up pages [MIO-4532]. The onboarding page is editable [MIO-5017].
+- **Page header controls:** a page can be set to hide the header search box, Sign In and Sign Up buttons [MIO-5287, HUB v0.144.0].
+- **Countdown blocks:** the editor has a Countdown section with a Deadline control [HUB v0.144.0].
 - **Deleting pages:** a deleted page goes to trash for 30 days and can be restored.
 - **Personal greetings:** text like `{{viewer.first_name|friend}}` personalises headlines, text and buttons. These tokens don't work in page titles, menu labels or emails yet.
 - **Google Tag Manager:** a hub can store a GTM ID **through the API only** (`settings.tracking.gtm_container_id`). There's no admin field, and whether hubs load it isn't verified [docs admin-hub-settings].
