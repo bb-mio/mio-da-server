@@ -71,7 +71,10 @@ function cleanBody(raw) {
 // Compact single-line preview: flatten newlines + drop image markers, truncate.
 function excerpt(body, max = MAX_BODY) {
   const s = cleanBody(body).replace(/\[image:[^\]]*\]/gi, " ").replace(/\s+/g, " ").trim();
-  return s.length > max ? s.slice(0, max).trimEnd() + "…" : s;
+  if (s.length <= max) return s;
+  // Never cut an emoji in half: a lone surrogate makes Slack reject the whole card with
+  // "internal_error" (2026-10-27: one spam card blocked every ticket behind it for 2 hours).
+  return s.slice(0, max).replace(/[\uD800-\uDBFF]$/, "").trimEnd() + "…";
 }
 
 // mio-da often formats URLs as code (`https://…`), 4-space-indents them, or

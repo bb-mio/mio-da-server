@@ -4,6 +4,17 @@
 
 const { WebClient } = require("@slack/web-api");
 
+// Half an emoji (a lone UTF-16 surrogate, left by cutting text mid-character) makes Slack reject the
+// whole message with "internal_error". Drop any from everything we send (2026-10-27: one ticket
+// card's cut preview blocked the ticket feed for 2 hours).
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+function wellFormed(x) {
+  if (typeof x === "string") return x.replace(LONE_SURROGATE, "");
+  if (Array.isArray(x)) return x.map(wellFormed);
+  if (x && typeof x === "object") return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, wellFormed(v)]));
+  return x;
+}
+
 function createSlackClient({ token, channel, dryRun = false, log = console.log } = {}) {
   token = token || process.env.SLACK_BOT_TOKEN;
   channel = channel || process.env.SLACK_CHANNEL || "#mio-da";
@@ -34,7 +45,7 @@ function createSlackClient({ token, channel, dryRun = false, log = console.log }
         log(`[dry-run] ${where}${asUser ? ` as ${asUser.username}` : ""}: ${String(markdown || text).replace(/\s+/g, " ").slice(0, 140)}`);
         return { ts };
       }
-      const r = await web.chat.postMessage({
+      const r = await web.chat.postMessage(wellFormed({
         channel, thread_ts,
         ...(asUser && asUser.username ? { username: asUser.username } : (username ? { username } : {})),
         ...(asUser && asUser.icon_url ? { icon_url: asUser.icon_url } : (icon ? { icon_emoji: icon } : {})),
@@ -47,7 +58,7 @@ function createSlackClient({ token, channel, dryRun = false, log = console.log }
         // unfurl:false turns off link previews (a previewed Slack message link shows as
         // "Part of this message can't be shown here"). Omitted = Slack's defaults, as before.
         ...(unfurl === false ? { unfurl_links: false, unfurl_media: false } : {}),
-      });
+      }));
       resolvedChannel = r.channel;
       return { ts: r.ts, channel: r.channel };
     },
@@ -58,7 +69,7 @@ function createSlackClient({ token, channel, dryRun = false, log = console.log }
       // A DA run's status message keeps its Cancel button through every update (src/runControl.js).
       const runId = process.env.MIODA_RUN_ID;
       if (runId && ts && String(ts) === process.env.MIODA_STATUS_TS) b = require("./runControl").withControls({ text, blocks: b }, runId);
-      await web.chat.update({ channel: resolvedChannel || channel, ts, text: text || "Membership.io Digital Assistant", blocks: b });
+      await web.chat.update(wellFormed({ channel: resolvedChannel || channel, ts, text: text || "Membership.io Digital Assistant", blocks: b }));
     },
 
     // Ephemeral message — visible ONLY to `user` in the channel ("Only visible to you").
@@ -121,4 +132,4 @@ function createSlackClient({ token, channel, dryRun = false, log = console.log }
   };
 }
 
-module.exports = { createSlackClient };
+module.exports = { createSlackClient, wellFormed };
