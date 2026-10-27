@@ -29,3 +29,11 @@ test("output: the answer text, a cancelled tool run, and an error line", () => {
   assert.match(parseOutput('permission required: Fetch: file:///x was not run, as a headless run cannot ask for approval {"text":"","stopReason":"cancelled"}').error, /^cancelled: permission required/);
   assert.deepEqual(parseOutput("Error: Failed to load config: TOML parse error"), { error: "Error: Failed to load config: TOML parse error" });
 });
+
+test("model and reasoning effort are passed through only when set", () => {
+  const a = lockedArgs({ cwd: "/tmp/x", promptFile: "/tmp/x/p.txt", effort: "low", model: "grok-4.7" });
+  assert.deepEqual(a.slice(a.indexOf("--reasoning-effort"), a.indexOf("--reasoning-effort") + 2), ["--reasoning-effort", "low"]);
+  assert.deepEqual(a.slice(a.indexOf("--model"), a.indexOf("--model") + 2), ["--model", "grok-4.7"]);
+  const b = lockedArgs({ cwd: "/tmp/x", promptFile: "/tmp/x/p.txt" });
+  assert.ok(!b.includes("--reasoning-effort") && !b.includes("--model"));
+});

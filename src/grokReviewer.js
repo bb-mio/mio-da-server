@@ -42,7 +42,12 @@ async function reviewWithGrok({ question = "", answer = "", mode = "quick" } = {
   const base = { mode, backend: "grok-cli", model: "grok" };
   if (!String(answer).trim()) return { ...base, status: "unavailable", reason: "empty answer", elapsedMs: 0 };
   const prompt = `${RULES}\n\nCUSTOMER'S QUESTION AND CONTEXT:\n${clip(noEmails(question), 6000)}\n\nTHE ASSISTANT'S ANSWER:\n${clip(noEmails(answer), 8000)}`;
-  const r = await ask(prompt, { purpose: `review:${mode}`, maxTurns: 8, timeoutMs: Number(process.env.GROK_REVIEW_TIMEOUT_MS || 180000) });
+  // Low reasoning effort (Brandon, 2026-10-27: "Grok times out after 3 minutes"). Timed on three real
+  // reviews: 19-34 s against 39-117 s at the default, and it still raised the real gaps.
+  const r = await ask(prompt, {
+    purpose: `review:${mode}`, maxTurns: 8, timeoutMs: Number(process.env.GROK_REVIEW_TIMEOUT_MS || 180000),
+    effort: process.env.GROK_REVIEW_EFFORT || "low", model: process.env.GROK_REVIEW_MODEL || undefined,
+  });
   if (r.error) return { ...base, status: "unavailable", reason: `Grok: ${String(r.error).slice(0, 160)}`, elapsedMs: Date.now() - started };
   const v = extractJson(r.text);
   if (!v) return { ...base, status: "inconclusive", reason: "could not parse Grok's verdict", elapsedMs: Date.now() - started };

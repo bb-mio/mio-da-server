@@ -30,3 +30,10 @@ test("Grok down or unreadable is unavailable/inconclusive, never a pass", async 
   const pass = await reviewWithGrok({ question: "q", answer: "a" }, { ask: async () => ({ text: JSON.stringify({ ...verdict, verdict: "pass", issues: [] }) }) });
   assert.strictEqual(pass.passed, true);
 });
+
+test("reviews ask Grok for low reasoning effort (the 3-minute timeouts, 2026-10-27)", async () => {
+  let opts;
+  await reviewWithGrok({ question: "q", answer: "a" }, { ask: async (p, o) => { opts = o; return { text: '{"verdict":"pass","score":90,"summary":"ok","issues":[]}' }; } });
+  assert.equal(opts.effort, "low");
+  assert.equal(opts.timeoutMs, 180000);
+});

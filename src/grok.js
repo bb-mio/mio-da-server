@@ -32,7 +32,7 @@ const LOG = () => process.env.GROK_LOG || path.join(ROOT, "data", "grok.jsonl");
 const lockPath = () => process.env.GROK_LOCK || path.join(ROOT, "data", "grok.lock");
 
 // The locked command line. Pure, so the lockdown is tested.
-function lockedArgs({ cwd, promptFile, maxTurns = 6, model } = {}) {
+function lockedArgs({ cwd, promptFile, maxTurns = 6, model, effort } = {}) {
   return [
     "--prompt-file", promptFile,
     "--cwd", cwd,
@@ -44,6 +44,7 @@ function lockedArgs({ cwd, promptFile, maxTurns = 6, model } = {}) {
     "--max-turns", String(maxTurns),
     "--output-format", "json",
     ...(model ? ["--model", model] : []),
+    ...(effort ? ["--reasoning-effort", effort] : []),
   ];
 }
 
@@ -104,7 +105,7 @@ function run(args, { timeoutMs }) {
 }
 
 // Ask Grok one thing. → { text } or { error }. purpose names the caller in the usage log.
-async function ask(prompt, { purpose = "ask", maxTurns = 6, timeoutMs = 150000, model } = {}) {
+async function ask(prompt, { purpose = "ask", maxTurns = 6, timeoutMs = 150000, model, effort } = {}) {
   const t0 = Date.now();
   const { redactSecrets } = require("./secrets");
   const r = await withLock(async () => {
@@ -112,7 +113,7 @@ async function ask(prompt, { purpose = "ask", maxTurns = 6, timeoutMs = 150000, 
     const promptFile = path.join(cwd, "prompt.txt"); // in its own folder: it has no tool that reads files
     try {
       fs.writeFileSync(promptFile, redactSecrets(String(prompt)), { mode: 0o600 });
-      const res = await run(lockedArgs({ cwd, promptFile, maxTurns, model }), { timeoutMs });
+      const res = await run(lockedArgs({ cwd, promptFile, maxTurns, model, effort }), { timeoutMs });
       if (res.timedOut) return { error: `timed out after ${Math.round(timeoutMs / 1000)}s` };
       const p = parseOutput(res.out || res.err);
       if (p.error && /not authenticated|log ?in|sign ?in/i.test(`${p.error} ${res.err}`)) return { error: "Grok isn't signed in on the Air (GROK_HOME=~/.mioda-grok grok login --device-auth)" };
