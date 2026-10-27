@@ -11,6 +11,7 @@ const LOG = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "rl-")), "codex-revi
 process.env.CODEX_REVIEW_LOG = LOG;
 process.env.CODEX_OPENAI_API_KEY = "sk-test-000000000000000000";
 process.env.CODEX_REVIEW = "1";
+process.env.REVIEW_SCOPE = "risk"; // these cases pin the risk-score gate; reviewScope.test.js covers the default
 delete process.env.CODEX_REVIEW_DEEP;
 
 const { runReviewLoop, formatReviewBlock, critiqueForRerun } = require("./reviewLoop");

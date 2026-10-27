@@ -170,9 +170,16 @@ async function runReviewLoop({
   if (!enabled()) return { answer, review: null, gate, skipped: "disabled", block: "" };
 
   const always = mode === "forced" || (mode === "deep" && process.env.CODEX_REVIEW_DEEP !== "gated");
-  if (!always && !gate.shouldReview) {
-    record({ ...base, outcome: "skipped-below-threshold" });
-    return { answer, review: null, gate, skipped: "below-threshold", block: "" };
+  // Who gets a second opinion on its own (Brandon, 2026-10-27): every feasibility or implementation
+  // question; never customer success work (it follows Karleigh's and Paulina's precedent instead,
+  // successPrecedent.js); anything else only through the Second opinion button. Investigate deeper
+  // stays always-reviewed. REVIEW_SCOPE=risk brings back the risk-score gate for quick answers.
+  const kind = require("./requestKind").kindOf(question, { ticketType: context.ticketType });
+  const byRisk = (process.env.REVIEW_SCOPE || "feasibility") === "risk";
+  if (!always && !(byRisk ? gate.shouldReview : kind.feasibility)) {
+    const why = byRisk ? "below-threshold" : kind.success ? "customer-success" : "not-feasibility";
+    record({ ...base, outcome: `skipped-${why}` });
+    return { answer, review: null, gate, skipped: why, block: "" };
   }
 
   const status = (t) => { try { onStatus(t); } catch {} };

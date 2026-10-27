@@ -810,10 +810,12 @@ function runMioVaForTicket(ticket, opts = {}) {
   // they never write (zapierMcp.js).
   // A timed-out draft's partial findings skip cleanDraft: it slices from "Verdict:" or
   // "Root cause:" and would cut off the timed-out disclaimer above them.
+  // Customer success work: Karleigh's and Paulina's past Slack messages on it (successPrecedent.js).
+  const successP = require("./successPrecedent").block(fallbackText, { ticketType: ticket.type, log: (m) => console.log(new Date().toISOString(), "[mioda]", m) }).catch(() => "");
   let timedOut = false;
   const onTimedOut = (i) => { timedOut = true; if (typeof opts.onTimedOut === "function") opts.onTimedOut(i); };
   return require("./zapierMcp").zapierModeFor({ text: fallbackText, surface: "ticket" })
-    .then(async (zapier) => runMioVaRaw(withLessons(buildPrompt(ticket, opts) + await traceP + await videoBlock(fallbackText, opts), "desk"), { ...opts, onTimedOut, model, fallbackText, cwd: DESK_DIR, zapier }))
+    .then(async (zapier) => runMioVaRaw(withLessons(buildPrompt(ticket, opts) + await traceP + await successP + await videoBlock(fallbackText, opts), "desk"), { ...opts, onTimedOut, model, fallbackText, cwd: DESK_DIR, zapier }))
     .then((out) => (timedOut ? out : cleanDraft(out)));
 }
 
@@ -825,6 +827,10 @@ async function runMioVaAsk(text, opts = {}) {
   const prefetchP = (opts.mode || "answer") === "answer" && !opts.resume && !opts.noPrefetch
     ? require("./prefetch").prefetch(text, { log: (m) => console.log(new Date().toISOString(), "[mioda]", m) }).catch(() => null)
     : null;
+  // Customer success work: Karleigh's and Paulina's past Slack messages on it (successPrecedent.js).
+  const successP = (opts.mode || "answer") === "answer" && !opts.resume && !opts.noPrefetch
+    ? require("./successPrecedent").block(text, { log: (m) => console.log(new Date().toISOString(), "[mioda]", m) }).catch(() => "")
+    : Promise.resolve("");
   // "long run" = does real work with tools, not just writes text.
   const isExec = opts.mode === "execute" || opts.mode === "replicate";
   // Replicate goes to fkw when the dev token is here (Brandon, 2026-10-06: stay in dev,
@@ -871,7 +877,9 @@ async function runMioVaAsk(text, opts = {}) {
     const quick = await fastLane.answer(text, pre, { run: runMioVaRaw, model: process.env.FAST_LANE_MODEL || SONNET, log: (m) => console.log(new Date().toISOString(), "[mioda]", m) });
     if (quick) { if (opts.onFastLane) opts.onFastLane(quick); return quick.text; }
   }
-  const run = runMioVaRaw(withLessons(buildAskPrompt(text + video + (pre ? pre.block : ""), { mode: opts.mode }), scope), { ...opts, thinkTokens, timeoutMs, model, stallMs, fallbackText: text, noFallback, cwd: contextDirFor(opts.mode), zapier, devOnly: devRun });
+  const success = await successP;
+  if (success && opts.onProgress) opts.onProgress("🤝 Found how Karleigh and Paulina handled this before");
+  const run = runMioVaRaw(withLessons(buildAskPrompt(text + video + (pre ? pre.block : "") + success, { mode: opts.mode }), scope), { ...opts, thinkTokens, timeoutMs, model, stallMs, fallbackText: text, noFallback, cwd: contextDirFor(opts.mode), zapier, devOnly: devRun });
   if (!isExec || devRun) return run;
   // Always hand the token back, success or failure. The agent may switch teams
   // mid-run to read a customer's data; leaving it parked there is what made the

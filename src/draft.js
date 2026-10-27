@@ -87,7 +87,7 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
       fallbackTier: usedTier ? String(usedTier.model || usedTier.n) : null,
       onStatus: onProgress,
       log,
-      context: { surface: "draft", ticketId: ticket.id, thread_ts },
+      context: { surface: "draft", ticketId: ticket.id, thread_ts, ticketType: ticket.type },
       rerun: async (critique) => {
         const ev2 = createEvidenceLog();
         const again = await runMioVaForTicket(ticket, { onProgress, onFallback, extraContext: [extraContext, critique].filter(Boolean).join("\n\n"), onEvidence: ev2.onEvidence });

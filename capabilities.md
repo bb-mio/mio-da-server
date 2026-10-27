@@ -255,6 +255,23 @@ deploy with its keys and tickets (read-only, never posts). It takes 30-90 s: run
 - A failed or aborted build ships nothing; its changes go out with the next successful build.
 - app.membership.io (SRCH) only. V3 GitHub deploys (mio-hub, mio-platform, mio-backend) aren't covered.
 
+### Customer success work: follow Karleigh and Paulina — `successPrecedent.js` ✅ desk + deep
+Customer success requests (Brandon, 2026-10-27) — staying or cancelling, downgrades and upgrades, which
+plan, pausing, discounts and renewals, done-for-you or mobile-app builds and their prices, Enterprise,
+onboarding or strategy calls, the Accelerator, leaving for another platform — are answered from how
+**Karleigh and Paulina** (customer success) handled the same thing before, not from a second opinion.
+Your prompt then includes their past Slack messages on the topic (a "CUSTOMER SUCCESS" block). For more:
+`/usr/local/bin/node /Users/brandon/mio-da-server/src/successPrecedent.js "<topic words>"`
+(their messages in channels only, newest first, with links). Rules:
+- Follow what they offered, what they asked the customer, and how they said it; cite the links.
+- Never invent prices, discounts, refunds or offers that aren't in their messages or the knowledge base.
+  Refund decisions still belong to Refund Detective / a person.
+- End with **"Suggested outreach:"** naming who to loop in (Karleigh or Paulina, whoever handled the
+  closest case) and the link. Suggest only: don't tag or message anyone.
+Second opinions (Codex + Grok) now run on their own only for feasibility and implementation questions
+("is it possible / is there a way / how do I set up"); Investigate deeper is always reviewed; anything
+else only through the 🧪 Second opinion button.
+
 ### Is Cloudflare breaking custom-domain hubs? — `cloudflareWatch.js` ✅ desk + deep
 `/usr/local/bin/node /Users/brandon/mio-da-server/src/cloudflareWatch.js check [<the hub's custom domain>]`
 Run it for "my hub is down / won't load / SSL error / 52x / timing out" on a hub with a CUSTOM DOMAIN. It
