@@ -2378,21 +2378,49 @@ async function main() {
       const V3_IMAGES = path.join(V3_DIR, ".attachments");
       const v3App = new App({ token: process.env.SLACK_V3_BOT_TOKEN, appToken: process.env.SLACK_V3_APP_TOKEN, socketMode: true, logLevel: "error" });
       const v3Web = new WebClient(process.env.SLACK_V3_BOT_TOKEN);
+      // ⏹ Cancel on a V3 run: the DA's button (src/runControl.js) with its own registry, since the
+      // V3 app has its own pool and gets its own button clicks. The worker keeps the button on its
+      // status message (slackClient.update reads MIODA_RUN_ID / MIODA_STATUS_TS).
+      const v3Runs = runControl.createRegistry();
       const v3Pool = require("./workerPool").createPool({
         max: Math.max(1, Number(process.env.V3_CONCURRENCY || 1)),
         log: (msg) => log(`[v3] ${msg}`),
-        note: ({ channel, ts }, text) => (DRY_RUN ? Promise.resolve() : v3Web.chat.update({ channel, ts, text })),
+        note: ({ channel, ts, runId }, text) => {
+          if (DRY_RUN) return Promise.resolve();
+          const run = runId ? v3Runs.get(runId) : null;
+          return Promise.resolve(run && run.ui).catch(() => {}).then(() => v3Web.chat.update({ channel, ts, text, ...(run ? { blocks: runControl.withControls({ text }, runId) } : {}) }));
+        },
       });
+      // A run is over (answered, failed or cancelled): take the button off, keeping the worker's last text.
+      const endV3Run = async (run) => {
+        if (!run || run.ended) return;
+        run.ended = true;
+        v3Runs.end(run.id);
+        if (run.cancelledBy || DRY_RUN || !run.statusTs) return; // Cancel already rewrote the message
+        await new Promise((r) => setTimeout(r, 1500)); // let the worker's last edit land first
+        try {
+          const r = await v3Web.conversations.replies({ channel: run.channel, ts: run.threadTs, oldest: run.statusTs, latest: run.statusTs, inclusive: true, limit: 5 });
+          const m = (r.messages || []).find((x) => x.ts === run.statusTs);
+          if (!m || !runControl.hasControls(m.blocks)) return;
+          await v3Web.chat.update({ channel: run.channel, ts: run.statusTs, text: m.text || " ", blocks: runControl.withoutControls(m.blocks) || sectionOf(m.text) });
+        } catch (e) { log(`[v3] run ${run.id}: couldn't take the Cancel button off: ${e.data ? e.data.error : e.message}`); }
+      };
 
       const V3_FAIL_TEXT = "⚠️ I couldn't answer that right now. Try again in a few minutes.";
-      const spawnV3 = ({ channel, rootTs, prompt, statusTs, resume, usageId }) => v3Pool.schedule(false, (done) => {
+      const spawnV3 = ({ channel, rootTs, prompt, statusTs, resume, usageId }) => {
+        const run = v3Runs.add({ kind: "v3", channel, threadTs: rootTs, statusTs: statusTs || null, usageId: usageId || null });
+        // The button goes on the status message straight away, while the run waits or works.
+        run.ui = statusTs && !DRY_RUN
+          ? v3Web.chat.update({ channel, ts: statusTs, text: V3_BASE, blocks: runControl.withControls({ text: V3_BASE }, run.id) }).catch((e) => log(`[v3] run ${run.id}: couldn't add the Cancel button: ${e.data ? e.data.error : e.message}`))
+          : Promise.resolve();
+        return v3Pool.schedule(false, (done) => {
         const startedAt = Date.now();
         const failNote = () => {
-          if (statusTs && !DRY_RUN) v3Web.chat.update({ channel, ts: statusTs, text: V3_FAIL_TEXT }).catch(() => {});
+          if (statusTs && !DRY_RUN && !run.cancelledBy) v3Web.chat.update({ channel, ts: statusTs, text: V3_FAIL_TEXT, blocks: sectionOf(V3_FAIL_TEXT) }).catch(() => {});
           // A Coordinator "both" run waits on this key; a crashed worker never writes it (unless it already did).
           try {
             const prev = JSON.parse(store.getMeta(`v3answer:${rootTs}`) || "null");
-            if (!prev || Number(prev.at) < startedAt) store.setMeta(`v3answer:${rootTs}`, JSON.stringify({ at: Date.now(), ok: false, error: "worker failed" }));
+            if (!prev || Number(prev.at) < startedAt) store.setMeta(`v3answer:${rootTs}`, JSON.stringify({ at: Date.now(), ok: false, error: run.cancelledBy ? "cancelled" : "worker failed" }));
           } catch {}
         };
         // Release the pool slot exactly once: Node can fire 'exit' after 'error', and a double
@@ -2405,31 +2433,67 @@ async function main() {
           log(`[v3] spawning worker in ${channel} for ${rootTs}${resume ? " (resume)" : ""}…`);
           const child = spawn(process.execPath, args, {
             cwd: path.join(__dirname, ".."),
-            env: { ...process.env, MIODA_USAGE_ID: usageId ? String(usageId) : "" },
+            env: { ...process.env, MIODA_USAGE_ID: usageId ? String(usageId) : "", MIODA_RUN_ID: run.id, MIODA_STATUS_TS: statusTs || "" },
             stdio: "inherit",
           });
+          v3Runs.started(run.id, child);
           // Listener bodies can throw (usage.finish hits SQLite); the slot is still released.
           child.on("exit", (code) => {
             try {
-              log(`[v3] worker exited (${code})`);
-              if (code !== 0) { if (usageId) usage.finish(usageId, { status: "error", error: `worker exited ${code}` }); failNote(); }
-            } catch (e) { log(`[v3] exit handler failed: ${e.message}`); } finally { end(); }
+              log(`[v3] worker exited (${code})${run.cancelledBy ? " (cancelled)" : ""}`);
+              if (run.cancelledBy) { if (usageId) usage.finish(usageId, { status: "cancelled", error: `cancelled by ${run.cancelledBy}` }); failNote(); }
+              else if (code !== 0) { if (usageId) usage.finish(usageId, { status: "error", error: `worker exited ${code}` }); failNote(); }
+            } catch (e) { log(`[v3] exit handler failed: ${e.message}`); } finally { endV3Run(run); end(); }
           });
           child.on("error", (e) => {
             try {
               log(`[v3] spawn error: ${e.message}`);
               if (usageId) usage.finish(usageId, { status: "error", error: e.message });
               failNote();
-            } catch (e2) { log(`[v3] error handler failed: ${e2.message}`); } finally { end(); }
+            } catch (e2) { log(`[v3] error handler failed: ${e2.message}`); } finally { endV3Run(run); end(); }
           });
         } catch (e) {
           try {
             log(`[v3] spawn failed: ${e.message}`);
             if (usageId) usage.finish(usageId, { status: "error", error: e.message });
             failNote();
-          } catch (e2) { log(`[v3] spawn-failure handler failed: ${e2.message}`); } finally { end(); }
+          } catch (e2) { log(`[v3] spawn-failure handler failed: ${e2.message}`); } finally { endV3Run(run); end(); }
         }
-      }, statusTs ? { channel, ts: statusTs, base: V3_BASE } : null);
+        }, statusTs ? { channel, ts: statusTs, base: V3_BASE, runId: run.id } : null, run.id);
+      };
+
+      // ⏹ Cancel on a V3 run: drop it if it's still waiting, or stop the worker and its claude run.
+      v3App.action(runControl.ACTION_ID, async ({ ack, body, client }) => {
+        await ack();
+        try {
+          const runId = body.actions && body.actions[0] && body.actions[0].value;
+          const who = body.user && body.user.id;
+          const channel = body.channel && body.channel.id;
+          const msg = body.message || {};
+          const run = v3Runs.get(runId);
+          if (!run || run.ended) {
+            if (msg.ts && runControl.hasControls(msg.blocks)) await client.chat.update({ channel, ts: msg.ts, text: msg.text || " ", blocks: runControl.withoutControls(msg.blocks) || sectionOf(msg.text) }).catch(() => {});
+            await client.chat.postEphemeral({ channel, user: who, thread_ts: msg.thread_ts, text: "That run already finished." }).catch(() => {});
+            return;
+          }
+          if (run.cancelledBy) return;
+          run.cancelledBy = who;
+          const wasRunning = run.state === "running";
+          const text = runControl.cancelledText(run, who);
+          if (!wasRunning) {
+            v3Pool.cancel(run.id);
+            if (run.usageId) usage.finish(run.usageId, { status: "cancelled", error: `cancelled by ${who}` });
+            try { store.setMeta(`v3answer:${run.threadTs}`, JSON.stringify({ at: Date.now(), ok: false, error: "cancelled" })); } catch {}
+            endV3Run(run);
+          } else if (run.child && run.child.pid) {
+            const pids = procTree.killTree(run.child.pid);
+            log(`[v3] run ${run.id}: stopping ${pids.length} process(es)`);
+            await new Promise((r) => setTimeout(r, 1500)); // its last in-flight edit lands before ours
+          }
+          await client.chat.update({ channel: run.channel || channel, ts: run.statusTs || msg.ts, text, blocks: sectionOf(text) }).catch((e) => log(`[v3] cancel note failed: ${e.data ? e.data.error : e.message}`));
+          log(`[v3] run ${run.id} cancelled by ${who} while ${wasRunning ? "running" : "queued"}`);
+        } catch (e) { log("[v3] run_cancel error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+      });
 
       // Named so the Coordinator can run the same flow (specialists.v3 below).
       const v3Mention = async ({ event, client }) => {
