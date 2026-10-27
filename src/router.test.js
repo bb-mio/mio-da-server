@@ -90,7 +90,7 @@ test("cleanCompare strips fences, mentions and em dashes, and keeps a header", (
 
 test("statusText names the specialist in plain text, never as an @mention", () => {
   const s = r.statusText({ route: "v3", why: "the link is on member.dev", how: "signal" });
-  assert.match(s, /member\.dev Digital Assistant/);
+  assert.match(s, /Asking the V3 assistant/);
   assert.ok(!s.includes("<@"));
   assert.match(r.statusText({ route: "v2", why: "x", how: "default" }), /ask again with V3/);
 });
@@ -180,7 +180,7 @@ test("a specialist that isn't in the channel: ask for an invite, hand nothing ov
   const out = await r.handleMention({ event: ev("v3 coupons?"), deps: h.deps });
   assert.deepStrictEqual(out.absent, ["v3"]);
   assert.equal(h.asked.length, 0);
-  assert.match(h.updates[0].text, /member\.dev Digital Assistant_ isn't in this channel/);
+  assert.match(h.updates[0].text, /the V3 assistant \(<@UV3>\) isn't in this channel/);
   assert.equal(h.store.m["route:100.1"], undefined);
 });
 

@@ -190,7 +190,7 @@ async function runEscalation({ client, view, hubspot, log }) {
   } catch (e) {
     const err = e.data ? e.data.error : e.message;
     if (err === "not_in_channel" || err === "channel_not_found" || err === "is_archived") {
-      try { await client.chat.postMessage({ channel: sourceChannel, thread_ts, text: `🚨 Couldn't escalate — I'm not a member of <#${target}>. Add *@Mio V2 Digital Assistant* to that channel, then Escalate again.` }); } catch {}
+      try { await client.chat.postMessage({ channel: sourceChannel, thread_ts, text: `🚨 Couldn't escalate — I'm not a member of <#${target}>. Add *@Membership.io Digital Assistant* to that channel, then Escalate again.` }); } catch {}
       throw new Error(`DA not in target channel ${target} (${err})`);
     }
     throw e;

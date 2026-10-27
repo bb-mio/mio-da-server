@@ -208,7 +208,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
       if ((mode === "answer" || mode === "chat" || !mode) && offersDraft(answer)) acts.push("Draft a customer reply", "Replicate the issue");
       if ((mode === "answer" || mode === "chat" || !mode) && process.env.ENGINEER_DIR) acts.push("Investigate deeper");
       acts.push("Escalate to another channel");
-      const menu = "\n\n———\n*Actions* — reply by @mentioning me with the action word (e.g. `@Mio V2 Digital Assistant draft`):\n" +
+      const menu = "\n\n———\n*Actions* — reply by @mentioning me with the action word (e.g. `@Membership.io Digital Assistant draft`):\n" +
         acts.map((a, i) => `${i + 1}. ${a}`).join("\n");
       await slack.postEphemeral({ user: EPHEMERAL_USER, thread_ts, text: (md + (reviewBlock ? "\n\n" + reviewBlock : "") + menu).slice(0, 38000) });
       log(`answer posted EPHEMERAL to ${EPHEMERAL_USER} [${mode}]`);

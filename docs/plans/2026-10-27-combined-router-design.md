@@ -3,6 +3,7 @@
 **Date:** 2026-10-27
 **Status:** Approved and built 2026-10-27 (src/router.js; parity map v3desk/parity.md)
 **Names (Brandon, 2026-10-27):** Coordinator = *Membership.io Digital Assistant* (this new bot) · V2 specialist = *Mio V2 Digital Assistant* (the DA) · V3 specialist = *member.dev Digital Assistant*
+**Names take effect when the V3 beta launches, 2026-11-05 (Brandon).** Until then the bots keep their Slack names (DA "Membership.io Digital Assistaint", V3 "Mio V3 Digital Assistant", Coordinator "Membership io Digital Assistant") and the Coordinator stays in #mio-v3-digital-assistant. The DA's hints keep "@Membership.io Digital Assistant"; the Coordinator says "the V2 assistant" / "the V3 assistant", so it reads right under either name. On Nov 5: rename in Slack, then re-apply the hint strings from commit 43ebc68 (desk/CLAUDE.md, src/askWorker.js, src/escalate.js, src/slackClient.js, mio-va/CLAUDE.md, docs/lessons-loop.md, v3desk/CLAUDE.md title).
 **Repo:** `mio-da-server` (on `ssh mio-air`)
 **Builds on:** [V3 assistant](./2026-10-23-v3-assistant-design.md), the DA's mention flow
 
@@ -71,7 +72,7 @@ A new app, created by Brandon, named **Membership.io Digital Assistant**. That i
 - The V3 app becomes *member.dev Digital Assistant*.
 - Nothing in code matches bots by name (only by user id), so the renames are safe.
 - The DA's own hints ("@… draft", "proceed with the build", jira-audit, remember:, the escalate error) now say *@Mio V2 Digital Assistant*. The V3 bot's CLAUDE.md names itself *member.dev Digital Assistant*.
-- **Order:** change the DA's display name on the day the Coordinator goes live. Before that, "@Membership.io Digital Assistant" would reach a bot that isn't answering yet.
+- **Order:** rename on Nov 5 (see Names above). The DA-hint and V3-title edits from 43ebc68 were rolled back on 10-27 and go back in that day.
 
 - **Bot scopes:** `app_mentions:read`, `chat:write`, `channels:history`, `groups:history`, `reactions:write`, `files:read`.
 - **App-level token:** `connections:write` (Socket Mode).

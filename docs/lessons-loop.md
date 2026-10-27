@@ -18,7 +18,7 @@ This mirrors the one learning loop that already works here — the spam corpus
 ### 1. Capture
 - **`va_add_ctx` ("Add context and re-run")** — the added context IS a correction.
   Captured: `{original prompt, added context, thread, author}`.
-- **`@Mio V2 Digital Assistant remember: <X>`** — an explicit "teach it this"
+- **`@Membership.io Digital Assistant remember: <X>`** — an explicit "teach it this"
   lever. Unambiguous, zero inference.
 - Phase 2: a 👎 button on drafts; optional auto-detection of correction-language replies
   (deliberately deferred — too noisy).
