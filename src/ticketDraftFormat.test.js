@@ -14,6 +14,8 @@ test("a Verdict only answers a can-we / is-it-possible question; bugs lead with 
   assert.match(head(signup), /^1\) \*Summary:\* one or two plain sentences/);
   assert.match(buildPrompt(signup), /2\) \*What we found:\*/);
   assert.doesNotMatch(buildPrompt(signup), /1\) \*Verdict/);
+  // Bracha's real ticket: a cancel request that also says "it's not working" (keyword-typed bug).
+  assert.match(head({ type: "bug", subject: "Trialling Customer - Can you cancel this?", body: "I tried creating a login so that I can access a webinar that I'm part of but it's not working and I think having this makes that even more confusing" }), /^1\) \*Summary:\*/);
   // Customer success work: a Summary even when phrased as "can I".
   assert.match(head({ type: "general", subject: "Plans", body: "Can I downgrade to the Start plan?" }), /^1\) \*Summary:\*/);
 });

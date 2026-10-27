@@ -115,11 +115,12 @@ function buildPrompt(ticket, { extraContext } = {}) {
     : "Yes / No / Partial";
   // Bug/error tickets are INVESTIGATIONS, not feasibility questions — they lead
   // with the root cause, not a "Verdict" (which is for can-we/is-it-possible).
-  const isInvestigation = ticket.type === "bug";
+  const kind = require("./requestKind").kindOf(`${ticket.subject || ""}\n${ticket.body || ""}`, { ticketType: ticket.type });
+  // A cancel or plan request that mentions something "not working" is still customer success work.
+  const isInvestigation = ticket.type === "bug" && !kind.success;
   // A Verdict answers a can-we / is-it-possible question, and nothing else (Brandon, 2026-10-27:
   // "Verdict: Partial" headed a draft for someone who signed up for membership.io by mistake).
   // Account, billing, sign-up mix-ups and customer success work lead with a plain Summary.
-  const kind = require("./requestKind").kindOf(`${ticket.subject || ""}\n${ticket.body || ""}`, { ticketType: ticket.type });
   const isQuestion = !isInvestigation && !kind.success && (["feature", "feasibility"].includes(ticket.type) || kind.feasibility);
   const head1 = isInvestigation
     ? '1) *Root cause:* one line — the CONFIRMED cause if you found it, else "Not yet confirmed" plus your single leading hypothesis. This is an INVESTIGATION, so do NOT output a "Verdict" line at all.'

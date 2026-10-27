@@ -25,7 +25,7 @@ const BUG = [/\bbug\b/, /\bbroken\b/, /not working/, /doesn'?t work/, /isn'?t wo
 // Customer success topics, each with the Slack search that finds Karleigh's and Paulina's precedent
 // (Slack search has no OR, so one search per topic).
 const SUCCESS = [
-  { topic: "cancelling", query: "cancel", re: /\bcancel(l?ing)? (my|our|the|their|her|his) (account|subscription|plan|membership)\b|\bwants? to cancel\b|\bthinking (of|about) cancel|\bcancellation (request|policy)\b/ },
+  { topic: "cancelling", query: "cancel", re: /\bcancel(l?ing)? (my|our|the|their|her|his) (account|subscription|plan|membership|trial)\b|\bwants? to cancel\b|\bthinking (of|about) cancel|\bcancellation (request|policy)\b|\b(can|could) you (please )?cancel (this|it|that|my|the)\b|\bcancel (this|the|my) (trial|subscription|account)\b|\btrial\b[^.?!]{0,60}\bcancel|\bcancel\b[^.?!]{0,60}\btrial\b/ },
   { topic: "downgrading", query: "downgrade", re: /\bdowngrad/ },
   { topic: "upgrading", query: "upgrade", re: /\bupgrad(e|ing) (to|my|our|their|her|his)\b|\bwants? to upgrade\b/ },
   { topic: "changing plans", query: "plan", re: /\bwhich plan\b|\bswitch(ing)? (to )?(a |another |a different )?plans?\b|\bchange (my|our|their) plan\b|\bplan (would be|is) (best|right)\b/ },
