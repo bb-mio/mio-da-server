@@ -40,8 +40,19 @@ const SUCCESS = [
   { topic: "leaving for another platform", query: (t) => (t.match(/\b(kajabi|circle|skool|thinkific|teachable|mighty ?networks|podia|wordpress)\b/) || [])[1] || "leaving", re: /\b(leav(e|ing) (the platform|membership\.io)|switch(ing)? to|moving to|migrat(e|ing) to) (kajabi|circle|skool|thinkific|teachable|mighty ?networks|podia|wordpress)\b/ },
 ];
 
+// Only the request decides. The server attaches the contact's EARLIER emails from other threads, the
+// account lookup and section headers with our own rules; their words ("cancellation", "100% off
+// coupon", "strategy call") made a member's login problem look like customer success work
+// (Victoria Westcott's thread, 2026-10-27). Those parts are dropped before classifying.
+function requestOnly(text) {
+  return String(text || "")
+    .replace(/^== THIS CONTACT'S EARLIER EMAILS[\s\S]*?(?=^== |^--- END TICKET|(?![\s\S]))/m, "")
+    .replace(/^--- ALREADY LOOKED UP FOR YOU[\s\S]*?(?:^--- END OF WHAT WAS LOOKED UP ---|(?![\s\S]))/m, "")
+    .replace(/^== [^\n]*$/gm, "");
+}
+
 function kindOf(text, { ticketType } = {}) {
-  const t = String(text || "").toLowerCase();
+  const t = requestOnly(text).toLowerCase();
   const success = SUCCESS.filter((s) => s.re.test(t));
   const explicit = EXPLICIT.some((re) => re.test(t));
   const soft = SOFT.some((re) => re.test(t));
@@ -54,4 +65,4 @@ function kindOf(text, { ticketType } = {}) {
   };
 }
 
-module.exports = { kindOf, SUCCESS };
+module.exports = { kindOf, requestOnly, SUCCESS };

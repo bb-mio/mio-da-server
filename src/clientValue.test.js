@@ -17,11 +17,11 @@ const REG = { clients: parseCanvasHtml(`<h1>VIP Clients</h1><table><tr><th>Custo
 <tr><td>Matthias Barker</td><td>m@matthiasjbarker.com, admin@matthiasjbarker.com, shana@beengaging.com (VA)</td><td>Scale yearly</td></tr></table>
 <h1>Enterprise Customers</h1><table><tr><th>Customer</th><th>Account holder emails</th></tr><tr><td>Team Porterfield (Amy Porterfield)</td><td>support@amyporterfield.com</td></tr></table>`) };
 
-test("value: check.py's rules (spend = max(Mio value, revenue) + TME amounts; TME flags; cancelled)", () => {
+test("value: check.py's rules (spend = max(Mio value, revenue) + TME amounts; TME purchases; cancelled)", () => {
   const v = valueFrom({ mio_customer_value: "4676.42", total_revenue: "1030", tme_anniv_amount: "1000", tme_partners: "Purchase", tme_2019: "No", tme_count: "3", mio_subscription_status: "active" }, META);
   assert.equal(Math.round(v.spend), 5676);
   assert.equal(v.tme, 1000);
-  assert.deepEqual(v.tmeFlags.map((f) => f.label), ["50. Mechanical - TME Partners - May 2025"]); // "No" isn't a flag; a count isn't an amount
+  assert.deepEqual(v.tmeFlags.map((f) => [f.label, f.kind]), [["50. Mechanical - TME Partners - May 2025", "bought"]]); // "No" isn't a flag; a count isn't an amount
   assert.equal(v.level, "high");
   assert.ok(v.caution);
   assert.match(v.reasons.join(" "), /High lifetime spend \(\$5,676\)/);
@@ -29,6 +29,27 @@ test("value: check.py's rules (spend = max(Mio value, revenue) + TME amounts; TM
   assert.equal(low.level, null);
   assert.match(low.reasons.join(" "), /non_renewing: churn or refund exposure/);
   assert.ok(!valueFrom({ mio_customer_value: "300", mio_subscription_status: "active" }, META).caution);
+});
+
+test("TME fields count only when they say bought or partner; registrations and opt-outs are leads", () => {
+  const meta = [
+    { name: "ws", label: "30. History - TME Workshop - Evergreen", type: "enumeration" },
+    { name: "seq", label: "50. Mechanical - TME Mastermind - Outreach Sequence", type: "enumeration" },
+    { name: "opt", label: "Opted out of email: TME Partner Communications", type: "enumeration" },
+    { name: "y23", label: "50. Mechanical - TME 2023", type: "enumeration" },
+    { name: "all", label: "50. Mechanical - TME - All Buyers", type: "enumeration" },
+    { name: "jv", label: "50. Mechanical - TME 2022", type: "enumeration" },
+  ];
+  const lead = valueFrom({ ws: "Registered", seq: "Enrolled", opt: "true" }, meta);
+  assert.ok(!lead.caution, lead.reasons.join(" "));
+  assert.match(lead.notes.join(" "), /TME contact without a purchase on these: TME Workshop - Evergreen = Registered; TME Mastermind - Outreach Sequence = Enrolled/);
+  assert.deepEqual(lead.flagsShort, []);
+  const buyer = valueFrom({ y23: "Early Bird;Super Early Bird", all: "Yes" }, meta);
+  assert.ok(buyer.caution);
+  assert.match(buyer.reasons.join(" "), /TME buyer \(\$0 in recorded amounts; bought 2 programme\(s\): TME 2023 = Early Bird;Super Early Bird; TME - All Buyers = Yes\)/);
+  const jv = valueFrom({ jv: "Past JV" }, meta);
+  assert.ok(jv.caution);
+  assert.deepEqual(jv.flagsShort, ["TME partner/affiliate"]);
 });
 
 // A fake HubSpot: contacts by email, their properties, their tickets.

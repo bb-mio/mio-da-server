@@ -4,9 +4,13 @@
 // member/assistant for an existing member i.e. Shana is a community manager for Matthias Barker and
 // therefore the ticket is marked as with caution high spend").
 //
-// Their own value is customer-caution/check.py ported to Node, same rules and thresholds: lifetime
-// spend = max(Mio customer value, total revenue) + every TME "…Amount" purchase; TME programme flags;
-// done-for-you; a cancelled or non-renewing plan. $1k+ is caution, $5k+ always escalates.
+// Their own value is customer-caution/check.py ported to Node, same thresholds: lifetime spend =
+// max(Mio customer value, total revenue) + every TME "…Amount" purchase; done-for-you; a cancelled or
+// non-renewing plan. $1k+ is caution, $5k+ always escalates. One change from check.py: a TME
+// programme field counts only when its value says they bought ("Purchase", "Upgrade", "Early Bird",
+// "VIP Ticket", All Buyers "Yes", or "Cancelled"/"Failed Payment" on a paid one) or were a partner ("Past Affiliate", "Past JV"). "Registered",
+// "Opted In", "Enrolled", "Free Ticket" and email opt-outs are leads, not customers: a context note
+// only (on 2026-10-27 the check.py rule flagged a $0 workshop registrant as caution).
 //
 // Two kinds of "member", never mixed up (Brandon, 2026-10-27):
 //   TEAM MEMBER      a membership.io platform user with a seat on a client's team (Nova team role
@@ -37,6 +41,7 @@ const PORTAL = process.env.HUBSPOT_PORTAL_ID || "23365482";
 const PROPS_FILE = process.env.HS_CONTACT_PROPS_FILE || path.join(__dirname, "..", "data", "hs-contact-props.json");
 const BASE_PROPS = ["email", "firstname", "lastname", "company", "lifecyclestage", "mio_customer_value", "total_revenue", "dfy_inquiry", "recent_conversion_event_name", "mio_is_cancelled", "mio_subscription_status", "mio_chargebee_plan_id", "mio_chargebee_plan_price", "hs_predictivescoringtier", "mio_graduation_health", "num_contacted_notes", "open_tickets"];
 
+const short = (label) => String(label).replace(/^\d+\.\s*(Mechanical|History|Sales)\s*-\s*/i, "");
 const contactUrl = (id) => `https://app.hubspot.com/contacts/${PORTAL}/record/0-1/${id}`;
 const ticketUrl = (id) => `https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${id}`;
 const money = (x) => { const n = parseFloat(x); return Number.isFinite(n) ? n : 0; };
@@ -66,6 +71,17 @@ async function propertyMeta(hs, { now = Date.now() } = {}) {
   return props;
 }
 const tmeProps = (meta) => meta.filter((p) => /\bTME\b/i.test(p.label) && (p.type === "number" || p.type === "enumeration"));
+// What a TME programme field's value says (multi-select values are ";"-separated).
+// "Cancelled" / "Failed Payment" on a paid programme (TME Plus) mean they were paying members.
+const TME_BOUGHT = /\b(purchased?|upgrade|early bird|vip ticket|buyers?|cancell?ed|failed payment)\b/i;
+const TME_PARTNER = /\b(affiliate|jv|partners?)\b/i;
+function tmeKind(label, value) {
+  if (/opted out of email/i.test(label)) return null;
+  const parts = String(value).split(";").map((x) => x.trim());
+  if (parts.some((x) => TME_BOUGHT.test(x)) || (/all buyers/i.test(label) && parts.some((x) => /^(yes|true)$/i.test(x)))) return "bought";
+  if (parts.some((x) => TME_PARTNER.test(x))) return "partner";
+  return "other";
+}
 
 // Pure: check.py's build(), on one contact's property values.
 function valueFrom(v, meta) {
@@ -77,7 +93,10 @@ function valueFrom(v, meta) {
     const m = byName[name];
     if (!m || !/\bTME\b/i.test(m.label)) continue;
     if (m.type === "number" && /amount/i.test(m.label)) { const a = money(val); if (a > 0) amounts.push({ label: m.label, amount: a }); }
-    else if (m.type === "enumeration" && !["no", "0", "false"].includes(String(val).toLowerCase())) flags.push({ label: m.label, value: String(val) });
+    else if (m.type === "enumeration" && !["no", "0", "false"].includes(String(val).toLowerCase())) {
+      const kind = tmeKind(m.label, val);
+      if (kind) flags.push({ label: m.label, value: String(val), kind });
+    }
   }
   amounts.sort((a, b) => b.amount - a.amount);
   const tme = amounts.reduce((s, a) => s + a.amount, 0);
@@ -94,10 +113,18 @@ function valueFrom(v, meta) {
   }
   if (spend >= SPEND_HIGH) reasons.push(`High lifetime spend (${usdFull(spend)}).`);
   else if (spend >= SPEND_CAUTION) reasons.push(`Meaningful lifetime spend (${usdFull(spend)}).`);
-  if (tme > 0 || flags.length) {
-    reasons.push(`TME customer (${usdFull(tme)} across ${amounts.length} purchase(s), ${flags.length} programme flag(s)). Partner-side relationship.`);
-    flagsShort.push(`TME buyer${flags.length ? ` (${flags.length} programme${flags.length === 1 ? "" : "s"})` : ""}`);
+  const bought = flags.filter((f) => f.kind === "bought");
+  const partner = flags.filter((f) => f.kind === "partner");
+  const leads = flags.filter((f) => f.kind === "other");
+  if (tme > 0 || bought.length) {
+    reasons.push(`TME buyer (${usdFull(tme)} in recorded amounts; bought ${bought.length} programme(s): ${bought.slice(0, 4).map((f) => `${short(f.label)} = ${f.value}`).join("; ") || "amounts only"}). Partner-side relationship.`);
+    flagsShort.push(`TME buyer${bought.length ? ` (${bought.length} programme${bought.length === 1 ? "" : "s"})` : ""}`);
   }
+  if (partner.length) {
+    reasons.push(`TME partner history: ${partner.slice(0, 3).map((f) => `${short(f.label)} = ${f.value}`).join("; ")}.`);
+    flagsShort.push("TME partner/affiliate");
+  }
+  if (leads.length) notes.push(`TME contact without a purchase on these: ${leads.slice(0, 4).map((f) => `${short(f.label)} = ${f.value}`).join("; ")} (lead or past activity, not a caution reason on its own).`);
   if (String(v.mio_is_cancelled) === "1" || ["cancelled", "canceled", "non_renewing"].includes(status)) {
     reasons.push(`Subscription shows ${v.mio_subscription_status || "cancelled"}: churn or refund exposure.`);
     flagsShort.push(`plan ${v.mio_subscription_status || "cancelled"}`);
@@ -287,7 +314,7 @@ function promptBlock(a) {
   else {
     L.push(`• Their own value (HubSpot contact ${s.contactId}, ${s.url}): lifetime ${usdFull(s.spend)} (Mio customer value ${usdFull(s.mioValue)}, total revenue ${usdFull(s.revenue)}, TME ${usdFull(s.tme)}) · plan ${s.plan || "none"}${s.status ? `, ${s.status}` : ""}${s.company ? ` · company ${s.company}` : ""}`);
     if (s.tmeAmounts.length) L.push(`  TME purchases: ${s.tmeAmounts.slice(0, 6).map((x) => `${usdFull(x.amount)} ${x.label}`).join("; ")}`);
-    if (s.tmeFlags.length) L.push(`  TME programmes: ${s.tmeFlags.slice(0, 8).map((x) => x.label).join("; ")}`);
+    if (s.tmeFlags.length) L.push(`  TME programme fields: ${s.tmeFlags.slice(0, 10).map((x) => `${short(x.label)} = ${x.value} (${x.kind === "bought" ? "bought" : x.kind === "partner" ? "partner" : "no purchase"})`).join("; ")}`);
     for (const r of s.reasons) L.push(`  ! ${r}`);
     for (const n of s.notes) L.push(`  - ${n}`);
   }

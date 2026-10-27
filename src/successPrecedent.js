@@ -30,6 +30,9 @@ function plain(s) {
     .replace(/\s+/g, " ").trim();
 }
 
+// The thread a match sits in: a reply's permalink carries ?thread_ts=, a root is its own thread.
+const threadTsOf = (m) => ((/[?&]thread_ts=([\d.]+)/.exec(m.permalink || "") || [])[1]) || m.ts;
+
 // Pure: search.messages matches → their messages in channels, de-duplicated, newest first.
 function pick(matches, { max = 6 } = {}) {
   const who = Object.fromEntries(PEOPLE.map((p) => [p.id, p.name]));
@@ -39,7 +42,7 @@ function pick(matches, { max = 6 } = {}) {
     .filter((m) => { const k = `${m.channel.id}/${m.ts}`; if (seen.has(k)) return false; seen.add(k); return true; })
     .sort((a, b) => Number(b.ts) - Number(a.ts))
     .slice(0, max)
-    .map((m) => ({ who: who[m.user], channel: m.channel.name ? `#${m.channel.name}` : m.channel.id, date: new Date(Number(m.ts) * 1000).toISOString().slice(0, 10), link: m.permalink, text: plain(m.text).slice(0, 700) }));
+    .map((m) => ({ who: who[m.user], channelId: m.channel.id, threadTs: threadTsOf(m), channel: m.channel.name ? `#${m.channel.name}` : m.channel.id, date: new Date(Number(m.ts) * 1000).toISOString().slice(0, 10), link: m.permalink, text: plain(m.text).slice(0, 700) }));
 }
 
 async function search(query, { token = process.env.SLACK_USER_TOKEN, fetchImpl = fetch, days = DAYS } = {}) {
@@ -53,8 +56,25 @@ async function search(query, { token = process.env.SLACK_USER_TOKEN, fetchImpl =
   return (j.messages && j.messages.matches) || [];
 }
 
+// Each message's thread title (the root's first line, e.g. "Mio Cancel + Refund request for Mags
+// Kirk"), so a precedent from another customer's case is never read as this customer's history
+// (Brandon, 2026-10-27: the DA cited Mags Kirk's thread as Karleigh's history with Victoria).
+async function threadTitles(msgs, { token = process.env.SLACK_USER_TOKEN, fetchImpl = fetch } = {}) {
+  const out = {};
+  if (!token) return out;
+  await Promise.all([...new Set(msgs.map((m) => `${m.channelId}/${m.threadTs}`))].map(async (key) => {
+    const [ch, ts] = key.split("/");
+    try {
+      const j = await (await fetchImpl(`https://slack.com/api/conversations.replies?channel=${ch}&ts=${ts}&limit=1`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10000) })).json();
+      const root = j.ok && j.messages && j.messages[0];
+      if (root) out[key] = plain(String(root.text || "").split("\n").find((l) => l.trim()) || "").replace(/[*_~`]/g, "").trim().slice(0, 100);
+    } catch {}
+  }));
+  return out;
+}
+
 // The prompt section for a customer success request; "" for anything else.
-async function block(text, { ticketType, searchImpl = search, log = () => {} } = {}) {
+async function block(text, { ticketType, searchImpl = search, titlesImpl = searchImpl === search ? threadTitles : async () => ({}), log = () => {} } = {}) {
   const kind = require("./requestKind").kindOf(text, { ticketType });
   if (!kind.success) return "";
   const topics = kind.topics.slice(0, 2);
@@ -63,21 +83,25 @@ async function block(text, { ticketType, searchImpl = search, log = () => {} } =
     try { found = found.concat(await searchImpl(t.query)); } catch (e) { log(`success precedent (${t.query}): ${e.message}`); }
   }
   const msgs = pick(found);
+  const titles = msgs.length ? await titlesImpl(msgs).catch(() => ({})) : {};
   const head = `== CUSTOMER SUCCESS: how Karleigh and Paulina handled ${topics.map((t) => t.topic).join(" / ")} before (their own Slack messages, newest first) ==`;
-  const rules = "This is customer success work, so follow their precedent: what they offered, what they asked the customer and how they said it, and cite the links you used. Never invent prices, discounts or offers that aren't in these messages or the knowledge base. End your answer with a line \"Suggested outreach:\" naming who to loop in (Karleigh or Paulina, whoever handled the closest case) and the link to that message. Don't tag or message anyone.";
+  const rules = "This is customer success work, so follow their precedent: what they offered, what they asked the customer and how they said it, and cite the links you used. These messages are from OTHER customers' cases (the thread each one is in is named): they show how Karleigh and Paulina handle this kind of request, and say nothing about this customer. Never say Karleigh or Paulina is this customer's contact, has handled them before, or has history with them unless this customer's own emails or tickets show it (then cite those, with dates). When you cite a link from this list, call it a similar case and say whose case it was. Never invent prices, discounts or offers that aren't in these messages or the knowledge base. End your answer with a line \"Suggested outreach:\" naming who to loop in (Karleigh or Paulina, whoever handled the closest case) and the link to that similar case, named as someone else's. Don't tag or message anyone.";
   if (!msgs.length) return `\n\n${head}\nNo past messages from them on this were found. Say so, answer from the knowledge base without inventing offers or prices, and end with \"Suggested outreach:\" naming Karleigh or Paulina to loop in.\n`;
-  return `\n\n${head}\n${rules}\n${msgs.map((m, i) => `${i + 1}. ${m.who}, ${m.date}, ${m.channel}: ${m.text}\n   ${m.link}`).join("\n")}\n`;
+  const where = (m) => { const t = titles[`${m.channelId}/${m.threadTs}`]; return t ? `, in the thread "${t}"` : ""; };
+  return `\n\n${head}\n${rules}\n${msgs.map((m, i) => `${i + 1}. ${m.who}, ${m.date}, ${m.channel}${where(m)}: ${m.text}\n   ${m.link}`).join("\n")}\n`;
 }
 
-module.exports = { block, pick, plain, search, PEOPLE };
+module.exports = { block, pick, plain, search, threadTitles, PEOPLE };
 
 if (require.main === module) {
   const q = process.argv.slice(2).join(" ").trim();
   if (!q) { console.error('usage: node src/successPrecedent.js "<topic words>"'); process.exit(2); }
-  search(q).then((m) => {
+  search(q).then(async (m) => {
     const msgs = pick(m, { max: 8 });
     if (!msgs.length) console.log("No messages from Karleigh or Paulina on that in channels.");
-    for (const x of msgs) console.log(`${x.who}, ${x.date}, ${x.channel}: ${x.text}\n  ${x.link}`);
+    else console.log("Other customers' cases (the thread is named): precedent for how they handle this, never this customer's history.\n");
+    const titles = await threadTitles(msgs).catch(() => ({}));
+    for (const x of msgs) { const t = titles[`${x.channelId}/${x.threadTs}`]; console.log(`${x.who}, ${x.date}, ${x.channel}${t ? `, in the thread "${t}"` : ""}: ${x.text}\n  ${x.link}`); }
     process.exit(0);
   }, (e) => { console.error(`successPrecedent: ${e.message}`); process.exit(1); });
 }
