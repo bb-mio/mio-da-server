@@ -34,6 +34,8 @@ const WIRED = [
   { name: "integration watch (vendor change or outage vs our end)", file: "src/integrationWatch.js", token: "integrationWatch.js" },
   { name: "deploy watch (what shipped to production + its HubSpot tickets)", file: "src/deployWatch.js", token: "deployWatch.js" },
   { name: "watch a customer video (Loom / screencast / upload → frames + transcript)", file: "src/watchVideo.js", token: "watchVideo.js" },
+  { name: "Cloudflare watch (custom-domain hubs vs Cloudflare status)", file: "src/cloudflareWatch.js", token: "cloudflareWatch.js" },
+  { name: "Grok live web/X search (locked down)", file: "src/grok.js", token: "grok.js" },
 ];
 
 // Contexts that must each be able to SEE the registry (they are separate loads).

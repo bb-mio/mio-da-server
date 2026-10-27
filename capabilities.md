@@ -255,6 +255,31 @@ deploy with its keys and tickets (read-only, never posts). It takes 30-90 s: run
 - A failed or aborted build ships nothing; its changes go out with the next successful build.
 - app.membership.io (SRCH) only. V3 GitHub deploys (mio-hub, mio-platform, mio-backend) aren't covered.
 
+### Is Cloudflare breaking custom-domain hubs? — `cloudflareWatch.js` ✅ desk + deep
+`/usr/local/bin/node /Users/brandon/mio-da-server/src/cloudflareWatch.js check [<the hub's custom domain>]`
+Run it for "my hub is down / won't load / SSL error / 52x / timing out" on a hub with a CUSTOM DOMAIN. It
+prints Cloudflare's status for the services clients use (CDN/Cache, SSL provisioning, SSL for SaaS, DNS,
+dashboard, API), how many North American locations are down (a few is routine), and a live test of 8
+Enterprise clients' custom domains plus the one you pass. Read it like this:
+- **Only custom domains go through Cloudflare.** app.membership.io, hub-xxxx and custom subdomains
+  (name.membership.io) are served by our own servers; a problem there is not Cloudflare.
+- Test hubs failing too (2+) = a wider outage: say so and point to the alert in #mio-digital-assistant.
+- Only the customer's domain failing while the test hubs load = their own Cloudflare/DNS setup (the
+  custom-domain triage in the mio-da skill), not an outage.
+A watcher (launchd `com.mioda.cloudflare-watch`, every 5 min) posts in #mio-digital-assistant when 2+
+test hubs fail twice in a row, when Cloudflare opens an incident on those services, or when 15+ North
+American locations are down twice in a row; updates go in that message's thread, then an all-clear.
+
+### Live web and X search — `grok.js` (Grok, locked down) ✅ desk + deep
+`/usr/local/bin/node /Users/brandon/mio-da-server/src/grok.js search "<question>"`
+Grok, on Brandon's subscription, answers with sources from the live web and X posts (about 20-60 s).
+Use it for what nothing else here can see: is a vendor having trouble right now (Stripe, Zapier,
+Apple review, Cloudflare), a recent change announced by a third party, a public page's current text,
+what people are reporting on X. It can only search and fetch public https pages: no files, no shell.
+**Never put customer data in the question** (names, emails, hub names, ticket text): ask about the
+vendor or the public fact. Cite its sources, say its dates, and treat "Nothing found" as a finding. It
+counts against Brandon's plan: one or two searches per run, only when the answer needs live facts.
+
 ### Is it the vendor or us? Third-party integration check — `integrationWatch.js` ✅ desk + deep
 When a ticket involves a connected app, run this BEFORE concluding anything about the cause:
 `/usr/local/bin/node /Users/brandon/mio-da-server/src/integrationWatch.js check <name> [--days 30]`
