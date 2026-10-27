@@ -18,7 +18,7 @@ function wellFormed(x) {
 function createSlackClient({ token, channel, dryRun = false, log = console.log } = {}) {
   token = token || process.env.SLACK_BOT_TOKEN;
   channel = channel || process.env.SLACK_CHANNEL || "#mio-da";
-  // Post as the app's own identity (name "Membership.io Digital Assistant" + its uploaded icon).
+  // Post as the app's own identity (name "Mio V2 Digital Assistant" + its uploaded icon).
   // We deliberately do NOT override username/icon_emoji: customizing them forces
   // the app icon off (a robot emoji) AND makes Slack append an "Added by …"
   // footer. Only override if these env vars are explicitly set.
@@ -52,7 +52,7 @@ function createSlackClient({ token, channel, dryRun = false, log = console.log }
         // When an attachment is present it carries the colored bar + all blocks,
         // and its `fallback` covers notifications — so we omit top-level text to
         // avoid rendering a duplicate summary above the card.
-        text: text || (attachments ? undefined : "Membership.io Digital Assistant"),
+        text: text || (attachments ? undefined : "Mio V2 Digital Assistant"),
         blocks: attachments ? undefined : (blocks || blocksFor(markdown)),
         attachments,
         // unfurl:false turns off link previews (a previewed Slack message link shows as
@@ -69,7 +69,7 @@ function createSlackClient({ token, channel, dryRun = false, log = console.log }
       // A DA run's status message keeps its Cancel button through every update (src/runControl.js).
       const runId = process.env.MIODA_RUN_ID;
       if (runId && ts && String(ts) === process.env.MIODA_STATUS_TS) b = require("./runControl").withControls({ text, blocks: b }, runId);
-      await web.chat.update(wellFormed({ channel: resolvedChannel || channel, ts, text: text || "Membership.io Digital Assistant", blocks: b }));
+      await web.chat.update(wellFormed({ channel: resolvedChannel || channel, ts, text: text || "Mio V2 Digital Assistant", blocks: b }));
     },
 
     // Ephemeral message — visible ONLY to `user` in the channel ("Only visible to you").
@@ -78,7 +78,7 @@ function createSlackClient({ token, channel, dryRun = false, log = console.log }
     async postEphemeral({ user, text, thread_ts, markdown, blocks }) {
       if (dryRun) { log(`[dry-run] ephemeral→${user}: ${String(markdown || text).replace(/\s+/g, " ").slice(0, 120)}`); return { ts: `dry-eph` }; }
       const r = await web.chat.postEphemeral({ channel: resolvedChannel || channel, user, thread_ts,
-        text: text || "Membership.io Digital Assistant", blocks: blocks || blocksFor(markdown) });
+        text: text || "Mio V2 Digital Assistant", blocks: blocks || blocksFor(markdown) });
       return { ts: r.message_ts };
     },
 
