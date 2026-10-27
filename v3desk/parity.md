@@ -89,7 +89,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Drip by date or days since joining | Sequential drip segments | partial | Access rules have a drip-date condition (API); migration keeps only date-registered and tag gates (gap scan 10-08) | MIO-3911 |
 | Private or public hub | Hub privacy setting | same | Hub → Settings → General settings → Private hub | [docs] |
 | Free self-registration on/off | Hub registration (free sign-up) | partial | Registration switch is in Settings V2 (off); set it with the API, CLI or MCP update_hub | MIO-4351 |
-| Terms of Service and Privacy Policy acceptance | Hub settings → TOS and Privacy Policy | partial | Policies section is in Settings V2 (off); support or eng set it through the API | MIO-6176 |
+| Terms of Service and Privacy Policy acceptance | Hub settings → TOS and Privacy Policy | partial | Policies section in Settings V2; merged to main (MIO-6176, Merged 2026-10-27), may not be live in prod yet, check admin-map; until then, support or eng set it through the API | MIO-6176 |
 | Member password login | Hub login with email and password | partial | Magic link by email; passwords only if eng copies them for that hub at the move | MIO-5319 |
 | Member directory | Audience directory (all plans) | same | Hub member directory; signed-out visitors are sent to login | [v3-facts] |
 | Member activity (logins, searches) | Audience activity tracking (Grow+) | same | Member record → History: logins, last login, searches | [docs] |
@@ -138,7 +138,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 
 | V2 feature | Where it was in V2 | V3 status | Where it is in V3 | Ticket |
 |---|---|---|---|---|
-| Custom SMTP host | Settings → Emails → Email Configuration → Custom Host (Grow+) | partial | SMTP screen is in Settings V2 (off), so support or eng set it via API; sign-in emails never use it | MIO-6176 |
+| Custom SMTP host | Settings → Emails → Email Configuration → Custom Host (Grow+) | partial | SMTP screen in Settings V2; merged to main (MIO-6176, Merged 2026-10-27), may not be live in prod yet, check admin-map; until then, support or eng set it via API; sign-in emails never use it | MIO-6176 |
 | From name and reply-to | Settings → Emails → Email Configuration | moved | Hub → Email → Sending (saves without SMTP since 10-27) | MIO-6092 |
 | Email templates (system emails) | Settings → Emails → templates; Send preview | unclear | Hub → Email has templates for sequences; editing system emails isn't covered by V3 sources | [docs] |
 | Welcome email and resend | Audience → send welcome email | unclear | No V3 source covers a welcome email or a resend | [docs] |
