@@ -113,6 +113,30 @@ couldn't view it, say "not verified" and keep it out of the customer reply.
   "hub_id":…,"price_id":…}`. An owner testing their paywall that way will "get in free". The real test is
   the register page in a private window.
 
+### Hub search and content in several playlists (Amy G, 2026-10-27)
+- **Search follows visibility; segments are how content stays out of it.** A member's hub search
+  shows only what that member is allowed to see: files in the hub's published playlists (Segment
+  Access respected) and single-video sections (their Visibility respected). There is no per-item
+  "hide from search" toggle. So when a customer asks to keep something out of search, the answer is
+  segments, never "not available": put it in its own playlist with Segment Access (or a single-video
+  section with a segment Visibility) for only the members who should see it. Trade-off to state:
+  segments hide it everywhere at once; a member who can see it in the playlist will also find it in
+  search. Code and fkw tests: mio-va/membership-io-internal-api.md, the "SUPERSEDED 2026-10-26"
+  section. Ask "what decides what search shows?", not "is there a setting named after the request?"
+- **Existing content in more than one playlist.** Anything in the Library (uploaded video and audio,
+  recordings) goes into any number of playlists: open the playlist, ➕ New, Import from Library, pick
+  the file. One file, many playlists. **Exception: text posts made with Create Content inside a
+  playlist.** They're stored in a hidden system folder ("_Hub Text Documents",
+  `meta.system_folder = text_documents`) that the folder list and Library search leave out on purpose
+  (`FolderController.php:183`, `Api/SearchController.php:400`), so Import from Library can't reach
+  them and there is no way in the editor to put one in a second playlist: it has to be created again.
+  (The backend could link it, it's an ordinary file on `file_playlist`: a feature request.) There is
+  no "create a text item in the Library" flow; never suggest one.
+- **Words.** A "page" in membership.io is a hub page. "Pages I created inside a playlist" means Create
+  Content text posts: answer in the customer's terms, and never call a playlist item a "page".
+  Answer the general mechanism first (how existing content goes into another playlist), then the
+  exception they hit.
+
 ### Cancellation / refund / "I was still charged" disputes — the methodology that avoids a false close
 The expensive mistake here is concluding "no cancellation history" from the current ticket alone and closing
 on an unhappy customer (the Vicki case, Aug 2026). Do ALL of this before answering:
