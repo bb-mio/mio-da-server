@@ -16,7 +16,14 @@
 const { stripReply, quoteStart } = require("./thankYou");
 
 const FORWARD = /-{2,}\s*Forwarded message\s*-{2,}|^\s*Begin forwarded message\s*:|-{2,}\s*Original Message\s*-{2,}/im;
-const isForward = (m) => FORWARD.test(String(m.text || "")) || /^\s*(fwd?|fw)\s*:/i.test(String(m.subject || ""));
+// A forward of its own: the marker comes before any quoted history. A reply that QUOTES an earlier
+// forward ("On Mon … wrote:" above the marker) isn't one, or every reply would repeat it.
+const isForward = (m) => {
+  if (/^\s*(fwd?|fw)\s*:/i.test(String(m.subject || ""))) return true;
+  const q = quoteStart(m.text);
+  const f = q.text.search(FORWARD);
+  return f >= 0 && f <= q.cut;
+};
 // Where the reply ends: the quoted history, or the forward's own marker line when that comes first.
 function split(m) {
   const q = quoteStart(m.text);
