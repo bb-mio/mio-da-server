@@ -118,7 +118,39 @@ function createChargebeeClient({ apiKey, site } = {}) {
     catch { return null; }
   }
 
-  return { lookup, summarize, findCustomersByEmail, getCustomer, isCustomer, consoleUrl, site, recentBilling };
+  // What a customer has paid us, across every Chargebee customer on this email (clientValue.js):
+  // the sum of paid invoices, the first one (tenure starts there), and the live subscription (or the
+  // latest one when nothing is live). Brandon's spend figures are these paid-invoice totals.
+  async function valueByEmail(email) {
+    const custs = await findCustomersByEmail(email);
+    let paid = 0, firstPaidAt = null, live = null, latest = null;
+    for (const c of custs) {
+      let offset, pages = 0;
+      do {
+        const d = await get("invoices", { "customer_id[is]": c.id, "status[is]": "paid", limit: 100, offset });
+        for (const x of d.list || []) {
+          paid += (x.invoice.amount_paid || 0) / 100;
+          if (x.invoice.date && (!firstPaidAt || x.invoice.date < firstPaidAt)) firstPaidAt = x.invoice.date;
+        }
+        offset = d.next_offset; pages++;
+      } while (offset && pages < 20);
+      for (const s of ((await get("subscriptions", { "customer_id[is]": c.id, limit: 50 })).list || []).map((x) => x.subscription)) {
+        if (!latest || s.created_at > latest.created_at) latest = s;
+        if (["active", "in_trial", "future", "paused", "non_renewing"].includes(s.status) && (!live || s.created_at > live.created_at)) live = s;
+      }
+    }
+    const sub = live || latest;
+    const items = (sub && sub.subscription_items) || [];
+    const plan = items.find((i) => i.item_type === "plan");
+    return {
+      customers: custs.map((c) => c.id), url: custs[0] ? consoleUrl(custs[0].id) : null,
+      paid: Math.round(paid * 100) / 100, firstPaidAt,
+      status: sub ? sub.status : null, planId: plan ? plan.item_price_id : null, mrr: sub ? (sub.mrr || 0) / 100 : 0,
+      addons: items.filter((i) => i.item_type === "addon").map((i) => i.item_price_id),
+    };
+  }
+
+  return { lookup, summarize, findCustomersByEmail, getCustomer, isCustomer, consoleUrl, site, recentBilling, valueByEmail };
 }
 
 module.exports = { createChargebeeClient, summarizeSub, DEFAULT_SITE };

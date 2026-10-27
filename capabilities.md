@@ -276,8 +276,12 @@ else only through the 🧪 Second opinion button.
 Every account lookup (lookup.js) now has a **CLIENT VALUE AND WHO THEY WORK FOR** section, and new ticket
 cards carry a ⚠️ Caution line (Brandon, 2026-10-27: Shana is Matthias Barker's community manager, so her
 ticket is "with caution, high spend"). It's the customer-caution check (check.py) in code:
-- **Their value:** lifetime spend = max(Mio customer value, total revenue) + every TME "…Amount" purchase;
-  TME programme flags; done-for-you; a cancelled or non-renewing plan. $1k+ is caution, $5k+ always escalates.
+- **Their value** (Brandon's levels, 2026-10-27): spend = Chargebee paid invoices + what they bought
+  outside Chargebee (HubSpot deals: TME, TME Plus, Connect, Accelerator, DFY; Mastermind from the TME
+  Mastermind Tracker, the source of truth for Mastermind members). Tenure = since the first paid invoice.
+  VERY HIGH $11k+ (or $5k+ a year), HIGH $7.5k+, MEDIUM $4k+ (or $2k+ with 2+ years or add-ons), LOW below.
+  Cancelled or non-renewing isn't counted. A legacy plan doesn't lower it (true legacy = unmetered hours;
+  May 2023 legacy = metered). Very high, high, a current Mastermind member and done-for-you = check first.
 - **Who they work for**, from evidence: the VIP/Enterprise canvas lists them (e.g. "(VA)"); they're a
   team member on a client's team in Nova; their company email domain is a client's; or their own HubSpot
   tickets name a client (typos allowed: "Matthais Barker"). They get the client's caution too.
@@ -286,8 +290,9 @@ ticket is "with caution, high spend"). It's the customer-caution check (check.py
     or Admin). Staff working on that client's account; the client pays membership.io.
   - **AUDIENCE MEMBER (contact)**: someone in a client's hub. The client's customer, who pays the client,
     not us. A ticket from them naming the client is about their hub access, not a sign they work there.
-When the section says CAUTION, say so at the top of your answer with the reasons, and don't present a
-reply as ready to send: it needs escalating and discussing first. Re-check one email:
+When the section says CHECK BEFORE REPLYING, say so at the top of your answer with the reasons, and
+don't present a reply as ready to send: it needs escalating and discussing first. Medium value is
+context only. Re-check one email:
 `/usr/local/bin/node /Users/brandon/mio-da-server/src/clientValue.js <email> [--ticket <hubspot id>]`
 Is an email on the canvas? `/usr/local/bin/node /Users/brandon/mio-da-server/src/clientRegistry.js who <email>`
 
