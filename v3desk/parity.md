@@ -2,7 +2,7 @@
 
 V2 = membership.io (app.membership.io). V3 = member.dev (admin app.member.dev, hubs hub.member.dev/<slug>). Find the row by its V2 name, answer from the V3 side.
 V3 status: `same` (works as in V2) · `moved` (exists, different place or name) · `partial` (exists with a real limit, named in the row) · `missing` (not in V3) · `planned` (ticket or roadmap item, not live in prod) · `unclear` (sources conflict or say nothing).
-Newer files win: if generated/admin-map.md, generated/releases.md or live/jira.md says otherwise, trust them over a row here, and check every ticket's status in live/jira.md. Anything only in Settings V2 (`settingsV2`, OFF in prod) is not live.
+Newer files win: if generated/admin-map.md, generated/releases.md or live/jira.md says otherwise, trust them over a row here, and check every ticket's status in live/jira.md. Settings V2 (`settingsV2`) turned on in prod 2026-10-27 (admin v1.35.0, MIO-6176); check admin-map for current status.
 `unclear` means don't assert anything: check v3-facts.md and the docs, or say "I don't know yet". Rows tagged "gap scan 10-08" rest on an older survey; recheck before promising.
 Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migration, docs.member.dev and the V2 → V3 migration reference.
 
@@ -60,7 +60,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Section animations (Animate On Scroll) | Platform AOS on sections | missing | No per-section entrance animation setting in V3 | [migration-ref] |
 | Personalisation tokens ({{ first_name }}) | Text and button tokens | partial | Become {{viewer.first_name}}; work in headlines, text and buttons, not in page titles, menu labels or emails | [v3-facts] |
 | Embed code blocks and iframes | Embed-code block; iframes (Grow+) | partial | Only allowlisted iframe hosts work; eng adds new hosts (tockify.com added 10-15) | [migration] |
-| Custom CSS | Theme → Custom CSS (Scale) | partial | No admin field (Settings V2 off); set via API or MCP; V2 CSS doesn't carry and is rewritten by hand | [migration] |
+| Custom CSS | Theme → Custom CSS (Scale) | partial | No admin field; set via API or MCP; V2 CSS doesn't carry and is rewritten by hand | [migration] |
 | Colours, fonts, logo, light/dark | Hub theme (Customize) | same | Hub editor appearance panel; branding image edits stay a draft until Publish; carried by migration (very light primaries get a dark-mode lock) | MIO-4071, MIO-4289 |
 | Navigation menus | Header and footer menu | same | Editor nav panel, icons from the icon grid; carried by migration | [migration] |
 | Hub templates | Standard (Grow+) and premium (Scale) templates; Copy Template URL | partial | New hubs can start from the starter template where enabled; no template picker in the admin | [docs] |
@@ -88,15 +88,15 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Paid content gating | Sections gated on Plans | moved | Paid privacy plus access rules; paid lessons locked to signed-out visitors | MIO-5589 |
 | Drip by date or days since joining | Sequential drip segments | partial | Access rules have a drip-date condition (API); migration keeps only date-registered and tag gates (gap scan 10-08) | MIO-3911 |
 | Private or public hub | Hub privacy setting | same | Hub → Settings → General settings → Private hub | [docs] |
-| Free self-registration on/off | Hub registration (free sign-up) | partial | Registration switch is in Settings V2 (off); set it with the API, CLI or MCP update_hub | MIO-4351 |
-| Terms of Service and Privacy Policy acceptance | Hub settings → TOS and Privacy Policy | partial | Policies section in Settings V2; merged to main (MIO-6176, Merged 2026-10-27), may not be live in prod yet, check admin-map; until then, support or eng set it through the API | MIO-6176 |
+| Free self-registration on/off | Hub registration (free sign-up) | moved | Hub → Settings → Sign-up, live since admin v1.35.0 (MIO-6176); previously only the API, CLI or MCP update_hub | MIO-6176 |
+| Terms of Service and Privacy Policy acceptance | Hub settings → TOS and Privacy Policy | same | Hub → Settings → Policies, live in prod since admin v1.35.0 (MIO-6176) | MIO-6176 |
 | Member password login | Hub login with email and password | partial | Magic link by email; passwords only if eng copies them for that hub at the move | MIO-5319 |
 | Member directory | Audience directory (all plans) | same | Hub member directory; signed-out visitors are sent to login | [v3-facts] |
 | Member activity (logins, searches) | Audience activity tracking (Grow+) | same | Member record → History: logins, last login, searches | [docs] |
 | Achievements and badges | Achievements (Grow+) | same | Hub → Members → Achievements: by hand, or by rule (logins, searches, days, completed content) | MIO-6030 |
 | Bans and warnings | Hub moderation → Bans | moved | In the hub from the member's profile (Open profile in hub), not the admin | [docs] |
 | Member-to-member blocks | Hub community | same | Members can block each other in the hub | [docs] |
-| Email opt-outs | Member notification settings | partial | Unsubscribe and notification preferences work; the admin Blocked addresses list is in Settings V2 (off) | [docs] |
+| Email opt-outs | Member notification settings | partial | Unsubscribe and notification preferences work; the admin Blocked addresses list is in Hub → Settings, live since admin v1.35.0 (MIO-6176) | MIO-6176 |
 
 ## Payments & billing
 
@@ -138,7 +138,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 
 | V2 feature | Where it was in V2 | V3 status | Where it is in V3 | Ticket |
 |---|---|---|---|---|
-| Custom SMTP host | Settings → Emails → Email Configuration → Custom Host (Grow+) | partial | SMTP screen in Settings V2; merged to main (MIO-6176, Merged 2026-10-27), may not be live in prod yet, check admin-map; until then, support or eng set it via API; sign-in emails never use it | MIO-6176 |
+| Custom SMTP host | Settings → Emails → Email Configuration → Custom Host (Grow+) | moved | Hub → Settings → Email, live in prod since admin v1.35.0 (MIO-6176); sign-in emails never use it | MIO-6176 |
 | From name and reply-to | Settings → Emails → Email Configuration | moved | Hub → Email → Sending (saves without SMTP since 10-27) | MIO-6092 |
 | Email templates (system emails) | Settings → Emails → templates; Send preview | unclear | Hub → Email has templates for sequences; editing system emails isn't covered by V3 sources | [docs] |
 | Welcome email and resend | Audience → send welcome email | unclear | No V3 source covers a welcome email or a resend | [docs] |
@@ -160,13 +160,13 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 
 | V2 feature | Where it was in V2 | V3 status | Where it is in V3 | Ticket |
 |---|---|---|---|---|
-| Custom domain | CNAME, proxied (orange), to ingress.membership.io | partial | API or MCP only, by support or eng; TXT records first, then a DNS-only (grey) CNAME | MIO-5535 |
+| Custom domain | CNAME, proxied (orange), to ingress.membership.io | partial | Hub → Settings → Domain, live since admin v1.35.0 (MIO-6176), or API/MCP; TXT records first, then a DNS-only (grey) CNAME | MIO-5535 |
 | Default hub address | <slug>.membership.io | moved | hub.member.dev/<slug>; <slug>.membership.io still points at V2 | [v3-facts] |
 | Old V2 links | /playlist, /file and /directory URLs | missing | Not redirected after a move; links inside migrated pages are rewritten | MIO-5186 |
 | Change the hub address (slug) | Hub subdomain | same | Hub → Settings → General settings → Slug; links with the old slug stop working | [docs] |
 | Custom labels | Hub labels (Grow+) | partial | Gap scan 10-08: 3 nouns renameable, API only; V2 labels aren't migrated | MIO-77 |
-| Hub language | Hub language (whole member UI) | partial | English or German only; the Language picker is in Settings V2 (off) | [docs] |
-| "Powered by membership.io" badge | Hub footer link with the affiliate code | partial | Powered-by link keeps the ?fpr= code; the Mio watermark switch is in Settings V2 (off) | MIO-5543 |
+| Hub language | Hub language (whole member UI) | partial | English or German only; the Language picker is in Hub → Settings, live since admin v1.35.0 (MIO-6176) | MIO-6176 |
+| "Powered by membership.io" badge | Hub footer link with the affiliate code | partial | Powered-by link keeps the ?fpr= code; the Mio watermark switch is in Hub → Settings → Tracking & footer, live since admin v1.35.0 (MIO-6176) | MIO-5543 |
 
 ## Mobile app
 

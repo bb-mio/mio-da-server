@@ -30,12 +30,8 @@ Sources are written in brackets:
   - Developer tools: API keys, webhook endpoints, external login, verified domains, OAuth clients
   - Billing: the creator's own Membership.io plan
   - [code 10-27]
-- **Hub Settings is the OLD single "General settings" form in prod.** The new Settings page (Basics, Sign-up, Domain, Email, Policies, Tracking & footer, Delete hub) exists in code but is switched off in production (`settingsV2`, MIO-4940) [code 10-23]. `docs/guides/admin-hub-settings.md` describes the new page and says it isn't live yet. So in prod:
-  - there's no Domain screen
-  - there's no Email/SMTP screen
-  - there's no Tracking & footer screen
+- **Hub Settings now has the new multi-section page in prod:** Basics, Sign-up, Domain, Email, Policies, Tracking & footer, Delete hub, turned on in admin v1.35.0 (`settingsV2`, MIO-6176) [PL 1.35.0, 10-27]. `docs/guides/admin-hub-settings.md` describes these screens, and they now match prod.
 - **No admin screen exists (API only, done by support or eng) for:**
-  - custom domains
   - import from Stripe
   - [code 10-27]
 - **Behind switches that are OFF in prod (don't promise them):** hub Forms on the Email page (`emailForms`), the form-submitted automation trigger and "Notify the team" step (`formAutomations`), and contact form history (`contactFormRecord`) [PL 1.29.0 to 1.32.0, MIO-5737; code 10-27].
@@ -95,9 +91,9 @@ Sources are written in brackets:
   - It runs products → prices → subscriptions → customers, and imported subscriptions grant access [code 10-23].
 - **Stripe API version:** prod has been on Stripe API `2026-09-30.endive` since 10-21. Legacy billing reads stay pinned to `2023-10-16` [S 10-21 Jarius].
 
-## 3. Custom domains (Cloudflare for SaaS) ✅ live, API/MCP only
+## 3. Custom domains (Cloudflare for SaaS) ✅ live in prod admin and API/MCP
 
-- **Where:** not in the prod admin (Settings V2 is off). Support or eng register the domain through the API (`POST /teams/{t}/hubs/{h}/custom-domains`) or the MCP tools [MIO-5535]. Only the team or hub owner can manage domains.
+- **Where:** Hub → Settings → Domain, live in prod since admin v1.35.0 (`settingsV2`, MIO-6176) [PL 1.35.0]. Support or eng can still register the domain through the API (`POST /teams/{t}/hubs/{h}/custom-domains`) or the MCP tools [MIO-5535]. Only the team or hub owner can manage domains.
 - **DNS records** (the API returns them in order):
   - **Step 1, TXT records:**
     - `_member-dev-challenge.<host>` (our ownership check)
@@ -173,7 +169,7 @@ Sources are written in brackets:
 ## 6. Email and sequences
 
 - **🛑 Sequence delivery is on hold in prod** [MIO-5018]. Activate, Resume, Add someone and Enroll in sequence are disabled, with the message "Sequence delivery is temporarily unavailable. You can keep managing drafts." This is on purpose, not a bug [code 10-23].
-- **Own SMTP:** when a hub sends through its own SMTP server, sequences pause (they only run on Membership.io sending) [docs admin-hub-settings]. The SMTP screen is part of Settings V2, which is off in prod.
+- **Own SMTP:** when a hub sends through its own SMTP server, sequences pause (they only run on Membership.io sending) [docs admin-hub-settings]. The SMTP screen is in Hub → Settings → Email, live in prod since admin v1.35.0 (MIO-6176).
 - **Sender name and reply-to:** hub → Email → **Sending** now shows and saves the hub's sender even without SMTP [MIO-6092, PL 1.34.0, 10-27].
 
 ## 6b. Automations
@@ -194,7 +190,7 @@ Sources are written in brackets:
 - **Countdown blocks:** the editor has a Countdown section with a Deadline control [HUB v0.144.0].
 - **Deleting pages:** a deleted page goes to trash for 30 days and can be restored.
 - **Personal greetings:** text like `{{viewer.first_name|friend}}` personalises headlines, text and buttons. These tokens don't work in page titles, menu labels or emails yet.
-- **Google Tag Manager:** a hub can store a GTM ID **through the API only** (`settings.tracking.gtm_container_id`). There's no admin field, and whether hubs load it isn't verified [docs admin-hub-settings].
+- **Google Tag Manager:** a hub can store a GTM ID (`settings.tracking.gtm_container_id`) through the API, or now in Hub → Settings → Tracking & footer, live since admin v1.35.0 (MIO-6176). Whether hubs load it isn't verified [docs admin-hub-settings].
 
 ## 8. Analytics and media
 

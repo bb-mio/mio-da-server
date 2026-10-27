@@ -1,6 +1,6 @@
 # V3 known gaps (open bugs and missing features)
 
-These are things support will run into, with the Jira ticket (MIO- prefix) so a customer reply can say it's known. The status is as of the date shown; check `generated/releases.md` for anything that has shipped since. Last reviewed: 2026-10-27. The Zoom gaps (MIO-5965, MIO-5966, MIO-5967) shipped on 10-26/27; see v3-facts.md §2.
+These are things support will run into, with the Jira ticket (MIO- prefix) so a customer reply can say it's known. The status is as of the date shown; check `generated/releases.md` for anything that has shipped since. Last reviewed: 2026-10-27. The Zoom gaps (MIO-5965, MIO-5966, MIO-5967) shipped on 10-26/27; see v3-facts.md §2. Settings V2 (MIO-4940/MIO-6176) also shipped 10-27; see v3-facts.md §1.
 
 | Ticket | What support will see | Status (10-23) | Workaround / what to say |
 |---|---|---|---|
@@ -17,5 +17,4 @@ These are things support will run into, with the Jira ticket (MIO- prefix) so a 
 | MIO-5634 | (Internal) Registering a domain reserves it before ownership is proven. | Held until after the Alliance go-live | None needed by support. |
 | MIO-5595 | A custom domain that Cloudflare dropped isn't re-created automatically. | Open | Remove the domain and register it again through the API. |
 | MIO-5018 | Sequence (drip) emails can't be activated, resumed or enrolled in prod. The admin says "Sequence delivery is temporarily unavailable." | On hold on purpose | None. This is a deliberate hold, not a bug. |
-| MIO-4940 | The new hub Settings page (Domain, Email/SMTP, Policies, Tracking & footer) isn't in the prod admin, though the docs describe it. | Held off on purpose | Support or eng make these changes through the API. |
 | MIO-5805 | Some admin screens (Coupons, Team) are cramped on phones. | Planned | Use a desktop browser. |
