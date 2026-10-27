@@ -116,9 +116,16 @@ function buildPrompt(ticket, { extraContext } = {}) {
   // Bug/error tickets are INVESTIGATIONS, not feasibility questions — they lead
   // with the root cause, not a "Verdict" (which is for can-we/is-it-possible).
   const isInvestigation = ticket.type === "bug";
+  // A Verdict answers a can-we / is-it-possible question, and nothing else (Brandon, 2026-10-27:
+  // "Verdict: Partial" headed a draft for someone who signed up for membership.io by mistake).
+  // Account, billing, sign-up mix-ups and customer success work lead with a plain Summary.
+  const kind = require("./requestKind").kindOf(`${ticket.subject || ""}\n${ticket.body || ""}`, { ticketType: ticket.type });
+  const isQuestion = !isInvestigation && !kind.success && (["feature", "feasibility"].includes(ticket.type) || kind.feasibility);
   const head1 = isInvestigation
     ? '1) *Root cause:* one line — the CONFIRMED cause if you found it, else "Not yet confirmed" plus your single leading hypothesis. This is an INVESTIGATION, so do NOT output a "Verdict" line at all.'
-    : `1) *Verdict:* just the word — one of (${verdictHint}). Keep this to one line.`;
+    : isQuestion
+      ? `1) *Verdict:* just the word — one of (${verdictHint}). Keep this to one line.`
+      : '1) *Summary:* one or two plain sentences: what is going on for this customer and what the agent should do about it (for example: "She signed up for a membership.io trial by mistake while trying to reach a webinar on Ilyssa Bass\'s hub. Cancel the $0 trial and send her to that hub\'s login."). This is not a yes/no question, so do NOT output a "Verdict" line.';
   const head2 = isInvestigation
     ? `2) *What's happening:* the bug in plain language (code terms go in Technical details, not here), as these labelled lines. Fill each from the customer's email and the thread FIRST, then from your lookups (the ERROR TRACES block: its code, count and change history):
    • *What they did:* their action and account in their own words: who did what, signed in as which email, when.
@@ -128,7 +135,9 @@ function buildPrompt(ticket, { extraContext } = {}) {
    • *Fix:* what engineering needs to change, in a sentence (the file:line goes in Technical details).
    • *Workaround:* only a path the code shows avoids the failing line, marked "untested"; otherwise "none known".
    • *Ask the customer:* each fact above you couldn't get from the email, your lookups or Loki (look there first for any time or sequence of events), as the exact question the agent should ask (for example: "Which email were you signed in as when you clicked the invite link?"). "Nothing" if nothing is missing.`
-    : "2) *Why:* 1-2 short sentences on the mechanics (cite the key endpoint/gotcha). Keep it tight.";
+    : isQuestion
+      ? "2) *Why:* 1-2 short sentences on the mechanics (cite the key endpoint/gotcha). Keep it tight."
+      : "2) *What we found:* 1-3 short lines on the facts that matter (their account, plan, what happened and when), in plain words; IDs and records go in Technical details.";
   const ctx = extraContext
     ? [``, `ADDITIONAL CONTEXT / CORRECTION from the support agent — weigh this heavily and address it directly: ${extraContext}`]
     : [];
@@ -164,13 +173,14 @@ function buildPrompt(ticket, { extraContext } = {}) {
 }
 
 // Strip any chatty preamble the model adds before the structured answer, so the
-// posted + copied draft starts at "Verdict:". Falls back to the raw text.
+// posted + copied draft starts at "Verdict:", "Root cause:" or "Summary:". Falls back to the raw text.
 function cleanDraft(raw) {
   // A backup-LLM answer carries a banner that must survive the preamble strip —
   // slicing from "Verdict:" would drop it and pass the reply off as a normal one.
   const { banner: b, body } = fallback.splitBanner(String(raw).trim());
   const s = body;
-  const m = s.match(/(^|\n)[^\n]*?\*{0,2}\s*(?:Verdict|Root cause)\b\s*:?/i);
+  // "Summary" needs its colon: the word turns up in ordinary sentences.
+  const m = s.match(/(^|\n)[^\n]*?[*_]{0,2}\s*(?:(?:Verdict|Root cause)\b\s*[*_]{0,2}\s*:?|Summary\s*[*_]{0,2}\s*:)/i);
   const cleaned = m ? s.slice(m.index).replace(/^\s+/, "").trim() : s;
   return b ? `${b}\n\n${cleaned}` : cleaned;
 }
