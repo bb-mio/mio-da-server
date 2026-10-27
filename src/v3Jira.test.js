@@ -166,3 +166,9 @@ test("run: stage changes go to onChanges; if it throws, they fall back to plain 
   assert.equal(h.alerts.length, 1);
   assert.match(h.alerts[0][1], /MIO-5966 moved Deployed → Won't Do/);
 });
+
+test("changeList: Done -> Merged (a workflow step back) is not news; a reopen still is", () => {
+  const cited = new Map([["MIO-1", [{ file: "v3-facts.md", line: 1 }]], ["MIO-2", [{ file: "v3-facts.md", line: 2 }]]]);
+  const list = vj.changeList({ "MIO-1": "Done", "MIO-2": "Done" }, { "MIO-1": "Merged", "MIO-2": "In Progress" }, cited);
+  assert.deepStrictEqual(list.map((c) => c.key), ["MIO-2"]);
+});

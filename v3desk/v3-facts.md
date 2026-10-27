@@ -15,20 +15,21 @@ Sources are written in brackets:
 
 ## 1. Where things are (and aren't) in the prod admin
 
-- **Left rail:** Dashboard, Library, Contacts, API keys, Notifications, Account. There is no "All hubs" page; the Dashboard is the landing page, and you open a hub from it [MIO-5459].
+- **The admin was redesigned on 2026-10-27** (admin v1.33.0 and v1.34.0, Milan's design, MIO-5252). Every main screen got the new look: dashboard, Apps, Pages, Content, Library, Automations, Contacts, Members. Lists have a Cards/List switch, and most edits open in a side sheet. If a customer's screenshot looks different from older help, that's why [S 10-27 #8-mio-v3-admin; PL 1.33.0].
+- **Left rail:** Dashboard, Library, Contacts, **Apps** (new), API keys, Notifications, Account. There is no "All hubs" page; the Dashboard is the landing page, and you open a hub from it [MIO-5459; code 10-27].
 - **Inside a hub:**
   - Hub group: Preview, Home, Content, Pages, Members, Community, Events
-  - Business group: Payments, Automations, Email, Analytics
+  - Business group: Email, Automations, Payments, Analytics (reordered 10-27)
   - Setup group: Settings
-  - [code 10-23]
+  - [code 10-27]
 - **Account sections:**
   - Team
   - Profile & security
   - Payment accounts: the Stripe account every hub pays into
-  - Integrations: Zoom, podcast and other media sources
+  - Integrations: the Zoom connection card (Apps has the same and more)
   - Developer tools: API keys, webhook endpoints, external login, verified domains, OAuth clients
   - Billing: the creator's own Membership.io plan
-  - [code 10-23]
+  - [code 10-27]
 - **Hub Settings is the OLD single "General settings" form in prod.** The new Settings page (Basics, Sign-up, Domain, Email, Policies, Tracking & footer, Delete hub) exists in code but is switched off in production (`settingsV2`, MIO-4940) [code 10-23]. `docs/guides/admin-hub-settings.md` describes the new page and says it isn't live yet. So in prod:
   - there's no Domain screen
   - there's no Email/SMTP screen
@@ -36,9 +37,8 @@ Sources are written in brackets:
 - **No admin screen exists (API only, done by support or eng) for:**
   - custom domains
   - import from Stripe
-  - browsing or manually importing Zoom recordings
-  - connecting Google Drive
-  - [code 10-23, PL 1.27.0]
+  - [code 10-27]
+- **Behind switches that are OFF in prod (don't promise them):** hub Forms on the Email page (`emailForms`), the form-submitted automation trigger and "Notify the team" step (`formAutomations`), and contact form history (`contactFormRecord`) [PL 1.29.0 to 1.32.0, MIO-5737; code 10-27].
 - **Admin sign-up:** public sign-up is closed unless switched on (`VITE_SIGNUP_ENABLED`, MIO-5684, PL 1.25.1). Creators get accounts from us; check https://app.member.dev/register before saying otherwise. Google sign-in is hidden on the admin login page [PL 1.26.0].
 - **Admin status:** an "alpha preview". Know these limits [S 10-22 scrum].
 - **Inline editor:** an owner or hub admin opens a hub page and adds `?edit=1` to the URL [HUB v0.131.0, v0.132.0, MIO-3863, MIO-4925].
@@ -46,17 +46,21 @@ Sources are written in brackets:
 
 ## 2. Connecting apps
 
+**Where:** the **Apps** page in the left rail (new 10-27) lists Zoom, Podcast and, when it's offered, Google Drive. Each app opens a sheet to connect, manage and **Import** [code 10-27, MIO-5252]. Account → Integrations still has the Zoom card.
+
 ### Zoom ✅ live in prod
 
-- **Where:** Account → Integrations → Connect Zoom.
+- **Where:** Apps → Zoom (or Account → Integrations) → Connect.
   - Owner only. The team needs at least one hub.
   - More than one Zoom account can be connected, and each one has Reconnect.
   - [PL 1.19.0, MIO-5337; S 10-16 Claudiu: connect, browse, import, search, auto-import and disconnect all passed on prod]
 - **App:** V3 uses the same Zoom app as V2 ("Membership.io"). Scopes are `recording:read:admin user:read:admin`. That app is blocked in the EU [S 10-19 Claudiu].
 - **What comes in:** the connected user's cloud recordings, one MP4 per meeting. Zoom's own transcript files are NOT imported; V3 transcribes the video itself, which is on by default.
-- **Auto-import:**
-  - It's ON for every connection, and there is no per-connection off switch yet [MIO-5966].
-  - Recordings land in the team **Library** only, never in a playlist [MIO-5967]. On V2, auto-sync was off by default (on for about 9% of teams) and could feed playlists.
+- **Manual import:** Apps → Zoom → **Import** lists recent recordings (last 7 or 30 days). Tick up to 50 per import [code 10-27].
+- **Auto-import (per connection since 10-26/27):**
+  - Each Zoom connection has its own **auto-import on/off switch**. Owner only; others see it disabled. When on, it shows "since <date>" [MIO-5966 Deployed 10-26; admin MIO-6052, PL 1.34.0, 10-27].
+  - **New connections start with auto-import OFF.** Connections that already existed before the switch stayed ON. The V2 hand-off copies the team's V2 setting [MIO-5966].
+  - **Target playlists:** each connection can send new recordings into up to 10 of the team's playlists, in order. Without targets they land in the team **Library** only [MIO-5967 Deployed 10-26; MIO-6052].
   - New recordings arrive about 5 to 10 minutes after Zoom finishes them. V3 checks Zoom every 5 minutes, because Zoom's webhooks never arrived [MIO-5336, S 10-21].
   - It looks back 2 days, and only takes recordings that started after the connection was made.
   - A recording deleted in V3 never comes back on its own; manual import still works.
@@ -68,13 +72,14 @@ Sources are written in brackets:
 
 ### Podcast RSS ✅ live in prod
 
-- **Where:** Account → Integrations [PL 1.22.0, MIO-4937]. Prod check passed 13/13 [S 10-17].
-- **How it syncs:** it checks for new episodes about hourly. More than 10 new episodes in one check pauses the feed.
+- **Where:** Apps → Podcast → paste the feed link [PL 1.22.0, MIO-4937; code 10-27]. Prod check passed 13/13 [S 10-17].
+- **How it syncs:** it checks for new episodes about hourly. More than 10 new episodes in one check pauses the feed; the sheet says they were held back, and you import the ones you want, then resume.
+- **Episode dates:** imported episodes keep the feed's publish date as the recorded date [MIO-5965, live 10-27].
 - **Known bug:** an mp3 without an ID3 tag doesn't play in Safari or on iPhone [MIO-5257].
 
-### Google Drive ❌ not in the admin
+### Google Drive 🧪 only where offered
 
-- The backend exists [MIO-4896], but there's no admin connect screen. The Library only has a "Google Drive" source filter. Say: not available in the admin yet.
+- The backend exists [MIO-4896]. The Apps page shows Google Drive **only when the backend offers it**, and then its Import sheet browses folders and shared drives [code 10-27]. Whether prod offers it isn't verified. If the customer doesn't see Drive under Apps, it isn't available to them yet.
 
 ### Stripe ✅ live in prod
 
@@ -155,12 +160,29 @@ Sources are written in brackets:
   - can see attachments on public posts [MIO-5427]
 - **Spaces and playlists:** spaces can be hidden [MIO-4711] or given explicit access grants [MIO-3235]. Playlists can be locked to "Specific people" [MIO-4947].
 - **Team admins** (not just owners) can use the admin, but money, credentials and access changes stay owner-only [MIO-4575]. Team invites go out by email [MIO-4629].
+- **Member roles in the admin:** hub → Members → a member's row menu, or **Role** in their record, sets **Admin**, **Moderator** or **Member** [MIO-6040, PL 1.29.0]. The docs say only the team owner can change roles; release 1.32.0 lets team admins set Moderator or clear a role [MIO-6081]. Banned, suspended or removed members have no role choices.
+- **Warning or banning a member** isn't done in the admin. Use the member's profile in the hub ("Open profile in hub") [docs admin-members].
+- **Achievements in the admin:** hub → Members → **Achievements** creates badges [MIO-6030, PL 1.31.0].
+  - A badge is either given by hand, or earned automatically by a rule: log in N times, search N times, member for N days, or complete content (up to 50 items).
+  - "Notify members who already qualify" only controls the backfill notifications; qualifying members get the badge either way.
+- **Members can connect an AI app** (Claude, ChatGPT or another MCP client) to their own hub access, by approving a consent screen on the hub's login [docs guides/connect-ai-apps-to-a-hub]. This is the member's own AI app, not a built-in chat.
 - **Member sign-in:** members sign in by magic link (email). Creators sign in to the admin with a password.
 
 ## 6. Email and sequences
 
 - **🛑 Sequence delivery is on hold in prod** [MIO-5018]. Activate, Resume, Add someone and Enroll in sequence are disabled, with the message "Sequence delivery is temporarily unavailable. You can keep managing drafts." This is on purpose, not a bug [code 10-23].
 - **Own SMTP:** when a hub sends through its own SMTP server, sequences pause (they only run on Membership.io sending) [docs admin-hub-settings]. The SMTP screen is part of Settings V2, which is off in prod.
+- **Sender name and reply-to:** hub → Email → **Sending** now shows and saves the hub's sender even without SMTP [MIO-6092, PL 1.34.0, 10-27].
+
+## 6b. Automations
+
+- **Content automations (new):** an automation can run once per **file** instead of per member [docs guides/content-automations; PL 1.30.0, MIO-5744].
+  - Triggers: a file lands in a folder, or gets a content tag.
+  - Steps: add it to playlists, publish it, change its privacy, or call a webhook. For example, "recordings with Q&A in the title go to the Q&A Replays playlist".
+  - This replaces V2's folder-to-playlist rules.
+  - Library files can carry content tags.
+- **Turning an automation on** publishes its draft first, then activates it [PL 1.34.0].
+- **Library delete:** deleting a file now warns where it's used, and offers "Delete anyway". Support can restore a deleted file for 30 days [PL 1.28.0, 1.29.0, MIO-6039].
 - **Sign-in emails:** member sign-in and magic-link emails always go through Membership.io, never the hub's SMTP [MIO-5594].
 
 ## 7. Pages and the editor

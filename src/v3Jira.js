@@ -100,6 +100,8 @@ function changeList(prev, current, cited, summaries = {}, updated = {}) {
   for (const [key, after] of Object.entries(current)) {
     const before = prev[key];
     if (!before || coarse(before) === coarse(after)) continue;
+    // Done -> Merged is a workflow step back before Deployed, not news (it made duplicate drafts on 10-27).
+    if (coarse(before) === "shipped" && coarse(after) === "merged") continue;
     out.push({ key, before, after, summary: summaries[key] || "", updated: updated[key] || "", refs: cited.get(key) || [] });
   }
   return out;
