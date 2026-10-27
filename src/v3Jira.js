@@ -16,7 +16,7 @@ const { withRetry } = require("./v3Knowledge");
 
 const KEY = /\bMIO-\d{1,6}\b/g;
 // CLAUDE.md is left out on purpose: its examples aren't citations.
-const CURATED = ["v3-facts.md", "known-gaps.md", "migration.md"];
+const CURATED = ["v3-facts.md", "known-gaps.md", "migration.md", "parity.md"];
 const FIELDS = "summary,status,updated,created,issuetype";
 const LIMITS = { shipped: 150, merged: 100, qa: 60, closed: 40, created: 100 };
 const ALERT_AFTER_FAILS = 2; // one blip is normal; two runs in a row is worth a look
@@ -58,7 +58,7 @@ function render({ cited, citedIssues, missing = [], errored = {}, recent, trunca
   const byKey = new Map(citedIssues.map((it) => [it.key, it]));
   const L = [
     "# V3 Jira status (live)", "",
-    `Generated ${new Date(now).toISOString()} from Jira project MIO, refreshed every 10 minutes. **This status beats any status written in v3-facts.md, known-gaps.md or migration.md.** If a note describes a ticket as open but it shows Deployed or Done here, the note is out of date: say so and give the date.`, "",
+    `Generated ${new Date(now).toISOString()} from Jira project MIO, refreshed every 10 minutes. **This status beats any status written in v3-facts.md, known-gaps.md, migration.md or parity.md.** If a note describes a ticket as open but it shows Deployed or Done here, the note is out of date: say so and give the date.`, "",
     "Status meaning: Deployed / Done = shipped. Merged = on main (backend main deploys to production on push; admin and portal changes need a release, see generated/releases.md). In QA / In Progress / To Do = not shipped.", "",
     "A ticket's status says whether THAT ticket's work shipped. A ticket can stay open after part of it shipped, or be Deployed on the backend with no admin screen yet. For what users can see in the admin, generated/admin-map.md and generated/releases.md decide.", "",
     "## Tickets the V3 notes cite", "",

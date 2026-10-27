@@ -10,7 +10,7 @@ const path = require("path");
 const { V3_DIR, V3_CLAUDE_ARGS, V3_ENV_ALLOW } = require("./v3Prompt");
 const { commitNotes } = require("./v3Drafts");
 
-const FILES = ["v3-facts.md", "known-gaps.md"];
+const FILES = ["v3-facts.md", "known-gaps.md", "parity.md"]; // a missing file is skipped
 const STATE = () => process.env.V3_CURATE_STATE || path.join(__dirname, "..", "data", "v3-curate-state.json");
 const MAX_OPS = 20, MAX_DELETES = 6, MAX_INSERT_LINES = 8, MAX_LINE = 800, GIVE_UP_AFTER = 3;
 
@@ -57,13 +57,14 @@ function buildPrompt({ releaseText, mapDiff, files }) {
     "- A feature behind a switch that is off in prod (see the admin map's raw flags) is NOT live. Don't describe it as available.",
     "- Don't invent behaviour the release notes don't state.",
     "- Prefer editing an existing line to adding one. Add new bullets under the right section heading. Table rows keep the same number of | cells.",
-    "- If a known-gaps.md row's problem is now fixed, delete that row.", "",
+    "- If a known-gaps.md row's problem is now fixed, delete that row.",
+    "- In parity.md never delete a row: update its V3 status (same, moved, partial, missing, planned or unclear), where-in-V3 and ticket cells.", "",
     "Return ONLY a JSON object, no prose and no code fence:",
     '{"ops":[{"file":"v3-facts.md","op":"replace","line":12,"old":"<exact current line>","new":"<new line>"},{"file":"v3-facts.md","op":"insert_after","line":20,"old":"<exact current line 20>","lines":["- new bullet"]},{"file":"known-gaps.md","op":"delete","line":9,"old":"<exact current line>"}],"note":"<one sentence on what changed>"}',
     'If nothing needs changing, return {"ops":[],"note":"<why>"}.', "",
     "=== New release notes ===", releaseText || "(none)", "",
     "=== Production admin menu changes (- removed, + added) ===", mapDiff || "(none)", "",
-    ...FILES.flatMap((f) => [`=== ${f} (line numbers are for reference; don't include them in old/new) ===`, numbered(files[f]), ""]),
+    ...FILES.filter((f) => files[f]).flatMap((f) => [`=== ${f} (line numbers are for reference; don't include them in old/new) ===`, numbered(files[f]), ""]),
   ].join("\n");
 }
 
@@ -94,6 +95,7 @@ function parseOps(text, files) {
       if (cells(anchor) !== null && vs.some((v) => cells(v) !== cells(anchor))) continue;
       ops.push({ file: o.file, op: "insert_after", line: n, old: anchor, lines: vs });
     } else if (o.op === "delete") {
+      if (o.file === "parity.md") continue; // parity rows are updated, never dropped
       if (++deletes > MAX_DELETES) continue;
       ops.push({ file: o.file, op: "delete", line: n, old: anchor });
     }
@@ -132,7 +134,7 @@ async function curate({ dir = V3_DIR, repo = path.join(__dirname, ".."), statePa
   if (!newHeads.length && !mapDiff) return { ok: true, changed: false };
   const done = (extra = {}) => { writeState(statePath, { heads: snap.heads, map: snap.map, failures: 0 }); return { ok: true, changed: true, ...extra }; };
   try {
-    const files = Object.fromEntries(FILES.map((f) => [f, read(f).split("\n")]));
+    const files = Object.fromEntries(FILES.filter((f) => fs.existsSync(path.join(dir, f))).map((f) => [f, read(f).split("\n")]));
     const answer = await run(buildPrompt({ releaseText: newReleaseText(read("generated/releases.md"), newHeads), mapDiff, files }), {
       cwd: dir, model: process.env.V3_CURATE_MODEL || "sonnet",
       extraArgs: V3_CLAUDE_ARGS, envAllow: V3_ENV_ALLOW, llmFallback: false, timeoutMs: 6 * 60 * 1000, fallbackText: "curate",

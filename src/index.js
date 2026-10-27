@@ -881,6 +881,10 @@ async function main() {
     return;
   }
 
+  // The specialists the Coordinator (router block below) hands questions to: the DA block fills
+  // `v2`, the V3 block fills `v3`. Each is { name, client, ask(event) } and posts as its own bot.
+  const specialists = {};
+
   // Interactive "Run DA" button over Socket Mode (needs SLACK_APP_TOKEN +
   // Interactivity enabled on the Slack app). Runs alongside the poll loop.
   if (process.env.SLACK_APP_TOKEN && process.env.SLACK_BUTTONS !== "0") {
@@ -1309,7 +1313,8 @@ async function main() {
 
       // @Membership.io Digital Assistant <prompt> — mention the bot (in a thread or channel). It
       // reads the whole thread as context, does the analysis, and replies in-thread.
-      boltApp.event("app_mention", async ({ event, client }) => {
+      // Named so the Coordinator can run the same flow (specialists.v2 below).
+      const daMention = async ({ event, client }) => {
         try {
           // Ignore bots + edits — EXCEPT an allowlisted bot (e.g. Zyra's Refund Detective,
           // bot user U0BSF6GBPBR), which may query the DA for billing/usage/ticket data it
@@ -1498,7 +1503,9 @@ async function main() {
           const usageId = usage.record({ source: "mention", action: "app_mention", user_id: event.user, channel, mode, prompt: effectiveAsk, thread_ts: rootTs });
           enqueueAsk({ prompt, channel, thread_ts: rootTs, mode, log, statusTs, usageId, ephemeralUser });
         } catch (e) { log("app_mention error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
-      });
+      };
+      boltApp.event("app_mention", daMention);
+      specialists.v2 = { name: "Mio V2 Digital Assistant", client: boltApp.client, ask: (event) => daMention({ event, client: boltApp.client }) };
 
       // Full message → open a modal with the complete ticket body (Slack has no
       // inline accordion; a click-to-open modal is the reliable "collapsible").
@@ -2379,7 +2386,15 @@ async function main() {
 
       const V3_FAIL_TEXT = "⚠️ I couldn't answer that right now. Try again in a few minutes.";
       const spawnV3 = ({ channel, rootTs, prompt, statusTs, resume, usageId }) => v3Pool.schedule(false, (done) => {
-        const failNote = () => { if (statusTs && !DRY_RUN) v3Web.chat.update({ channel, ts: statusTs, text: V3_FAIL_TEXT }).catch(() => {}); };
+        const startedAt = Date.now();
+        const failNote = () => {
+          if (statusTs && !DRY_RUN) v3Web.chat.update({ channel, ts: statusTs, text: V3_FAIL_TEXT }).catch(() => {});
+          // A Coordinator "both" run waits on this key; a crashed worker never writes it (unless it already did).
+          try {
+            const prev = JSON.parse(store.getMeta(`v3answer:${rootTs}`) || "null");
+            if (!prev || Number(prev.at) < startedAt) store.setMeta(`v3answer:${rootTs}`, JSON.stringify({ at: Date.now(), ok: false, error: "worker failed" }));
+          } catch {}
+        };
         // Release the pool slot exactly once: Node can fire 'exit' after 'error', and a double
         // done() drives the pool's active count negative.
         let ended = false;
@@ -2416,7 +2431,8 @@ async function main() {
         }
       }, statusTs ? { channel, ts: statusTs, base: V3_BASE } : null);
 
-      v3App.event("app_mention", async ({ event, client }) => {
+      // Named so the Coordinator can run the same flow (specialists.v3 below).
+      const v3Mention = async ({ event, client }) => {
         try {
           const m = v3m.parseMention(event);
           if (!m) return;
@@ -2437,7 +2453,9 @@ async function main() {
           const usageId = usage.record({ source: "v3", action: "app_mention", user_id: m.user, channel: m.channel, mode: resume ? "chat" : "answer", prompt: ask, thread_ts: m.rootTs });
           spawnV3({ channel: m.channel, rootTs: m.rootTs, prompt, statusTs, resume, usageId }).catch((e) => log("[v3] schedule failed: " + e.message));
         } catch (e) { log("[v3] app_mention error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
-      });
+      };
+      v3App.event("app_mention", v3Mention);
+      specialists.v3 = { name: "member.dev Digital Assistant", client: v3App.client, ask: (event) => v3Mention({ event, client: v3App.client }) };
 
       v3App.action("v3_helpful", async ({ ack, body, client }) => {
         await ack();
@@ -2540,6 +2558,31 @@ async function main() {
     } catch (e) {
       if (/start timed out/.test(e.message)) log("V3 assistant start timed out after 30s (may still connect)");
       else log("V3 assistant failed to start: " + e.message);
+    }
+  }
+
+  // ── Coordinator (*Membership.io Digital Assistant*): ONE front door for support. It decides
+  // V2 / V3 / both and hands the question to the specialists above in the same thread, where
+  // they answer under their own names; for both it adds a V2 vs V3 comparison. It holds no
+  // platform knowledge. No-op unless both tokens are set; ROUTER_BOT=0 turns it off.
+  // Design: docs/plans/2026-10-27-combined-router-design.md
+  if (process.env.ROUTER_BOT === "0") log("Coordinator off (ROUTER_BOT=0)");
+  else if (process.env.SLACK_ROUTER_BOT_TOKEN && process.env.SLACK_ROUTER_APP_TOKEN) {
+    try {
+      const { App } = require("@slack/bolt");
+      const router = require("./router");
+      const routerApp = new App({ token: process.env.SLACK_ROUTER_BOT_TOKEN, appToken: process.env.SLACK_ROUTER_APP_TOKEN, socketMode: true, logLevel: "error" });
+      const routerDeps = router.depsFromEnv({ client: routerApp.client, store, log: (msg) => log(`[router] ${msg}`), specialists, usageRows: usage.rangeRows });
+      routerApp.event("app_mention", async ({ event }) => {
+        router.handleMention({ event, deps: routerDeps }).catch((e) => log("[router] mention failed: " + (e.data ? JSON.stringify(e.data) : e.message)));
+      });
+      // The specialists' bot user ids: a message that @mentions one of them directly is left to it.
+      for (const s of Object.values(specialists)) s.client.auth.test().then((a) => { s.userId = a.user_id; }).catch((e) => log(`[router] ${s.name} auth.test failed: ${e.message}`));
+      await Promise.race([routerApp.start(), new Promise((_, rej) => setTimeout(() => rej(new Error("start timed out after 30s")), 30000).unref())]);
+      log(`Coordinator active (specialists: ${Object.keys(specialists).join(", ") || "none"})`);
+    } catch (e) {
+      if (/start timed out/.test(e.message)) log("Coordinator start timed out after 30s (may still connect)");
+      else log("Coordinator failed to start: " + e.message);
     }
   }
 

@@ -148,3 +148,15 @@ test("a slack.post failure after a good run closes usage exactly once, as error"
   assert.equal(f.finished.length, 1);
   assert.equal(f.finished[0][1].status, "error");
 });
+
+test("leaves the answer (or the failure) for the Coordinator's V2 vs V3 comparison", async (t) => {
+  const ok = fakes(t);
+  await runV3({ channel: "C1", rootTs: "1.0", prompt: "q", deps: ok.deps });
+  const a = JSON.parse(ok.meta["v3answer:1.0"]);
+  assert.equal(a.ok, true);
+  assert.match(a.text, /Account → Integrations/);
+  assert.ok(Number(a.at) > 0);
+  const bad = fakes(t, { answers: [new Error("boom")] });
+  await runV3({ channel: "C1", rootTs: "1.0", prompt: "q", deps: bad.deps });
+  assert.deepStrictEqual(JSON.parse(bad.meta["v3answer:1.0"]).ok, false);
+});

@@ -90,3 +90,13 @@ test("curate: a failing update is retried on the next runs, then given up with o
   const r = await cu.curate({ dir: d, repo: root, statePath: state, run: bad, git, alert: (l, m) => alerts.push(m) });
   assert.equal(r.changed, false, "after giving up, that batch is recorded and not retried");
 });
+
+test("parity.md rows can be updated but never deleted, and a missing parity.md is fine", () => {
+  const files = { "parity.md": ["| V2 feature | Where | V3 status | Where in V3 | Ticket |", "| Coupons | Payments | planned | not yet | MIO-1 |"] };
+  const ok = cu.parseOps(JSON.stringify({ ops: [
+    { file: "parity.md", op: "replace", line: 2, old: files["parity.md"][1], new: "| Coupons | Payments | same | Payments | MIO-1 |" },
+    { file: "parity.md", op: "delete", line: 1, old: files["parity.md"][0] },
+  ] }), files);
+  assert.deepStrictEqual(ok.ops.map((o) => o.op), ["replace"]);
+  assert.match(cu.buildPrompt({ releaseText: "x", mapDiff: "", files: { "v3-facts.md": ["a"], "known-gaps.md": ["b"] } }), /never delete a row/);
+});

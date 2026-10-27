@@ -1,0 +1,13 @@
+{
+  "_note": "Customers already moved to V3 (member.dev). A question to the Coordinator that names one of them goes to member.dev Digital Assistant (src/router.js). Add a row when a customer cuts over. Match keys are case-insensitive substrings, except v2_hub_hashes (exact).",
+  "customers": [
+    {
+      "name": "The Alliance (ManTalks)",
+      "since": "2026-10-27",
+      "names": ["ManTalks", "The Alliance"],
+      "domains": ["alliance.mantalks.com", "hub.member.dev/alliance"],
+      "emails": ["malina@mantalks.com"],
+      "v2_hub_hashes": ["YoRnnJ2Ryd"]
+    }
+  ]
+}

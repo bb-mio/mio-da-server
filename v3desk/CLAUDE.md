@@ -21,6 +21,7 @@ V3 is NOT the current membership.io (V2: app.membership.io). Many things work di
 | `generated/admin-map.md` | Every menu in the PROD admin: label, path, live or off (rebuilt every hour) | Highest for "where is X?" |
 | `known-gaps.md` | Open bugs and missing features, with MIO- tickets | High |
 | `migration.md` | What carries over from V2 to V3 | High for "will X move over?" |
+| `parity.md` | One row per V2 feature: where it was in V2, its V3 status (same, moved, partial, missing, planned, unclear) and where it is in V3 | High for "what's the V3 version of X?". Use the V2 names only to find the row; answer from the V3 side. `unclear` means check the other files. |
 | `live/jira.md` | Live Jira status of every MIO ticket the notes cite, plus what moved in the last 14 days (refreshed every 10 minutes) | **Highest for a ticket's status.** It beats any status written in the other files. |
 | `generated/releases.md` | What shipped in the last 30 days (rebuilt every hour) | High for "is X out yet?" |
 | `generated/docs/` | docs.member.dev. `guides/admin-*.md` describe screens; `api-reference/` has one page per endpoint; `mio-openapi.json` is the full API | Good, **but some guides describe screens that are OFF in prod. Check admin-map first.** |

@@ -20,6 +20,11 @@ function feedbackBlock(rootTs) {
   };
 }
 
+// The Coordinator's "both" run waits for this to compare V2 and V3 (src/router.js).
+function saveAnswer(store, rootTs, row) {
+  try { store.setMeta(`v3answer:${rootTs}`, JSON.stringify(row)); } catch (e) { log(`could not store answer: ${e.message}`); }
+}
+
 async function runV3({ channel, rootTs, prompt, statusTs = null, resume = null, deps }) {
   const {
     slack, run, store, usage, usageId = null, now = Date.now, every = null,
@@ -62,12 +67,14 @@ async function runV3({ channel, rootTs, prompt, statusTs = null, resume = null, 
     }
     const body = (staleNote(knowledgeAgeDays(knowledgeDir, now())) + slackifyLinks(String(answer || "")).trim()).slice(0, 11500);
     await slack.post({ thread_ts: rootTs, text: body.slice(0, 2900), blocks: [{ type: "markdown", text: body }, feedbackBlock(rootTs)] });
+    saveAnswer(store, rootTs, { at: now(), ok: true, text: body.slice(0, 8000) });
     if (statusTs) await slack.update({ ts: statusTs, text: timedOut ? `⏱️ Timed out after ${secs()}s, partial answer below` : `✅ Answered in ${secs()}s` }).catch(() => {});
     usage.finish(usageId, { status: timedOut ? "partial" : "ok", duration_ms: now() - start, model, ...(timedOut ? { error: `timed out; partial answer posted (${timedOut.source})` } : {}) });
     return { ok: true, text: body };
   } catch (e) {
     stopBeat();
     usage.finish(usageId, { status: "error", duration_ms: now() - start, error: e.message });
+    saveAnswer(store, rootTs, { at: now(), ok: false, error: String(e.message).slice(0, 200) });
     const msg = `⚠️ I couldn't answer that right now (${String(e.message).slice(0, 120)}). Try again in a few minutes.`;
     if (statusTs) await slack.update({ ts: statusTs, text: msg }).catch(() => {});
     else await slack.post({ thread_ts: rootTs, text: msg }).catch(() => {});
