@@ -203,7 +203,7 @@ Sources are written in brackets:
 | Topic | V2 | V3 |
 |---|---|---|
 | Custom domain CNAME | Proxied (orange) → `ingress.membership.io` | DNS-only (grey) → `<token>.ssl.member.dev`, TXT records first |
-| Zoom auto-import | Off by default, can feed playlists | On for every connection, Library only |
+| Zoom auto-import | Off by default, can feed playlists | A switch per connection, new connections start off; can feed up to 10 playlists [MIO-5966, MIO-6052] |
 | Hub address | `<slug>.membership.io` / custom domain | `hub.member.dev/<slug>` / custom domain |
 | Analytics history | Page views, plays, watch time | Not migrated |
 | Member sign-in | Password | Magic link |

@@ -1,7 +1,7 @@
 # Combined support bot: one front door for V2, V3 and parity questions
 
 **Date:** 2026-10-27
-**Status:** Design, waiting for Brandon's approval
+**Status:** Approved and built 2026-10-27 (src/router.js; parity map v3desk/parity.md)
 **Names (Brandon, 2026-10-27):** Coordinator = *Membership.io Digital Assistant* (this new bot) · V2 specialist = *Mio V2 Digital Assistant* (the DA) · V3 specialist = *member.dev Digital Assistant*
 **Repo:** `mio-da-server` (on `ssh mio-air`)
 **Builds on:** [V3 assistant](./2026-10-23-v3-assistant-design.md), the DA's mention flow
