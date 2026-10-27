@@ -173,7 +173,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | V2 feature | Where it was in V2 | V3 status | Where it is in V3 | Ticket |
 |---|---|---|---|---|
 | Branded iOS and Android app | Branded app (OneSignal push) | unclear | Decided per customer; the notes give no general V3 app plan | MIO-4574 |
-| Native app push | OneSignal push to app users | planned | Native push through OneSignal is merged, not in a hub release yet | MIO-5669 |
+| Native app push | OneSignal push to app users | same | Shipped (MIO-5669, Deployed 2026-10-27); check the admin for what members now see | MIO-5669 |
 | App deep links | Links open in the white-label app | planned | Links on V3 hub domains open in the browser, not the app | MIO-5908 |
 | Browser push notifications | Web push | same | Members with push on stay on after the move | MIO-4576 |
 
