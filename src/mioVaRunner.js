@@ -179,8 +179,9 @@ function cleanDraft(raw) {
   // slicing from "Verdict:" would drop it and pass the reply off as a normal one.
   const { banner: b, body } = fallback.splitBanner(String(raw).trim());
   const s = body;
-  // "Summary" needs its colon: the word turns up in ordinary sentences.
-  const m = s.match(/(^|\n)[^\n]*?[*_]{0,2}\s*(?:(?:Verdict|Root cause)\b\s*[*_]{0,2}\s*:?|Summary\s*[*_]{0,2}\s*:)/i);
+  // "Summary" needs its colon: the word turns up in ordinary sentences. Spaces only (never \s)
+  // between the parts, or a preamble on the line above swallows the newline and is kept.
+  const m = s.match(/(^|\n)[^\n]*?[*_]{0,2}[ \t]*(?:(?:Verdict|Root cause)\b[ \t]*[*_]{0,2}[ \t]*:?|Summary[ \t]*[*_]{0,2}[ \t]*:)/i);
   const cleaned = m ? s.slice(m.index).replace(/^\s+/, "").trim() : s;
   return b ? `${b}\n\n${cleaned}` : cleaned;
 }
