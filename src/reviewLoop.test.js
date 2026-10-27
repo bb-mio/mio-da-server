@@ -136,3 +136,75 @@ test("the ChatGPT-backed CLI counts as enabled without an API key", async () => 
   }
   assert.strictEqual(reviewer.calls.length, 1);
 });
+
+// ── Codex + Grok together (Brandon, 2026-10-27): each round both review at once; the answer
+// passes only when both agree; one revision with both critiques, then both re-check.
+const two = (codexResults, grokResults) => {
+  const codex = stubReviewer(codexResults), grok = stubReviewer(grokResults);
+  return { codex, grok, reviewers: [
+    { name: "codex", label: "Codex", job: "checks claims against the evidence", fn: codex },
+    { name: "grok", label: "Grok", job: "checks for gaps", fn: grok },
+  ] };
+};
+const gap = ok({ verdict: "revise", passed: false, score: 55, summary: "Missed the Import from Library route.",
+  issues: [{ severity: "medium", claim: "Pages can't be reused", problem: "Uploaded Library files can go in many playlists via Import from Library", evidence_needed: "https://help.membership.io/add-customize-and-manage-content-playlists-in-your-hub" }],
+  missed_hypotheses: ["Segments keep items out of search"], unanswered: [] });
+
+test("two reviewers: both agree on the first pass, so no revision and one 'both agree' line", async () => {
+  const t = two([ok()], [ok({ model: "grok" })]);
+  let reran = false;
+  const r = await runReviewLoop({ mode: "quick", ...RISKY, reviewers: t.reviewers, rerun: async () => { reran = true; return "x"; } });
+  assert.strictEqual(reran, false);
+  assert.strictEqual(t.codex.calls.length + t.grok.calls.length, 2);
+  assert.match(r.block, /Second opinions:\* ✅ Codex and Grok both agree\n/);
+  assert.match(r.block, /\*Codex\* \(evidence\): ✅ agrees/);
+  assert.match(r.block, /\*Grok\* \(gaps\): ✅ agrees/);
+});
+
+test("Codex passes but Grok finds a gap: one revision gets Grok's critique, then BOTH re-check", async () => {
+  const t = two([ok(), ok()], [gap, ok({ model: "grok" })]);
+  let critique = "";
+  const r = await runReviewLoop({ mode: "quick", ...RISKY, reviewers: t.reviewers, rerun: async (c) => { critique = c; return "Revised: Import from Library, and segments for search."; } });
+  assert.match(critique, /^Two reviewers checked your answer/);
+  assert.match(critique, /Grok \(checks for gaps\):\n1\. \[medium\] Claim: "Pages can't be reused"/);
+  assert.match(critique, /Segments keep items out of search/);
+  assert.doesNotMatch(critique, /Codex \(/, "a reviewer that passed adds nothing to the critique");
+  assert.strictEqual(t.codex.calls.length, 2);
+  assert.strictEqual(t.grok.calls.length, 2);
+  assert.strictEqual(t.grok.calls[1].answer, "Revised: Import from Library, and segments for search.");
+  assert.strictEqual(r.answer, "Revised: Import from Library, and segments for search.");
+  assert.match(r.block, /✅ Codex and Grok both agree after one revision/);
+  assert.match(r.block, /\*Grok\* \(gaps\): ✅ agrees \(55 → 90\/100\)\n   _Fixed after it flagged:_ Pages can't be reused/);
+});
+
+test("still disputed after the one revision: it posts, and says who disagrees about what", async () => {
+  const t = two([ok(), ok()], [gap, gap]);
+  const r = await runReviewLoop({ mode: "quick", ...RISKY, reviewers: t.reviewers, rerun: async () => "Revised but still wrong." });
+  assert.strictEqual(r.answer, "Revised but still wrong.");
+  assert.strictEqual(r.review.passed, false);
+  assert.match(r.block, /^🧪 \*Second opinions:\* ⚠️ still disputed after one revision/);
+  assert.match(r.block, /\*Grok\* \(gaps\): ⚠️ has concerns \(55\/100\): Missed the Import from Library route\.\n   🟠 \*Pages can't be reused\*/);
+  assert.strictEqual(lastLog().outcome, "disputed");
+  assert.deepStrictEqual(lastLog().reviewers, ["codex", "grok"]);
+});
+
+test("a reviewer that's down never counts as a pass or blocks the answer; the other one decides", async () => {
+  const t = two([ok()], [{ status: "unavailable", reason: "Grok: timed out after 180s" }]);
+  const r = await runReviewLoop({ mode: "quick", ...RISKY, reviewers: t.reviewers });
+  assert.strictEqual(r.review.passed, true);
+  assert.match(r.block, /✅ Codex agrees\n/);
+  assert.match(r.block, /\*Grok:\* _unavailable \(Grok: timed out after 180s\)_/);
+  const down = two([{ status: "unavailable", reason: "ChatGPT Codex usage limit reached" }], [{ status: "unavailable", reason: "Grok: x" }]);
+  const r2 = await runReviewLoop({ mode: "quick", ...RISKY, reviewers: down.reviewers });
+  assert.match(r2.block, /Second opinions unavailable \(Codex: ChatGPT Codex usage limit reached; Grok: Grok: x\)\. The answer above is unreviewed\./);
+  const throws = two([ok()], []);
+  throws.reviewers[1].fn = async () => { throw new Error("boom"); };
+  assert.match((await runReviewLoop({ mode: "quick", ...RISKY, reviewers: throws.reviewers })).block, /\*Grok:\* _unavailable \(reviewer error: boom\)_/);
+});
+
+test("a single reviewer keeps today's block, under its own name", () => {
+  const { combine } = require("./reviewLoop");
+  const solo = combine([{ name: "grok", label: "Grok", review: ok() }]);
+  assert.match(formatReviewBlock(solo), /^🧪 \*Grok second opinion:\* ✅ agrees \(90\/100\)/);
+  assert.match(critiqueForRerun(combine([{ name: "grok", label: "Grok", review: bad }])), /^A second reviewer \(Grok\) checked your answer/);
+});
