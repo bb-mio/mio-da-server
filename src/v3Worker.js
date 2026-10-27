@@ -4,7 +4,7 @@
 // in index.js. Modelled on successRunner.js. Design: docs/plans/2026-10-23-v3-assistant-design.md
 //   node v3Worker.js <channel> <rootTs> <prompt> [statusTs] [resumeSession]
 require("./env");
-const { V3_DIR, V3_CLAUDE_ARGS, V3_ENV_ALLOW, knowledgeAgeDays, staleNote } = require("./v3Prompt");
+const { V3_DIR, v3ClaudeArgs, V3_ENV_ALLOW, knowledgeAgeDays, staleNote } = require("./v3Prompt");
 const { sessionKey } = require("./v3Mention");
 const { slackifyLinks } = require("./format");
 
@@ -36,7 +36,7 @@ async function runV3({ channel, rootTs, prompt, statusTs = null, resume = null, 
   let timedOut = null; // the run hit its limit and wrote up partial findings (timeoutPartial.js)
   const opts = {
     cwd: knowledgeDir, model,
-    extraArgs: V3_CLAUDE_ARGS, envAllow: V3_ENV_ALLOW, llmFallback: false,
+    extraArgs: deps.claudeArgs || v3ClaudeArgs(), envAllow: V3_ENV_ALLOW, llmFallback: false,
     timeoutMs: Number(process.env.V3_TIMEOUT_MS || 6 * 60 * 1000),
     fallbackText: prompt,
     onProgress: (a) => { if (a !== steps[steps.length - 1]) steps.push(a); },

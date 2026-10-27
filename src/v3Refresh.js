@@ -1,4 +1,4 @@
-// v3Refresh: the nightly V3 knowledge refresh (launchd com.mioda.v3-knowledge, 03:30).
+// v3Refresh: the hourly V3 knowledge refresh (launchd com.mioda.v3-knowledge, every hour).
 //   node src/v3Refresh.js
 // Builds the docs mirror, the prod admin map and the release notes into a temp folder,
 // then swaps it in as v3desk/generated/. Any failure keeps the previous pack and posts ONE
@@ -115,12 +115,30 @@ async function refresh({ root = V3_DIR, steps, now = Date.now, alert = () => {},
   }
 }
 
-function defaultSteps({ gh }) {
+const DOCS_MAX_AGE_MS = 6 * 3600 * 1000;
+
+// The job runs hourly. The admin map and release notes are rebuilt every run; the docs mirror
+// (~760 pages) only when it's over 6 hours old, otherwise the current one is carried over.
+async function docsStep({ dir, gen, now = Date.now, maxAgeMs = DOCS_MAX_AGE_MS, crawl }) {
+  const out = path.join(dir, "docs");
+  let at = NaN;
+  try { at = Date.parse(fs.readFileSync(path.join(gen, "DOCS_AT"), "utf8").trim()); } catch {}
+  if (Number.isFinite(at) && now() - at < maxAgeMs && fs.existsSync(path.join(gen, "docs"))) {
+    fs.cpSync(path.join(gen, "docs"), out, { recursive: true });
+    fs.writeFileSync(path.join(dir, "DOCS_AT"), new Date(at).toISOString() + "\n");
+    return { carried: true, from: new Date(at).toISOString() };
+  }
+  const r = await crawl(out);
+  fs.writeFileSync(path.join(dir, "DOCS_AT"), new Date(now()).toISOString() + "\n");
+  return r;
+}
+
+function defaultSteps({ gh, root = V3_DIR }) {
   const { refreshDocs, fetchText } = require("./v3Knowledge");
   const { buildAdminMap } = require("./v3AdminMap");
   const { buildReleases } = require("./v3Releases");
   return {
-    docs: (dir) => refreshDocs({ fetchText, outDir: path.join(dir, "docs") }),
+    docs: (dir) => docsStep({ dir, gen: path.join(root, "generated"), crawl: (outDir) => refreshDocs({ fetchText, outDir }) }),
     adminMap: (dir) => buildAdminMap({ gh, outFile: path.join(dir, "admin-map.md") }),
     releases: (dir) => buildReleases({ gh, outFile: path.join(dir, "releases.md") }),
   };
@@ -142,6 +160,13 @@ async function main() {
     const r = await refresh({ steps, log, alert });
     if (r.skipped) { log("skipped (lock held)"); process.exit(0); }
     log(r.ok ? "done" : "failed");
+    // Keep the curated notes in step with what just shipped (src/v3Curate.js).
+    if (r.ok) {
+      try {
+        const c = await require("./v3Curate").curate({ run: require("./mioVaRunner").runMioVaRaw, alert, log });
+        if (c.changed) log(`curate: ${c.applied || 0} edit(s)${c.sha ? `, committed ${c.sha}` : ""}`);
+      } catch (e) { log("curate crashed: " + e.message); }
+    }
     process.exit(r.ok ? 0 : 1);
   } catch (e) {
     const msg = String((e && e.message) || e).slice(0, MAX_ERR);
@@ -153,4 +178,4 @@ async function main() {
 
 if (require.main === module) main();
 
-module.exports = { refresh, swapIn, opsAlert };
+module.exports = { refresh, docsStep, swapIn, opsAlert };

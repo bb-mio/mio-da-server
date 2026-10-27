@@ -102,3 +102,17 @@ test("the V3 allowlist keeps what claude needs (auth, backup account, home, egre
     if (saved === undefined) delete process.env.EGRESS_DISABLE; else process.env.EGRESS_DISABLE = saved;
   }
 });
+
+test("v3ClaudeArgs: no key = read-only tools only; with a key, adds the live-account MCP config (no secret in it)", () => {
+  const p = require("./v3Prompt");
+  assert.deepStrictEqual(p.v3ClaudeArgs({ key: "" }), ["--tools", "Read,Grep,Glob", "--strict-mcp-config"]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "v3mcp-"));
+  try {
+    const cfg = path.join(dir, "v3-mcp.json");
+    const args = p.v3ClaudeArgs({ key: "mio_sk_live_secret", configPath: cfg });
+    assert.deepStrictEqual(args, ["--tools", "Read,Grep,Glob", "--strict-mcp-config", "--mcp-config", cfg]);
+    const text = fs.readFileSync(cfg, "utf8");
+    assert.match(text, /v3ApiMcp\.js/);
+    assert.doesNotMatch(text, /mio_sk_live_secret/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

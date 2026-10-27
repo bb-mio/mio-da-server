@@ -186,3 +186,26 @@ test("another live pid's temp folder is left alone", async () => {
   assert.equal(r.ok, true);
   assert.ok(fs.existsSync(theirs));
 });
+
+test("docsStep: carries the docs over when they're under 6 hours old, crawls when older or missing", async (t) => {
+  const { docsStep } = require("./v3Refresh");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "v3ds-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const gen = path.join(root, "generated");
+  fs.mkdirSync(path.join(gen, "docs"), { recursive: true });
+  fs.writeFileSync(path.join(gen, "docs", "index.md"), "# old docs");
+  fs.writeFileSync(path.join(gen, "DOCS_AT"), "2026-10-27T10:00:00.000Z\n");
+  let crawls = 0;
+  const crawl = async (out) => { crawls++; fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, "index.md"), "# new docs"); return { pages: 1 }; };
+  const t1 = path.join(root, "tmp1"); fs.mkdirSync(t1);
+  const r1 = await docsStep({ dir: t1, gen, now: () => Date.parse("2026-10-27T12:00:00Z"), crawl });
+  assert.equal(r1.carried, true);
+  assert.equal(crawls, 0);
+  assert.equal(fs.readFileSync(path.join(t1, "docs", "index.md"), "utf8"), "# old docs");
+  assert.equal(fs.readFileSync(path.join(t1, "DOCS_AT"), "utf8").trim(), "2026-10-27T10:00:00.000Z");
+  const t2 = path.join(root, "tmp2"); fs.mkdirSync(t2);
+  await docsStep({ dir: t2, gen, now: () => Date.parse("2026-10-27T17:00:00Z"), crawl });
+  assert.equal(crawls, 1);
+  assert.equal(fs.readFileSync(path.join(t2, "docs", "index.md"), "utf8"), "# new docs");
+  assert.equal(fs.readFileSync(path.join(t2, "DOCS_AT"), "utf8").trim(), "2026-10-27T17:00:00.000Z");
+});

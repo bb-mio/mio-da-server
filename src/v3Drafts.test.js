@@ -140,3 +140,28 @@ test("draftForChange: drafts with claude, posts the card in the V3 thread, saves
   assert.equal(posts.length, 3, "the thread parent is reused");
   assert.match(posts[2].text, /No wording change needed/);
 });
+
+test("autoApplyChange: drafts, applies and commits with no card; a no-change answer touches nothing", async (t) => {
+  const d = desk(t);
+  const ctx = dr.contextFor(d, change.refs);
+  const calls = [];
+  const git = (args) => { calls.push(args.join(" ")); return args.includes("rev-parse") ? "fff0001\n" : ""; };
+  const run = async () => JSON.stringify({ edits: [{ file: "v3-facts.md", line: 4, old: ctx[0].text, new: "- Switch shipped [MIO-5966]." }], note: "Shipped." });
+  const r = await dr.autoApplyChange({ change, dir: d, repo: path.dirname(d), run, git });
+  assert.equal(r.applied, 1);
+  assert.equal(r.sha, "fff0001");
+  assert.match(fs.readFileSync(path.join(d, "v3-facts.md"), "utf8"), /^- Switch shipped \[MIO-5966\]\.$/m);
+  assert.ok(calls.some((c) => /commit -m v3 notes \(auto\): MIO-5966 To Do → Deployed/.test(c)));
+  const before = fs.readFileSync(path.join(d, "known-gaps.md"), "utf8");
+  const none = await dr.autoApplyChange({ change, dir: d, repo: path.dirname(d), run: async () => '{"edits":[],"note":"fine"}', git });
+  assert.equal(none.applied, 0);
+  assert.equal(fs.readFileSync(path.join(d, "known-gaps.md"), "utf8"), before);
+});
+
+test("commitNotes retries once on a git index.lock, then reports the error without throwing", () => {
+  let n = 0;
+  const git = (args) => { if (args.includes("add")) { n++; if (n === 1) throw new Error("fatal: Unable to create '/r/.git/index.lock': File exists."); } return args.includes("rev-parse") ? "aaa1111\n" : ""; };
+  assert.deepStrictEqual(dr.commitNotes({ repo: "/r", dir: "/r/v3desk", files: ["v3-facts.md"], message: "m", git, wait: () => {} }), { sha: "aaa1111" });
+  const bad = dr.commitNotes({ repo: "/r", dir: "/r/v3desk", files: ["v3-facts.md"], message: "m", git: () => { throw new Error("nothing to commit"); }, wait: () => {} });
+  assert.match(bad.commitError, /nothing to commit/);
+});

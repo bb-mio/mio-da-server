@@ -139,16 +139,44 @@ function keepDraft({ id, user, dir = V3_DIR, repo = path.join(__dirname, ".."), 
     });
   }
   const files = applyEdits(dir, edits);
-  const rel = files.map((f) => path.relative(repo, path.join(dir, f)));
   Object.assign(d, { edits, status: "kept", by: user, at: new Date(now()).toISOString() });
-  try {
-    git(["-C", repo, "add", "--", ...rel]);
-    git(["-C", repo, "commit", "-m", `v3 notes: ${d.key} ${d.before} → ${d.after} (kept in Slack by ${user})`, "--", ...rel]);
-    d.sha = String(git(["-C", repo, "rev-parse", "--short", "HEAD"])).trim();
-  } catch (e) {
-    d.commitError = String(e.message || e).split("\n")[0].slice(0, 160);
-  }
+  Object.assign(d, commitNotes({ repo, dir, files, message: `v3 notes: ${d.key} ${d.before} → ${d.after} (kept in Slack by ${user})`, git }));
   return saveDraft(d, draftsDir);
+}
+
+// Commit just these notes files. Returns { sha } or { commitError }; the edit is already live
+// in the working tree either way (gitSync flags a file left uncommitted). One retry covers a
+// git index.lock held by a concurrent backup or deploy.
+function commitNotes({ repo, dir, files, message, git = defaultGit, wait = () => require("child_process").execFileSync("sleep", ["2"]) }) {
+  const rel = files.map((f) => path.relative(repo, path.join(dir, f)));
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      git(["-C", repo, "add", "--", ...rel]);
+      git(["-C", repo, "commit", "-m", message, "--", ...rel]);
+      return { sha: String(git(["-C", repo, "rev-parse", "--short", "HEAD"])).trim() };
+    } catch (e) {
+      const msg = String(e.message || e);
+      if (attempt === 1 && /index\.lock/.test(msg)) { wait(); continue; }
+      return { commitError: msg.split("\n")[0].slice(0, 160) };
+    }
+  }
+  return { commitError: "unreachable" };
+}
+
+// A cited ticket changed stage: draft the note edits with claude and apply + commit them
+// straight away (Brandon, 2026-10-27: no Keep / Edit / Discard cards; always up to date).
+// Same validation as a draft: exact old line, same table shape, one line, no em dashes.
+async function autoApplyChange({ change, dir = V3_DIR, repo = path.join(__dirname, ".."), run, git = defaultGit }) {
+  const contexts = contextFor(dir, change.refs);
+  const answer = await run(buildDraftPrompt({ ...change, contexts }), {
+    cwd: dir, model: process.env.V3_DRAFT_MODEL || "sonnet",
+    extraArgs: V3_CLAUDE_ARGS, envAllow: V3_ENV_ALLOW, llmFallback: false,
+    timeoutMs: 4 * 60 * 1000, fallbackText: change.key,
+  });
+  const { edits, note } = parseDraft(answer, contexts);
+  if (!edits.length) return { applied: 0, note };
+  const files = applyEdits(dir, edits);
+  return { applied: edits.length, note, edits, ...commitNotes({ repo, dir, files, message: `v3 notes (auto): ${change.key} ${change.before} → ${change.after}\n\n${note}`, git }) };
 }
 
 function discardDraft({ id, user, draftsDir = DRAFTS(), now = Date.now }) {
@@ -190,4 +218,4 @@ async function draftForChange({ change, dir = V3_DIR, run, web, channel = NOTES_
   return saveDraft(d, draftsDir);
 }
 
-module.exports = { contextFor, buildDraftPrompt, parseDraft, cardBlocks, applyEdits, saveDraft, loadDraft, keepDraft, discardDraft, ensureThread, draftForChange, CURATED };
+module.exports = { contextFor, buildDraftPrompt, parseDraft, cardBlocks, applyEdits, saveDraft, loadDraft, keepDraft, discardDraft, ensureThread, draftForChange, commitNotes, autoApplyChange, CURATED };

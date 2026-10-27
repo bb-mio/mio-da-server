@@ -5,6 +5,8 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { runV3 } = require("./v3Worker");
+// The Air's .env sets V3_API_KEY (loaded by ./env); these tests check the default, no-key args.
+delete process.env.V3_API_KEY;
 
 function fakes(t, { answers = ["*Account → Integrations.*"], fresh = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "v3w-"));

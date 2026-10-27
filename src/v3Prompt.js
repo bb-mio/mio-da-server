@@ -16,6 +16,18 @@ const V3_ENV_ALLOW = [
 // --dangerously-skip-permissions in mioVaRunner), so keep the tool list read-only and the
 // instructions confined to v3desk/.
 const V3_CLAUDE_ARGS = ["--tools", V3_TOOLS, "--strict-mcp-config"];
+const MCP_CONFIG = () => process.env.V3_MCP_CONFIG || path.join(__dirname, "..", "data", "v3-mcp.json");
+
+// The answer run's claude args. With V3_API_KEY set, it also loads the read-only live-account
+// MCP server (src/v3ApiMcp.js). The config file only says how to start it; the server reads the
+// key from .env itself, so the key never enters claude's environment.
+function v3ClaudeArgs({ key = process.env.V3_API_KEY, configPath = MCP_CONFIG() } = {}) {
+  if (!key) return V3_CLAUDE_ARGS;
+  const config = { mcpServers: { v3api: { type: "stdio", command: process.execPath, args: [path.join(__dirname, "v3ApiMcp.js")] } } };
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
+  fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
+  return [...V3_CLAUDE_ARGS, "--mcp-config", configPath];
+}
 const STALE_DAYS = 2;
 
 // Stop pasted text from forging our own delimiters (a line starting with ---).
@@ -50,4 +62,4 @@ function staleNote(ageDays) {
   return "";
 }
 
-module.exports = { V3_DIR, V3_TOOLS, V3_ENV_ALLOW, V3_CLAUDE_ARGS, STALE_DAYS, buildV3Prompt, knowledgeAgeDays, staleNote };
+module.exports = { V3_DIR, V3_TOOLS, V3_ENV_ALLOW, V3_CLAUDE_ARGS, v3ClaudeArgs, STALE_DAYS, buildV3Prompt, knowledgeAgeDays, staleNote };

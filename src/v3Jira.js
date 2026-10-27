@@ -3,9 +3,9 @@
 // ticket the curated V3 notes cite, plus what moved in the last 14 days. The bot's
 // CLAUDE.md says this file's status beats anything written in the notes, so answers follow
 // Jira straight away. When a cited ticket's stage changes (pending, merged, shipped, closed),
-// one alert (DA thread in #mio-agent-logs) names the note lines that mention it, so the
-// wording gets updated. It lives in live/, not generated/, because the nightly refresh
-// swaps generated/ whole.
+// the note lines that mention it are rewritten and committed automatically (v3Drafts
+// autoApplyChange); only a failed update alerts (DA thread in #mio-agent-logs). It lives in
+// live/, not generated/, because the knowledge refresh swaps generated/ whole.
 //   node src/v3Jira.js
 require("./env");
 const fs = require("fs");
@@ -219,17 +219,20 @@ async function main() {
   const log = (...a) => console.log(new Date().toISOString(), "[v3-jira]", ...a);
   const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const alert = (level, text) => require("./ops/events").emit({ agent: "da", level, text: esc(text) });
-  // Each change becomes a Keep / Edit / Discard draft in the V3 bot's thread; a change that
-  // can't be drafted falls back to the plain alert.
+  // Each change is drafted and applied to the notes automatically, then committed (Brandon,
+  // 2026-10-27: no review cards; the assistant stays up to date on its own). Only failures alert.
   const onChanges = async (list, { say }) => {
-    if (!process.env.SLACK_V3_BOT_TOKEN) throw new Error("SLACK_V3_BOT_TOKEN is not set");
-    const { WebClient } = require("@slack/web-api");
-    const web = new WebClient(process.env.SLACK_V3_BOT_TOKEN);
-    const { draftForChange } = require("./v3Drafts");
+    const { autoApplyChange } = require("./v3Drafts");
     const runClaude = require("./mioVaRunner").runMioVaRaw;
     for (const change of list) {
-      try { const d = await draftForChange({ change, run: runClaude, web }); log(`drafted ${change.key}: ${d.status} (${d.edits.length} edit(s))`); }
-      catch (e) { log(`draft for ${change.key} failed: ${e.message}`); say("info", changeText(change) + ` (No draft: ${String(e.message).slice(0, 120)})`); }
+      try {
+        const r = await autoApplyChange({ change, run: runClaude });
+        log(`auto-updated notes for ${change.key}: ${r.applied} line(s)${r.sha ? `, committed ${r.sha}` : ""}${r.commitError ? `, NOT committed: ${r.commitError}` : ""}`);
+        if (r.commitError) say("info", `[V3] Notes updated for ${change.key} but not committed: ${r.commitError}`);
+      } catch (e) {
+        log(`auto-update for ${change.key} failed: ${e.message}`);
+        say("info", changeText(change) + ` (Automatic update failed: ${String(e.message).slice(0, 120)})`);
+      }
     }
   };
   const r = await run({ get: jiraGet, alert, onChanges, log });
