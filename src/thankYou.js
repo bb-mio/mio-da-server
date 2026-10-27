@@ -29,11 +29,17 @@ const CONTENT_LINK = /loom\.com|drive\.google|docs\.google|youtu\.?be|vimeo\.com
 const straighten = (t) => String(t || "").replace(/[\u2018\u2019\u02BC]/g, "'").replace(/[\u201C\u201D]/g, '"');
 const SIGN_OFF = /^(?:thanks|thank you|many thanks|thanks again|cheers|best|regards|kind regards|warm regards|warmly|sincerely|xo+|with gratitude)[\s,!.]*$/i;
 
-function stripReply(text) {
-  let s = straighten(text).replace(/\r\n?/g, "\n");
+// Where the quoted history (or a forwarded email) begins: { text (normalized), cut }.
+function quoteStart(text) {
+  const s = straighten(text).replace(/\r\n?/g, "\n");
   let cut = s.length;
   for (const re of QUOTE_MARKERS) { const m = re.exec(s); if (m && m.index < cut) cut = m.index; }
-  s = s.slice(0, cut);
+  return { text: s, cut };
+}
+
+function stripReply(text) {
+  const q = quoteStart(text);
+  let s = q.text.slice(0, q.cut);
   let lines = s.split("\n").filter((l) => !/^\s*>/.test(l)).map((l) => l.trim());
   const dash = lines.findIndex((l) => l === "--" || l === "-- ");
   if (dash >= 0) lines = lines.slice(0, dash);
@@ -58,6 +64,8 @@ const DETAILS = /https?:\/\/|www\.|\S+@\S+\.\S+|\d{3,}/i;
 const MAX_WORDS = 30;
 
 function isThankYouOnly(raw) {
+  // "Thanks!" on top of a forwarded email is a request, not a closing.
+  if (/-{2,}\s*Forwarded message\s*-{2,}|^\s*Begin forwarded message\s*:/im.test(String(raw || ""))) return { match: false, reason: "forwards an email" };
   const text = stripReply(raw);
   if (!text) return { match: false, reason: "empty" };
   const words = text.split(/\s+/).length;
@@ -69,4 +77,4 @@ function isThankYouOnly(raw) {
   return { match: true, reason: "thanks only", text };
 }
 
-module.exports = { stripReply, isThankYouOnly };
+module.exports = { stripReply, quoteStart, isThankYouOnly };

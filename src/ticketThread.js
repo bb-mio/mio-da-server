@@ -7,21 +7,51 @@
 //
 // Each reply repeats the ones before it, so quoted history and signatures are trimmed. A long
 // ticket keeps its newest emails whole and shortens the older ones until it fits `cap`.
-const { stripReply } = require("./thankYou");
+//
+// Except what's nowhere else in the ticket (Brandon, 2026-10-27: the DA misses forwarded emails,
+// HubSpot's "See more"; "We're getting a lot of those lately"). A FORWARDED email keeps everything
+// it forwarded: Victoria Westcott's member's own messages were cut at the forward's "From:" line
+// and the DA said the forward was empty. The FIRST email keeps a short part of the history it
+// quotes (often the email they're replying to).
+const { stripReply, quoteStart } = require("./thankYou");
+
+const FORWARD = /-{2,}\s*Forwarded message\s*-{2,}|^\s*Begin forwarded message\s*:|-{2,}\s*Original Message\s*-{2,}/im;
+const isForward = (m) => FORWARD.test(String(m.text || "")) || /^\s*(fwd?|fw)\s*:/i.test(String(m.subject || ""));
+// Where the reply ends: the quoted history, or the forward's own marker line when that comes first.
+function split(m) {
+  const q = quoteStart(m.text);
+  const f = q.text.search(FORWARD);
+  return { text: q.text, at: f >= 0 && f < q.cut ? f : q.cut };
+}
+// The part below the reply, readable: quote marks off, image placeholders out, blank lines squeezed.
+function below(m) {
+  const { text, at } = split(m);
+  return text.slice(at).split("\n").map((l) => l.replace(/^\s*(?:>\s?)+/, "").trimEnd()).join("\n")
+    .replace(/\[image:[^\]]*\]/gi, "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
 
 const when = (ts) => (ts ? `${new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(ts)} ET` : "date unknown");
 const who = (direction) => (/INCOMING/i.test(direction || "") ? "CUSTOMER" : "US");
 
 // Pure: the conversation as text. thread = [{ ts, from, direction, subject, text, attachments }], oldest first.
-function format(thread, { cap = 24000, keepWhole = 3, wholeChars = 4000, olderChars = 1200 } = {}) {
+function format(thread, { cap = 24000, keepWhole = 3, wholeChars = 4000, olderChars = 1200, forwardChars = 9000, firstQuotedChars = 1500 } = {}) {
   const n = thread.length;
   if (!n) return "";
   const items = thread.map((m, i) => {
     const latest = i === n - 1;
     const files = m.attachments ? ` · 📎 ${m.attachments} attachment${m.attachments > 1 ? "s" : ""}` : "";
     const head = `[#${i + 1} of ${n}${latest ? " · LATEST" : ""} · ${when(m.ts)} · ${who(m.direction)} · ${m.from || "?"}${files}]${i === 0 && m.subject ? ` Subject: ${m.subject}` : ""}`;
-    const body = stripReply(m.text) || String(m.text || "").replace(/\s+/g, " ").trim() || "(no plain-text body)";
-    return { head, body, limit: i >= n - keepWhole ? wholeChars : olderChars };
+    const fwd = isForward(m);
+    const own = fwd ? split(m).text.slice(0, split(m).at) : m.text;
+    let body = stripReply(own) || (fwd ? "" : String(m.text || "").replace(/\s+/g, " ").trim()) || (fwd ? "(forwarded with no note)" : "(no plain-text body)");
+    const extra = fwd || i === 0 ? below(m) : "";
+    if (extra) {
+      body += fwd
+        ? `\n⤷ FORWARDED IN THIS EMAIL (not anywhere else in the ticket; usually the actual problem, read it all):\n${extra.slice(0, forwardChars)}${extra.length > forwardChars ? "… (cut)" : ""}`
+        : `\n⤷ The email they quoted (earlier history, for context):\n${extra.slice(0, firstQuotedChars)}${extra.length > firstQuotedChars ? "… (cut)" : ""}`;
+    }
+    const base = i >= n - keepWhole ? wholeChars : olderChars;
+    return { head, body, limit: fwd ? base + forwardChars : extra ? base + firstQuotedChars : base };
   });
   const render = () => items.map((x) => `${x.head}\n${x.body.length > x.limit ? `${x.body.slice(0, x.limit)}… (cut)` : x.body}`).join("\n---\n");
   let text = render();

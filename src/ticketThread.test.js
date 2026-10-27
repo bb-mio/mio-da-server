@@ -70,3 +70,35 @@ test("fetchTicketExtras reads every email (not the last 6), sorted by its real t
   require("fs").rmSync(dir, { recursive: true, force: true });
   delete require.cache[require.resolve("axios")];
 });
+
+test("a forwarded email keeps what it forwarded; a later reply's quoted history is still trimmed (Victoria Westcott, 2026-10-27)", () => {
+  const sig = "Vic\n810 Humboldt Street\n[image: 🥇]\"Best Cleaning Company Victoria\" 2026\n\n";
+  const fwdText = `Hi team! Can you help one of my members access his account? See our emails below... Thanks so much!\n${sig}---------- Forwarded message ---------\nFrom: David Glowacz <daviduso@yahoo.com>\nDate: Mon, Oct 26, 2026 at 3:32 PM\nSubject: Re: A cleaner called us furious.\nTo: Victoria W <hello@cleaningcompanyblueprint.com>\n\nNo, it didn't.\nI tried to log in today, but unsuccessfully.\n\nOn Sat, Oct 24, 2026 at 8:50 AM David Glowacz <daviduso@yahoo.com> wrote:\n> I can't log in to my account. When I try to select a plan ($47), it says that I already have an active subscription for that plan.`;
+  const t = [
+    { ts: D("2026-10-26T22:38:00Z"), direction: "INCOMING_EMAIL", from: "hello@cleaningcompanyblueprint.com", subject: "Fwd: A cleaner called us furious", text: fwdText },
+    { ts: D("2026-10-27T14:00:00Z"), direction: "EMAIL", from: "brandon.b@membership.io", text: "Thanks Vic, looking into it.\n\nOn Mon, Oct 26, 2026 at 6:38 PM Vic <hello@x.com> wrote:\n> Hi team! Can you help" },
+    { ts: D("2026-10-27T15:00:00Z"), direction: "INCOMING_EMAIL", from: "hello@cleaningcompanyblueprint.com", text: "Any update?\n\nOn Tue, Oct 27, 2026 at 10:00 AM Brandon wrote:\n> Thanks Vic, looking into it." },
+  ];
+  const out = format(t);
+  assert.match(out, /Thanks so much! Vic 810 Humboldt Street \[image: 🥇\]"Best Cleaning Company Victoria" 2026\n⤷ FORWARDED IN THIS EMAIL[^\n]*\n---------- Forwarded message ---------\nFrom: David Glowacz/);
+  assert.match(out, /I tried to log in today, but unsuccessfully\./);
+  assert.match(out, /I can't log in to my account\. When I try to select a plan \(\$47\), it says that I already have an active subscription/);
+  assert.doesNotMatch(out.slice(out.indexOf("⤷ FORWARDED")), /\[image:/, "image placeholders are dropped from the forwarded part");
+  const latest = out.slice(out.indexOf("LATEST"));
+  assert.match(latest, /\nAny update\?$/, "a plain reply still drops the quoted history");
+  assert.doesNotMatch(out.slice(out.indexOf("[#2 of 3"), out.indexOf("[#3 of 3")), /Hi team! Can you help/);
+});
+
+test("the first email keeps a short part of the email it quoted; HubSpot's 'Fwd:' subject alone marks a forward", () => {
+  const first = format([{ ts: D("2026-10-27T13:00:00Z"), direction: "INCOMING_EMAIL", from: "a@x.com", subject: "Re: 2 B's that turn posts into sales", text: "Yes please, how do I start?\n\nOn Mon, Oct 26, 2026 at 9:00 AM Stu <stu@x.com> wrote:\n> " + "Here are the 2 B's. ".repeat(200) }]);
+  assert.match(first, /⤷ The email they quoted \(earlier history, for context\):\nOn Mon, Oct 26/);
+  assert.match(first, /… \(cut\)$/);
+  const fw = format([{ ts: 1, direction: "INCOMING_EMAIL", from: "a@x.com", subject: "Fwd: invoice", text: "See below\n\nFrom: Billing <b@x.com>\nSent: Monday\nYour invoice failed." }]);
+  assert.match(fw, /⤷ FORWARDED IN THIS EMAIL[^\n]*\nFrom: Billing <b@x\.com>\nSent: Monday\nYour invoice failed\./);
+});
+
+test("'Thanks!' on top of a forwarded email is never a thank-you to close on", () => {
+  const { isThankYouOnly } = require("./thankYou");
+  assert.equal(isThankYouOnly("Thanks!\n\n---------- Forwarded message ---------\nFrom: Member <m@x.com>\nI can't get in.").match, false);
+  assert.equal(isThankYouOnly("Thanks so much, all sorted!").match, true);
+});

@@ -299,7 +299,8 @@ function createHubspotClient({ token } = {}) {
         const emails = (batch.data.results || []).map((e) => ({ p: e.properties || {}, ts: Date.parse((e.properties || {}).hs_timestamp) || 0 })).sort((x, y) => x.ts - y.ts);
         for (const { p, ts } of emails) {
           const files = (p.hs_attachment_ids || "").split(";").map((f) => f.trim()).filter(Boolean);
-          out.thread.push({ ts, from: p.hs_email_from_email || "", direction: p.hs_email_direction || "", subject: p.hs_email_subject || "", text: (p.hs_email_text || "").slice(0, 8000), attachments: files.length });
+          // 16k: a forwarded chain with signatures runs 9-12k (Victoria Westcott, 2026-10-27).
+          out.thread.push({ ts, from: p.hs_email_from_email || "", direction: p.hs_email_direction || "", subject: p.hs_email_subject || "", text: (p.hs_email_text || "").slice(0, 16000), attachments: files.length });
         }
         for (const { p } of [...emails].reverse()) { // newest first: the latest screenshots always make the cut
           for (const fid of (p.hs_attachment_ids || "").split(";")) if (fid.trim() && !fileIds.includes(fid.trim())) fileIds.push(fid.trim());
