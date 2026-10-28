@@ -164,6 +164,7 @@ Sources are written in brackets:
   - A badge is either given by hand, or earned automatically by a rule: log in N times, search N times, member for N days, or complete content (up to 50 items).
   - "Notify members who already qualify" only controls the backfill notifications; qualifying members get the badge either way.
 - **Members can connect an AI app** (Claude, ChatGPT or another MCP client) to their own hub access, by approving a consent screen on the hub's login [docs guides/connect-ai-apps-to-a-hub]. This is the member's own AI app, not a built-in chat.
+- **A floating Wisdom chat bubble now shows on hub pages for the Alliance account only** [MIO-6188, HUB v0.145.0, Merged 2026-10-28]. It reopens the legacy V2 chat panel, not a new built-in AI assistant, and isn't offered to other hubs. Don't promise it to other customers.
 - **Member sign-in:** members sign in by magic link (email). Creators sign in to the admin with a password.
 
 ## 6. Email and sequences
