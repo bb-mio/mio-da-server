@@ -155,6 +155,7 @@ Sources are written in brackets:
   - going to a gated playlist, lesson or piece of content now sends them to sign-in instead of a 404 [MIO-5708, HUB v0.144.0]
   - are sent to login from the member directory
   - can see attachments on public posts [MIO-5427]
+  - a private hub now shows its own login page instead of the wrong screen [MIO-4440, HUB v0.146.0]
 - **Spaces and playlists:** spaces can be hidden [MIO-4711] or given explicit access grants [MIO-3235]. Playlists can be locked to "Specific people" [MIO-4947].
 - **Team admins** (not just owners) can use the admin, but money, credentials and access changes stay owner-only [MIO-4575]. Team invites go out by email [MIO-4629].
 - **Member roles in the admin:** hub → Members → a member's row menu, or **Role** in their record, sets **Admin**, **Moderator** or **Member** [MIO-6040, PL 1.29.0]. The docs say only the team owner can change roles; release 1.32.0 lets team admins set Moderator or clear a role [MIO-6081]. Banned, suspended or removed members have no role choices.
@@ -188,6 +189,7 @@ Sources are written in brackets:
 
 - **Sign In / Sign Up pages:** every hub has default Sign In and Sign Up pages [MIO-4532]. The onboarding page is editable [MIO-5017].
 - **Page header controls:** a page can be set to hide the header search box, Sign In and Sign Up buttons [MIO-5287, HUB v0.144.0].
+- **Header visibility:** when a page's header is set to not visible (`settings.header.visibility` false), signed-out viewers see no header at all [MIO-5079, HUB v0.146.0].
 - **Countdown blocks:** the editor has a Countdown section with a Deadline control [HUB v0.144.0].
 - **Deleting pages:** a deleted page goes to trash for 30 days and can be restored.
 - **Personal greetings:** text like `{{viewer.first_name|friend}}` personalises headlines, text and buttons. These tokens don't work in page titles, menu labels or emails yet.
