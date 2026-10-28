@@ -45,7 +45,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Vimeo import | Connected apps → Vimeo | planned | Connect by token, browse, import and auto-sync are in progress | MIO-6112 |
 | YouTube import | Connected apps → YouTube | unclear | No V3 source since the gap scan (10-08 called it planned) | [gap-scan] |
 | Wistia, OneDrive and Kit connections | Connected apps | missing | Gap scan 10-08: no V3 ticket for these | [gap-scan] |
-| AI Chat (Wisdom) and Copilot | Hub menu → AI Tools; Customize → Wisdom | partial | No general built-in member AI chat; a floating Wisdom chat bubble (legacy V2 chat) shipped for the Alliance account only; other members can connect their own AI app (Claude, ChatGPT) to their hub access | MIO-6188 |
+| AI Chat (Wisdom) and Copilot | Hub menu → AI Tools; Customize → Wisdom | partial | No general built-in member AI chat; a floating Wisdom chat bubble (legacy V2 chat) shipped for the Alliance account only; other members can connect their own AI app (Claude, ChatGPT) to their hub access, and manage connections from a Connected apps screen | MIO-6188, MIO-6090 |
 | AI Hub Builder | Create a hub with the AI Hub Builder | moved | Dashboard → Connect an AI assistant; build the hub from an AI app over MCP | MIO-5415 |
 
 ## Pages & design

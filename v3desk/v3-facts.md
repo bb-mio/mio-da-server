@@ -165,6 +165,7 @@ Sources are written in brackets:
   - A badge is either given by hand, or earned automatically by a rule: log in N times, search N times, member for N days, or complete content (up to 50 items).
   - "Notify members who already qualify" only controls the backfill notifications; qualifying members get the badge either way.
 - **Members can connect an AI app** (Claude, ChatGPT or another MCP client) to their own hub access, by approving a consent screen on the hub's login [docs guides/connect-ai-apps-to-a-hub]. This is the member's own AI app, not a built-in chat.
+- **Connected apps screen:** members now get their own Connected apps screen in their hub account settings, to see and disconnect the AI apps they've approved [MIO-6090, HUB v0.147.0].
 - **A floating Wisdom chat bubble now shows on hub pages for the Alliance account only** [MIO-6188, HUB v0.145.0, Merged 2026-10-28]. It reopens the legacy V2 chat panel, not a new built-in AI assistant, and isn't offered to other hubs. Don't promise it to other customers.
 - **Member sign-in:** members sign in by magic link (email). Creators sign in to the admin with a password.
 
@@ -191,6 +192,7 @@ Sources are written in brackets:
 - **Page header controls:** a page can be set to hide the header search box, Sign In and Sign Up buttons [MIO-5287, HUB v0.144.0].
 - **Header visibility:** when a page's header is set to not visible (`settings.header.visibility` false), signed-out viewers see no header at all [MIO-5079, HUB v0.146.0].
 - **Countdown blocks:** the editor has a Countdown section with a Deadline control [HUB v0.144.0].
+- **Contact form blocks:** the editor can add a contact form section to a hub page, and visitors can submit it [HUB v0.147.0]. Submissions aren't visible in the admin yet: the Forms tab, contact-form history and the notify-the-team automation step are still off in prod (`emailForms`, `contactFormRecord`, `formAutomations`) [PL 1.29.0 to 1.32.0, MIO-5737].
 - **Deleting pages:** a deleted page goes to trash for 30 days and can be restored.
 - **Personal greetings:** text like `{{viewer.first_name|friend}}` personalises headlines, text and buttons. These tokens don't work in page titles, menu labels or emails yet.
 - **Google Tag Manager:** a hub can store a GTM ID (`settings.tracking.gtm_container_id`) through the API, or now in Hub → Settings → Tracking & footer, live since admin v1.35.0 (MIO-6176). Whether hubs load it isn't verified [docs admin-hub-settings].
