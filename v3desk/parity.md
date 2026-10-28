@@ -26,7 +26,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Video trim | Trim (all plans) | unclear | No V3 source covers trimming | [docs] |
 | Spotlight search (incl. transcripts) | Spotlight / hub search (all plans) | same | Hub search covers content and transcripts; hub pages also have a Search section | [docs] |
 | Scheduled release dates | Playlist schedule (Grow+) | partial | A future published_at schedules content (API); admin scheduling is open work; future V2 dates not migrated (gap scan 10-08) | MIO-4711 |
-| Lesson progress and progress rings | Hub progress tracking | partial | Progress is tracked per lesson; open bug: some playlist watch pages save no progress | MIO-5612 |
+| Lesson progress and progress rings | Hub progress tracking | partial | Progress is tracked per lesson; fix for playlist watch pages saving no progress has merged to main, not confirmed live in hubs yet | MIO-5612, Merged 2026-10-28 |
 | Comments on lessons | Hub comments (all plans) | same | Comments on lessons in the hub; viewers who can't post see them read-only | [docs] |
 | Comments inbox for owners | Comments inbox (unread count, reply, delete, restore) | planned | No hub-wide list of new lesson comments yet | MIO-6108 |
 | My List | My List (all plans) | same | Saved items (My List) in the hub | [docs] |
