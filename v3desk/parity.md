@@ -112,7 +112,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Member billing self-service | Stripe customer portal (billing options) | same | Hub Plan & Billing: billing history, cancel at period end, update card through the billing portal | [docs] |
 | Failed renewal notice | Payment failed email | same | Members see a notice while Stripe retries, plus the renewal-failure email | MIO-5037 |
 | Member receipts | Stripe receipts | partial | Subscriptions have receipts in Plan & Billing; one-time purchases don't | MIO-5474 |
-| Member plan switching | Upgrade, downgrade, monthly to yearly | planned | Members can't change their plan in V3 yet | MIO-6001 |
+| Member plan switching | Upgrade, downgrade, monthly to yearly | planned | Members still can't change plan in V3; the scope question is resolved, not the build (MIO-6001, Done 2026-10-28) | MIO-6001 |
 | Existing member subscriptions | V2 Stripe subscriptions | moved | Moved by eng in the billing cut-over, with the domain move (live-Stripe rehearsal passed) | MIO-5539 |
 | Stripe Tax | Stripe Tax on checkout | unclear | Not in V3 docs or notes; gap scan 10-08 found no automatic tax | [gap-scan] |
 | Prices in several currencies | Multi-currency prices | unclear | One currency per price; gap scan 10-08 listed USD, CAD, GBP, EUR and AUD only | [gap-scan] |
