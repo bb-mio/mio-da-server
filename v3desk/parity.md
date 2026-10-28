@@ -106,7 +106,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Disconnect Stripe | Billing gateway | partial | Disconnecting doesn't stop live subscriptions; the account stays tied to its old team | MIO-4013 |
 | Prices (monthly, annual, lifetime) | Hub prices | moved | Hub → Payments → Products and prices (recurring or one-time) | [docs] |
 | Free plan | Free plan (fixed label) | moved | A product shown as the hub's free tier; MIO-5983 would stop paid hubs offering Free | MIO-5983 |
-| Coupons | Billing options → coupons | partial | Hub → Payments → Coupons; moving to Stripe promotion codes with once, repeating or forever duration | MIO-5236 |
+| Coupons | Billing options → coupons | partial | Hub → Payments → Coupons; shipped Stripe promotion codes with once, repeating or forever duration; check admin for current behavior | MIO-5236, Done 2026-10-28 |
 | Member checkout | Hub register page → Stripe checkout | same | Stripe hosted checkout; known bugs: taken-off-sale product (MIO-5964), two open tabs (MIO-5260) | [known-gaps] |
 | Refunds | Not mapped | moved | Hub → Payments → a payment → Refund; a full refund ends the subscription and access | MIO-5021 |
 | Member billing self-service | Stripe customer portal (billing options) | same | Hub Plan & Billing: billing history, cancel at period end, update card through the billing portal | [docs] |

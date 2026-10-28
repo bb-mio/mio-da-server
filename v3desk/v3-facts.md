@@ -138,7 +138,7 @@ Sources are written in brackets:
 - **❌ One-time purchases get no receipt or invoice link** in Plan & Billing; subscriptions do [MIO-5474].
 - **Coupons:**
   - They exist under the hub's Payments, and the screen is cramped on phones [MIO-5805].
-  - They're moving to Stripe promotion codes [MIO-5236, in progress]: Stripe will check the code at checkout, and coupons will get a duration (once, repeating or forever). They're still created in the admin, never in Stripe.
+  - They moved to Stripe promotion codes [MIO-5236, Done 2026-10-28]: Stripe checks the code at checkout, and coupons now have a duration (once, repeating or forever). They're still created in the admin, never in Stripe.
 - **🧪 Dev only:** the new "Checkouts" system [MIO-5691/5692/5693]. Not in prod.
 - **Known bugs:**
   - A product taken off sale can still be bought [MIO-5964, high, fix in QA].
