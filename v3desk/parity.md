@@ -52,7 +52,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 
 | V2 feature | Where it was in V2 | V3 status | Where it is in V3 | Ticket |
 |---|---|---|---|---|
-| Page builder | Hub Preview → Customize | moved | Inline editor: open a hub page and add ?edit=1 (owner or hub admin) | [v3-facts] |
+| Page builder | Hub Preview → Customize | moved | Inline editor: open a hub page and add ?edit=1, or Hub → Pages → row → Edit page; every entry point now opens the editor signed in | MIO-6183 |
 | Pages list | Hub pages | same | Hub → Pages: create, privacy, Search title and description, delete to trash (30 days) | [admin-map] |
 | Section types (Feature, Scroll, Grid, Carousel, Columns, Search) | Customize → New Section | moved | V3 sections (feature, row, grid, carousel, search, scroll); migration converts layouts closely, not pixel for pixel | [migration] |
 | Section visibility by segment | Section eye icon → Visibility → Segments | same | Editor: section Segments (changes stay a draft until Publish) | MIO-5812 |
