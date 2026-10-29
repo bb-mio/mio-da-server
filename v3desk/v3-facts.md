@@ -139,7 +139,7 @@ Sources are written in brackets:
 - **Coupons:**
   - They exist under the hub's Payments, and the screen is cramped on phones [MIO-5805].
   - They moved to Stripe promotion codes [MIO-5236, Done 2026-10-28]: Stripe checks the code at checkout, and coupons now have a duration (once, repeating or forever). They're still created in the admin, never in Stripe.
-- **🧪 Dev only:** the new "Checkouts" system [MIO-5691/5692/5693]. Not in prod.
+- **✅ Live in prod:** one-time plan purchases now open a buyer checkout page on Stripe Elements instead of redirecting to Stripe hosted checkout [HUB v0.148.0]. Subscriptions still redirect to Stripe hosted checkout. The rest of the embedded "Checkouts" system [MIO-5691/5692/5693] stays dev only.
 - **Known bugs:**
   - A product taken off sale can still be bought [MIO-5964, high, fix in QA].
   - Two open checkout tabs can both be paid [MIO-5260].
@@ -161,6 +161,7 @@ Sources are written in brackets:
 - **Member roles in the admin:** hub → Members → a member's row menu, or **Role** in their record, sets **Admin**, **Moderator** or **Member** [MIO-6040, PL 1.29.0]. The docs say only the team owner can change roles; release 1.32.0 lets team admins set Moderator or clear a role [MIO-6081]. Banned, suspended or removed members have no role choices.
 - **Warning or banning a member** isn't done in the admin. Use the member's profile in the hub ("Open profile in hub") [docs admin-members].
 - **Muted members:** a muted member now sees a muted notice when trying to comment, instead of a retry error [MIO-5070, HUB v0.144.0].
+- **Notify All for posts:** hub owners and admins can turn on Notify All when posting a discussion, so every member gets notified; it also works for scheduled posts and drafts [MIO-5905, MIO-6292, HUB v0.148.0].
 - **Achievements in the admin:** hub → Members → **Achievements** creates badges [MIO-6030, PL 1.31.0].
   - A badge is either given by hand, or earned automatically by a rule: log in N times, search N times, member for N days, or complete content (up to 50 items).
   - "Notify members who already qualify" only controls the backfill notifications; qualifying members get the badge either way.
@@ -192,6 +193,7 @@ Sources are written in brackets:
 - **Opening the editor:** Hub → Pages → a row's **Edit page**, and every other hub-editor entry point, now sign you in automatically, with no separate login step [MIO-6183, PL 1.36.0].
 - **Page header controls:** a page can be set to hide the header search box, Sign In and Sign Up buttons [MIO-5287, HUB v0.144.0].
 - **Header visibility:** when a page's header is set to not visible (`settings.header.visibility` false), signed-out viewers see no header at all [MIO-5079, HUB v0.146.0].
+- **Footer visibility:** when a page's footer is set to not visible (`settings.footer.visibility` false), signed-out viewers see no footer either [MIO-6226, HUB v0.148.0].
 - **Countdown blocks:** the editor has a Countdown section with a Deadline control [HUB v0.144.0].
 - **Contact form blocks:** the editor can add a contact form section to a hub page, and visitors can submit it [HUB v0.147.0]. Submissions aren't visible in the admin yet: the Forms tab, contact-form history and the notify-the-team automation step are still off in prod (`emailForms`, `contactFormRecord`, `formAutomations`) [PL 1.29.0 to 1.32.0, MIO-5737].
 - **Deleting pages:** a deleted page goes to trash for 30 days and can be restored.

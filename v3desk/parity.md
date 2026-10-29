@@ -65,7 +65,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Navigation menus | Header and footer menu | same | Editor nav panel, icons from the icon grid; carried by migration | [migration] |
 | Hub templates | Standard (Grow+) and premium (Scale) templates; Copy Template URL | partial | New hubs can start from the starter template where enabled; no template picker in the admin | [docs] |
 | Login and register pages | System login and register pages | same | Default Sign In and Sign Up pages with an editable brand panel | MIO-4532 |
-| Register / checkout page | Hub register page with plans | moved | Sign Up page plus price links to Stripe hosted checkout; embedded Checkouts are dev only | [v3-facts] |
+| Register / checkout page | Hub register page with plans | partial | Sign Up page plus price links; one-time plans open a buyer checkout page on Stripe Elements, subscriptions still redirect to Stripe hosted checkout; the rest of the embedded Checkouts system stays dev only | [v3-facts] |
 | Hub Switcher (cross-hub buttons) | Hub Switcher token on buttons (Grow+) | unclear | No V3 source covers linking hubs together | [docs] |
 | "Back to Home" link on subpages | Rendered by V2 on non-home pages | unclear | Migration reference (09-15) listed it as missing with no ticket; not rechecked since | [migration-ref] |
 
@@ -107,7 +107,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Prices (monthly, annual, lifetime) | Hub prices | moved | Hub → Payments → Products and prices (recurring or one-time) | [docs] |
 | Free plan | Free plan (fixed label) | moved | A product shown as the hub's free tier; MIO-5983 would stop paid hubs offering Free | MIO-5983 |
 | Coupons | Billing options → coupons | partial | Hub → Payments → Coupons; shipped Stripe promotion codes with once, repeating or forever duration; check admin for current behavior | MIO-5236, Done 2026-10-28 |
-| Member checkout | Hub register page → Stripe checkout | same | Stripe hosted checkout; known bugs: taken-off-sale product (MIO-5964), two open tabs (MIO-5260) | [known-gaps] |
+| Member checkout | Hub register page → Stripe checkout | partial | One-time plans use a buyer checkout page on Stripe Elements; subscriptions still use Stripe hosted checkout; known bugs: taken-off-sale product (MIO-5964), two open tabs (MIO-5260) | [known-gaps] |
 | Refunds | Not mapped | moved | Hub → Payments → a payment → Refund; a full refund ends the subscription and access | MIO-5021 |
 | Member billing self-service | Stripe customer portal (billing options) | same | Hub Plan & Billing: billing history, cancel at period end, update card through the billing portal | [docs] |
 | Failed renewal notice | Payment failed email | same | Members see a notice while Stripe retries, plus the renewal-failure email | MIO-5037 |
@@ -127,7 +127,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Posts, comments, reactions, mentions | Discussions | same | Carried by migration and live in the hub | [migration] |
 | Post attachments | Images, videos and files on posts | same | Attachments on posts; signed-out visitors see them on public posts | MIO-5427 |
 | Pinned posts | Pinned discussions | same | Pinning by elevated members; a Pinned posts section for pages | MIO-5881 |
-| Broadcast posts | Broadcast posts (Grow+): in-app, email, push | same | A discussion marked broadcast notifies members; owners and admins only | [docs] |
+| Broadcast posts | Broadcast posts (Grow+): in-app, email, push | same | A discussion marked broadcast notifies members (the toggle is now called Notify All); owners and admins only, and works for scheduled posts and drafts too | MIO-5905 |
 | Direct messages | Conversations | same | 1:1 and group DMs in the hub; gap scan 10-08 said group DM history isn't migrated | [docs] |
 | Moderation reports | Hub reports and removed content | moved | In the hub: Moderation menu with Reports; warn or ban from the member's profile | [docs] |
 | Community guidelines and banner | Discussions page | same | Edit the Discussions banner and Guidelines card in the editor | MIO-5628 |
