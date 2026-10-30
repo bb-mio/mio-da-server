@@ -191,6 +191,7 @@ Sources are written in brackets:
 
 - **Sign In / Sign Up pages:** every hub has default Sign In and Sign Up pages [MIO-4532]. The onboarding page is editable [MIO-5017].
 - **Opening the editor:** Hub → Pages → a row's **Edit page**, and every other hub-editor entry point, now sign you in automatically, with no separate login step [MIO-6183, PL 1.36.0].
+- **Undo/Redo:** the editor's Undo/Redo now covers every staged change, not just the last one or two [MIO-5632, HUB v0.149.0].
 - **Page header controls:** a page can be set to hide the header search box, Sign In and Sign Up buttons [MIO-5287, HUB v0.144.0].
 - **Header visibility:** when a page's header is set to not visible (`settings.header.visibility` false), signed-out viewers see no header at all [MIO-5079, HUB v0.146.0].
 - **Footer visibility:** when a page's footer is set to not visible (`settings.footer.visibility` false), signed-out viewers see no footer either [MIO-6226, HUB v0.148.0].
