@@ -39,6 +39,7 @@ Sources are written in brackets:
 - **Admin status:** an "alpha preview". Know these limits [S 10-22 scrum].
 - **Inline editor:** an owner or hub admin opens a hub page and adds `?edit=1` to the URL [HUB v0.131.0, v0.132.0, MIO-3863, MIO-4925].
 - **Admin → hub:** "Open hub" / "View page" / "Preview" sign the creator into their hub as themselves [MIO-4344].
+- **Content pieces (admin v1.37.0):** piece listing, editing and featured files shipped on the Content tab, behind `content_pieces_enabled`. admin-map doesn't list this flag, so whether prod has it on isn't verified; don't promise it yet [PL 1.37.0, MIO-5956].
 
 ## 2. Connecting apps
 
