@@ -160,7 +160,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 
 | V2 feature | Where it was in V2 | V3 status | Where it is in V3 | Ticket |
 |---|---|---|---|---|
-| Custom domain | CNAME, proxied (orange), to ingress.membership.io | partial | Hub → Settings → Domain, live since admin v1.35.0 (MIO-6176), or API/MCP; TXT records first, then a DNS-only (grey) CNAME | MIO-5535 |
+| Custom domain | CNAME, proxied (orange), to ingress.membership.io | partial | Hub → Settings → Domain, live since admin v1.35.0 (MIO-6176); the page now shows the DNS records to add (TXT first, then a DNS-only grey CNAME), or use API/MCP | MIO-6413 |
 | Default hub address | <slug>.membership.io | moved | hub.member.dev/<slug>; <slug>.membership.io still points at V2 | [v3-facts] |
 | Old V2 links | /playlist, /file and /directory URLs | missing | Not redirected after a move; links inside migrated pages are rewritten | MIO-5186 |
 | Change the hub address (slug) | Hub subdomain | same | Hub → Settings → General settings → Slug; links with the old slug stop working | [docs] |

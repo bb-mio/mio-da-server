@@ -95,12 +95,12 @@ Sources are written in brackets:
 ## 3. Custom domains (Cloudflare for SaaS) ✅ live in prod admin and API/MCP
 
 - **Where:** Hub → Settings → Domain, live in prod since admin v1.35.0 (`settingsV2`, MIO-6176) [PL 1.35.0]. Support or eng can still register the domain through the API (`POST /teams/{t}/hubs/{h}/custom-domains`) or the MCP tools [MIO-5535]. Only the team or hub owner can manage domains.
-- **DNS records** (the API returns them in order):
+- **DNS records** now show on Hub → Settings → Domain, in order (also returned by the API) [PL 1.38.1, MIO-6413]:
   - **Step 1, TXT records:**
     - `_member-dev-challenge.<host>` (our ownership check)
     - `_cf-custom-hostname.<host>` (Cloudflare's ownership check)
     - one or more `_acme-challenge.<host>` (SSL certificate)
-  - **Step 2, a CNAME:** `<host>` → `<32-hex>.ssl.member.dev`. The target is **different for every domain**; always copy it from the API response.
+  - **Step 2, a CNAME:** `<host>` → `<32-hex>.ssl.member.dev`. The target is **different for every domain**; copy it from the Domain page or the API response.
   - [MIO-3847, on prod 10-20]
 - **🛑 The CNAME must be DNS-only (grey cloud) in Cloudflare.** This is the OPPOSITE of V2, where the CNAME is proxied (orange) → `ingress.membership.io`. An orange-cloud CNAME never verifies, and there's no error message [MIO-2865, open].
 - **Stages:** provisioning → add TXT records → ready for CNAME → live. Only "live" is done; emails, magic links and checkout links switch to the custom domain then. Verify is limited to 5 times a minute.
