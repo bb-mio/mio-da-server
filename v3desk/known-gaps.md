@@ -9,7 +9,6 @@ These are things support will run into, with the Jira ticket (MIO- prefix) so a 
 | MIO-5512 | Connecting a Stripe account that another team used before fails with "That Stripe account is already connected to a different team." | Open | Escalate to eng. The old team's link has to be cleared. |
 | MIO-5474 | A member who made a one-time purchase finds no receipt or invoice in Plan & Billing. Subscriptions have one. | Open | Stripe's own receipt email, or the creator sends one from Stripe. |
 | MIO-5251 | Trial start and end dates don't appear on V3 subscriptions. | Open | Check the trial dates in Stripe. |
-| MIO-5964 | A product the creator took off sale can still be bought at checkout. | Fix in QA (High) | Refund and remove access by hand if it happens. |
 | MIO-5260 | A buyer with two checkout tabs open can pay for two subscriptions on the same hub. | Fix held for review | Refund the duplicate. |
 | MIO-5257 | Some podcast episodes (mp3 without an ID3 tag) won't play in Safari or on iPhone. | Open | Play in Chrome, or re-upload the file normally. |
 | MIO-5186 | After a hub moves its domain from V2 to V3, old V2 links (`/playlist/…`, `/file/…`, `/directory`) go nowhere. | Open question | Share the new links. Bookmarks need updating. |

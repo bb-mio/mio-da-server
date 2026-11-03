@@ -39,6 +39,7 @@ Sources are written in brackets:
 - **Admin status:** an "alpha preview". Know these limits [S 10-22 scrum].
 - **Inline editor:** an owner or hub admin opens a hub page and adds `?edit=1` to the URL [HUB v0.131.0, v0.132.0, MIO-3863, MIO-4925].
 - **Admin → hub:** "Open hub" / "View page" / "Preview" sign the creator into their hub as themselves [MIO-4344].
+- **Hub → Admin:** the hub header's **Manage** button signs an owner or admin back into Admin, now that the admin-side handoff pages are live [PL 1.39.0, MIO-6370].
 - **Content pieces (admin v1.37.0):** piece listing, editing and featured files shipped on the Content tab, behind `content_pieces_enabled`. admin-map doesn't list this flag, so whether prod has it on isn't verified; don't promise it yet [PL 1.37.0, MIO-5956].
 
 ## 2. Connecting apps
@@ -140,9 +141,9 @@ Sources are written in brackets:
 - **Coupons:**
   - They exist under the hub's Payments, and the screen is cramped on phones [MIO-5805].
   - They moved to Stripe promotion codes [MIO-5236, Done 2026-10-28]: Stripe checks the code at checkout, and coupons now have a duration (once, repeating or forever). They're still created in the admin, never in Stripe.
-- **✅ Live in prod:** one-time plan purchases now open a buyer checkout page on Stripe Elements instead of redirecting to Stripe hosted checkout [HUB v0.148.0]. Subscriptions still redirect to Stripe hosted checkout. The rest of the embedded "Checkouts" system [MIO-5691/5692/5693] stays dev only.
+- **Products:** Payments → Products now shows each product as **Active** or **Inactive** (replacing On sale/Off sale), and the product dialog no longer has a separate "Show on this hub" switch [PL 1.39.0].
+- **✅ Live in prod:** one-time plan purchases now open a buyer checkout page on Stripe Elements instead of redirecting to Stripe hosted checkout [HUB v0.148.0]. Subscriptions still redirect to Stripe hosted checkout. The rest of the embedded "Checkouts" system [MIO-5691/5692/5693] stays dev only; the Payments → Checkouts tab is now hidden instead of showing an error, since the backend doesn't serve checkouts yet [PL 1.39.0, MIO-6452].
 - **Known bugs:**
-  - A product taken off sale can still be bought [MIO-5964, high, fix in QA].
   - Two open checkout tabs can both be paid [MIO-5260].
   - Trial start and end dates aren't stored [MIO-5251].
 
@@ -176,6 +177,7 @@ Sources are written in brackets:
 - **🛑 Sequence delivery is on hold in prod** [MIO-5018]. Activate, Resume, Add someone and Enroll in sequence are disabled, with the message "Sequence delivery is temporarily unavailable. You can keep managing drafts." This is on purpose, not a bug [code 10-23].
 - **Own SMTP:** when a hub sends through its own SMTP server, sequences pause (they only run on Membership.io sending) [docs admin-hub-settings]. The SMTP screen is in Hub → Settings → Email, live in prod since admin v1.35.0 (MIO-6176).
 - **Sender name and reply-to:** hub → Email → **Sending** now shows and saves the hub's sender even without SMTP [MIO-6092, PL 1.34.0, 10-27].
+- **Templates:** hub → Email → **Templates** lists reusable email templates; composing a sequence email now offers **Save as a template** to add it there [PL 1.39.0, MIO-5564].
 
 ## 6b. Automations
 
