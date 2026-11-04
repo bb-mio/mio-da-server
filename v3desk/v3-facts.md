@@ -199,6 +199,8 @@ Sources are written in brackets:
 - **Header visibility:** when a page's header is set to not visible (`settings.header.visibility` false), signed-out viewers see no header at all [MIO-5079, HUB v0.146.0].
 - **Footer visibility:** when a page's footer is set to not visible (`settings.footer.visibility` false), signed-out viewers see no footer either [MIO-6226, HUB v0.148.0].
 - **Countdown blocks:** the editor has a Countdown section with a Deadline control [HUB v0.144.0].
+- **Entrance animations:** the editor can set an authored entrance animation per section, rendered on the live page. This is authored by the creator, not automatic like V2's platform AOS [MIO-3344, HUB v0.150.0].
+- **Button scroll-to-section:** an editor button can now target a section on the same page, scrolling to it instead of navigating away [HUB v0.150.0].
 - **Contact form blocks:** the editor can add a contact form section to a hub page, and visitors can submit it [HUB v0.147.0]. Submissions aren't visible in the admin yet: the Forms tab, contact-form history and the notify-the-team automation step are still off in prod (`emailForms`, `contactFormRecord`, `formAutomations`) [PL 1.29.0 to 1.32.0, MIO-5737].
 - **Deleting pages:** a deleted page goes to trash for 30 days and can be restored.
 - **Personal greetings:** text like `{{viewer.first_name|friend}}` personalises headlines, text and buttons. These tokens don't work in page titles, menu labels or emails yet.

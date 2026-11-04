@@ -57,7 +57,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Section types (Feature, Scroll, Grid, Carousel, Columns, Search) | Customize → New Section | moved | V3 sections (feature, row, grid, carousel, search, scroll); migration converts layouts closely, not pixel for pixel | [migration] |
 | Section visibility by segment | Section eye icon → Visibility → Segments | same | Editor: section Segments (changes stay a draft until Publish) | MIO-5812 |
 | Desktop and mobile section visibility | Section visibility setting | same | Mobile or desktop visibility, switching at the 660px hub breakpoint | [releases] |
-| Section animations (Animate On Scroll) | Platform AOS on sections | missing | No per-section entrance animation setting in V3 | [migration-ref] |
+| Section animations (Animate On Scroll) | Platform AOS on sections | moved | Editor: per-section entrance animation setting, authored by the creator (not automatic like V2's platform AOS) | MIO-3344 |
 | Personalisation tokens ({{ first_name }}) | Text and button tokens | partial | Become {{viewer.first_name}}; work in headlines, text and buttons, not in page titles, menu labels or emails | [v3-facts] |
 | Embed code blocks and iframes | Embed-code block; iframes (Grow+) | partial | Only allowlisted iframe hosts work; eng adds new hosts (tockify.com added 10-15) | [migration] |
 | Custom CSS | Theme → Custom CSS (Scale) | partial | No admin field; set via API or MCP; V2 CSS doesn't carry and is rewritten by hand | [migration] |
