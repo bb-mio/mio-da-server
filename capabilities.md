@@ -569,6 +569,31 @@ Why (Black Book thread, hub 37374, 2026-10-26): six DA runs read the member's cu
 `updated_at` (a location ping), "reproduced" as the now-tagged member, and told support the customer's premise was
 wrong. One nginx query showed staff added the tag at 01:10 UTC, an hour AFTER he searched and played the gated videos.
 
+### Creator app activity — PostHog (READ-ONLY, bounded) via `posthog-ro` ✅ desk + deep
+PostHog (project 47673 "Membership.io") records what **creators/team users** do in the V2 app
+(`app.membership.io`): every page view, page leave, autocaptured button/link/form click, identified by
+their **login email**, back to **2025-09-30**. It also holds server-side events with no host: `user_logged_in`,
+`user_registered`, `file_added`, `hub_created`, `playlist_created`, `quota_exceeded`, `purchase`, and help-center
+visits (`help.membership.io`). It does **NOT** track hub members: the hub front-end has no PostHog, so it can't
+answer "what did this audience member do" (use the hub analytics / Loki nginx proxies for that).
+```bash
+node ~/nova-tools/posthog-ro.mjs person <creator email> --days 30 --limit 100   # event counts + newest-first timeline (pages, clicks)
+node ~/nova-tools/posthog-ro.mjs wau --weeks 5                                  # Platform Active Users, rolling 7-day windows
+node ~/nova-tools/posthog-ro.mjs query "SELECT properties.\$pathname AS path, count() AS n FROM events
+  WHERE timestamp >= now() - INTERVAL 7 DAY AND distinct_id = 'x@y.com' GROUP BY path ORDER BY n DESC"
+```
+- **Use it for:** "did they actually use the app" (refund / cancellation / "I never logged in" disputes: a dated
+  timeline of their own page views is direct evidence, unlike Nova `updated_at`, which our impersonation moves),
+  "what were they doing when it broke" (the pages and clicks right before the reported time), "did they reach
+  setting X" (look for its path, e.g. `/hubs/<hash>/settings/mobile-app`), and last-active checks.
+- `person` resolves the email through `person_distinct_ids`, so pre-login events merged into that person count too.
+  **No rows** = never identified in the V2 app under that email (other login email, a hub member, or a V3-only
+  account), NOT "never used membership.io". Say which.
+- In `query`, `$` property names need escaping inside double quotes in bash (`\$pathname`) or use single quotes.
+  Queries on `events` MUST carry a `timestamp` bound; single SELECT/WITH only; rows capped at 1000; 20 queries/min.
+- Timestamps come back with the project's US/Eastern offset. URLs are redacted for tokens (magic links, reset
+  links, `?token=`). Every query is audit-logged. The key lives outside `.env`; never look for it or print it.
+
 ### GitHub source (searchie-inc) — READ-ONLY via `github-ro` ✅ deep
 Read the platform source to ground a diagnosis in the actual code — through the guarded wrapper, **never raw
 `gh`/curl with the token** (the wrapper holds the token, enforces GET-only, host-pins, and rate-limits):
