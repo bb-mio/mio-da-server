@@ -88,8 +88,9 @@ function planLabels(bars) {
   return `<div class="plans" style="margin-left:${CHART.left}px;width:${CHART.W - CHART.left}px;grid-template-columns:repeat(${bars.length},1fr)">${cells.join("")}</div>`;
 }
 
-// data = { weeks: [{to, users}] newest first, bars, other: [{label, users}], total, periodLabel }
-function cardHtml({ weeks, bars, other = [], total, periodLabel }) {
+// data = { weeks: [{to, users}] newest first, bars, other: [{label, users}], total, periodLabel,
+//          hubs: number of hubs across the active users' teams (omitted when Nova couldn't be read) }
+function cardHtml({ weeks, bars, other = [], total, periodLabel, hubs }) {
   const [cur, prev] = weeks;
   const diff = prev ? cur.users - prev.users : null;
   const chip = diff === null ? ""
@@ -105,14 +106,17 @@ function cardHtml({ weeks, bars, other = [], total, periodLabel }) {
   .brand small { font-size: 15px; }
   h1 { font-size: 36px; font-weight: 700; letter-spacing: -0.6px; margin-top: 26px; }
   .sub { font-size: 17px; color: ${C.soft}; margin-top: 6px; }
-  .hero { text-align: right; }
-  .num { font-size: 80px; font-weight: 700; line-height: 1; letter-spacing: 3px; margin-right: -3px; } /* margin cancels the trailing space so it stays right-aligned */
+  .hero { display: flex; flex-direction: column; align-items: flex-end; }
+  .hero-row { display: flex; align-items: center; gap: 16px; }
+  .num { font-size: 64px; font-weight: 700; line-height: 1; letter-spacing: 3px; margin-right: -3px; } /* margin cancels the trailing space so it stays right-aligned */
+  .hubs { margin-top: 12px; font-size: 17px; color: ${C.soft}; }
+  .hubs b { font-size: 26px; font-weight: 700; color: ${C.white}; letter-spacing: 1px; margin-right: 6px; }
   .plans { display: grid; margin-top: 8px; }
   .pl { display: flex; justify-content: center; align-items: center; gap: 7px; font-size: ${LABEL_PX}px; font-weight: 700; line-height: 1; white-space: nowrap; }
   .ic { display: block; flex: none; }
   .cell { display: flex; flex-direction: column; align-items: center; gap: 6px; }
   .note { font-size: 12px; color: ${C.soft}; white-space: nowrap; }
-  .chip { display: inline-block; margin-top: 12px; padding: 7px 14px; border-radius: 999px; color: ${C.bg}; font-size: 15px; font-weight: 700; }
+  .chip { display: inline-block; padding: 7px 14px; border-radius: 999px; color: ${C.bg}; font-size: 15px; font-weight: 700; white-space: nowrap; }
   .other { margin-top: 30px; font-size: 14px; color: ${C.soft}; }
 </style></head><body><div class="card">
   <div class="head">
@@ -121,7 +125,10 @@ function cardHtml({ weeks, bars, other = [], total, periodLabel }) {
       <h1>Platform Active Users</h1>
       <div class="sub">${esc(periodLabel)}</div>
     </div>
-    <div class="hero"><div class="num">${fmt(cur.users)}</div>${chip}</div>
+    <div class="hero">
+      <div class="hero-row">${chip}<div class="num">${fmt(cur.users)}</div></div>
+      ${Number.isFinite(hubs) ? `<div class="hubs"><b>${fmt(hubs)}</b>hubs from active members</div>` : ""}
+    </div>
   </div>
   ${barsSvg(bars, total)}
   ${planLabels(bars)}

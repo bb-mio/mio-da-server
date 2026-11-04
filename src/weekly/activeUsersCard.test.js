@@ -12,7 +12,7 @@ const bars = [
 const card = (over = {}) => cardHtml({ weeks, bars, other: [{ label: "Enterprise", users: 2 }, { label: "Paused", users: 7 }], total: 1790, periodLabel: "Rolling 7 days to Nov 9, 2026", ...over });
 
 test("card: hero number with a lime 'vs last week' chip; a drop turns it red with a down arrow", () => {
-  assert.match(card(), /<div class="num">1,790<\/div><div class="chip" style="background:#8ADC6D">▲ 28 vs last week<\/div>/);
+  assert.match(card(), /<div class="hero-row"><div class="chip" style="background:#8ADC6D">▲ 28 vs last week<\/div><div class="num">1,790<\/div><\/div>/);
   assert.match(card({ weeks: [{ ...weeks[0], users: 1700 }, weeks[1]] }), /background:#FF8A80">▼ 62 vs last week/);
   assert.match(card({ weeks: [{ ...weeks[0], users: 1762 }, weeks[1]] }), />No change vs last week</);
 });
@@ -40,6 +40,14 @@ test("card: a zero bar draws no column but keeps its slot; small shares read <1%
   assert.ok(h.includes("No &lt;plan&gt;") && !h.includes("No <plan>"), "labels are escaped");
   assert.match(h, /\.num \{[^}]*letter-spacing: 3px/, "the big number is spaced out");
   assert.match(h, /<div class="brand"><img src="data:image\/svg\+xml;base64,[^"]+" width="35\.1" height="24"/, "the M logo keeps a real size");
+});
+
+test("card: 'N hubs from active members' under the number, scaled down to fit; left out when unknown", () => {
+  const h = card({ hubs: 2140 });
+  assert.match(h, /<div class="num">1,790<\/div><\/div>\s*<div class="hubs"><b>2,140<\/b>hubs from active members<\/div>/);
+  assert.match(h, /\.num \{ font-size: 64px/);
+  assert.doesNotMatch(card(), /class="hubs"/);
+  assert.match(card({ hubs: 0 }), /<b>0<\/b>hubs from active members/, "zero is a real count");
 });
 
 test("card: the Other line under the chart, in Brandon's format", () => {
