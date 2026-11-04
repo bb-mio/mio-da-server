@@ -113,6 +113,28 @@ couldn't view it, say "not verified" and keep it out of the customer reply.
   "hub_id":…,"price_id":…}`. An owner testing their paywall that way will "get in free". The real test is
   the register page in a private window.
 
+### Member Directory: what members see and how they find each other (Rebecca Timmins, 2026-11-04)
+Read from the code (searchie: Pages/MemberDirectory.vue, Components/Member/Item.vue + Filters.vue,
+Pages/MemberProfile.vue, SearchService::searchHubAudiences, Data/Components/Attributes/Visibility.vue)
+after the DA invented a "Show in Directory" toggle and a "Member bios" feature:
+- **Directory card:** photo, online dot, name, moderator star, private-profile lock. "Last Seen" only
+  when the owner turns on **Show Last Seen date** (Member Directory settings). No attribute values, no
+  achievement badges on the card.
+- **Member profile page** (click a card): lists the member's answers to every attribute with **Show in
+  Profile** on, plus achievements (and activity if allowed). Hidden when the member made their profile
+  private (the owner and team still see it). This is where a business name or bio shows.
+- **Search box** ("Search by name…"): matches the name AND every TEXT attribute with Show in Profile on.
+  Typing "photography" finds members whose Business Name or Bio text mentions it.
+- **Filters button:** one filter per attribute with **Show in Filters** on; text attributes get a
+  free-text box, numbers and dates get operators; plus a Spaces filter and "Copy search URL".
+- **Owner settings, per hub:** Members → Attributes → + Add Attribute (import or create) → click the
+  attribute: Contact Profile **View & Edit / View Only**; Member Directory toggles **Show in Filters** and
+  **Show in Profile**, greyed out until the directory is on (Customize → Pages → User Management →
+  Member Directory → Settings → Enabled). There is NO "Show in Directory" toggle.
+- **No built-in bio field.** A bio or business name is a Text attribute. Never offer a separate
+  "member bios" feature.
+- **Plan:** the Member Directory and attributes need Grow or higher (help: set-up-your-member-directory).
+
 ### Hub search and content in several playlists (Amy G, 2026-10-27)
 - **Search follows visibility; segments are how content stays out of it.** A member's hub search
   shows only what that member is allowed to see: files in the hub's published playlists (Segment

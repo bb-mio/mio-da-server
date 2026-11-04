@@ -641,7 +641,7 @@ api POST /api/internal/v2/segments -H 'content-type: application/json' -d '{
 
 ### Achievements / gamification  ✅ confirmed via API
 
-Achievements are badges members earn (visible on their profile + Member Directory). Two types: **Milestone** (auto-awarded on content consumption — completing Playlists/Files, time since joining, # searches) and **Manual** (you grant it). **Creating a Milestone achievement auto-creates a linked Segment** (`achievement_id`) — the gamification→gating bridge: gate content by "has/doesn't have this badge."
+Achievements are badges members earn (visible on the member's profile page; NOT on Member Directory cards). Two types: **Milestone** (auto-awarded on content consumption — completing Playlists/Files, time since joining, # searches) and **Manual** (you grant it). **Creating a Milestone achievement auto-creates a linked Segment** (`achievement_id`) — the gamification→gating bridge: gate content by "has/doesn't have this badge."
 
 ```bash
 # List / read
@@ -697,7 +697,7 @@ api POST /api/internal/v2/audience/{id}/attributes -d '{"attributes":[{"id":<att
 ```
 - **Attribute-based segment** (gate by a member's answer) — confirmed to create: `{condition:<attrId>, operator:"equals"|"not_equals", value:<optionId>, type:"attribute_multiple"}` (scalar value; date attributes use `attribute_date`). Best with multiple-choice / true-false, not open-ended text.
 
-**Customer-facing UI** (`understand-and-create-audience-attributes`, `managing-audience-attributes`): **Members → Attributes** (or **Account Settings → Data**) → **➕ Add Attribute** → label + optional description + type (**Multiple Choice / Text / True-False**) → configure **View & Edit vs View Only**, show in **Directory**, **Required to Continue** (onboarding). Members fill during onboarding or on their **Profile** page. Build attribute segments: **Contacts → Filter and Segment → Personal Details → Attributes** (multiple-choice/true-false work best).
+**Customer-facing UI** (`understand-and-create-audience-attributes`, `managing-audience-attributes`): **Members → Attributes** (or **Account Settings → Data**) → **➕ Add Attribute** → label + optional description + type (**Multiple Choice / Text / True-False**) → click the attribute to configure **View & Edit vs View Only** and, under **Member Directory**, the two toggles **Show in Filters** and **Show in Profile** (greyed out until the Member Directory page is enabled; there is NO "Show in Directory" toggle); **Required to Continue** is set on the Onboarding page. Members fill during onboarding or on their **Profile** page. Build attribute segments: **Contacts → Filter and Segment → Personal Details → Attributes** (multiple-choice/true-false work best).
 
 ### Media / file management  ✅ confirmed via API
 
