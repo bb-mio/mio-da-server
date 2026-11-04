@@ -594,6 +594,28 @@ node ~/nova-tools/posthog-ro.mjs query "SELECT properties.\$pathname AS path, co
 - Timestamps come back with the project's US/Eastern offset. URLs are redacted for tokens (magic links, reset
   links, `?token=`). Every query is audit-logged. The key lives outside `.env`; never look for it or print it.
 
+**Replicating a creator's issue: their own session recording** (Brandon, 2026-11-04)
+```bash
+node ~/nova-tools/posthog-ro.mjs recordings <creator email> --around "2026-11-03 14:30" --window 60   # Eastern wall time
+node ~/nova-tools/posthog-ro.mjs recordings <creator email> --days 7 --limit 5                        # newest first
+```
+Each session: start/end (ET), length, clicks, the page it started on, the pages and clicks in order, and a
+**watch:** replay link. Use it when a creator reports something broken in the app ("the button did nothing",
+"my upload vanished", "it logged me out"):
+1. Find the time: their email/ticket time, or `posthog-ro person <email>` for when they were last in the app.
+2. `recordings <email> --around "<that time>"`: give the agent the **watch:** link of the closest session and
+   the page path they took (that's the reproduction: same pages, same order).
+3. Get the error from the server, not the recording: Loki for that creator around the same minute
+   (capabilities.md → "Server logs - Grafana Loki"), and the code via `github-ro`.
+Limits, say them when they matter:
+- Recordings are **visual only**: no console errors, no network requests, no JS exceptions (PostHog's capture
+  for those is off and we can't turn it on). A console-error count of 0 means nothing. The error comes from Loki.
+- You **can't watch** a replay yourself (the tool never downloads recording contents, which show the customer's
+  screen). Hand the link to the agent and say what to look for.
+- Only a **sample** of sessions is recorded, and recordings expire: "no recording" is not "they weren't there".
+  Their page views (`person`) are complete.
+- Creator app only (`app.membership.io`); hub members aren't tracked.
+
 ### GitHub source (searchie-inc) — READ-ONLY via `github-ro` ✅ deep
 Read the platform source to ground a diagnosis in the actual code — through the guarded wrapper, **never raw
 `gh`/curl with the token** (the wrapper holds the token, enforces GET-only, host-pins, and rate-limits):
