@@ -40,6 +40,7 @@ Sources are written in brackets:
 - **Inline editor:** an owner or hub admin opens a hub page and adds `?edit=1` to the URL [HUB v0.131.0, v0.132.0, MIO-3863, MIO-4925].
 - **Admin → hub:** "Open hub" / "View page" / "Preview" sign the creator into their hub as themselves [MIO-4344].
 - **Hub → Admin:** the hub header's **Manage** button signs an owner or admin back into Admin, now that the admin-side handoff pages are live [PL 1.39.0, MIO-6370].
+- **Handoff edge cases fixed:** the Hub → Admin handoff now refuses a live account that has no access to the hub's team, ignores a second **Sign out** click, and wraps a long email instead of overflowing [PL 1.40.0].
 - **Content pieces (admin v1.37.0):** piece listing, editing and featured files shipped on the Content tab, behind `content_pieces_enabled`. admin-map doesn't list this flag, so whether prod has it on isn't verified; don't promise it yet [PL 1.37.0, MIO-5956].
 
 ## 2. Connecting apps
@@ -161,6 +162,7 @@ Sources are written in brackets:
 - **Spaces and playlists:** spaces can be hidden [MIO-4711] or given explicit access grants [MIO-3235]. Playlists can be locked to "Specific people" [MIO-4947].
 - **Team admins** (not just owners) can use the admin, but money, credentials and access changes stay owner-only [MIO-4575]. Team invites go out by email [MIO-4629].
 - **Member roles in the admin:** hub → Members → a member's row menu, or **Role** in their record, sets **Admin**, **Moderator** or **Member** [MIO-6040, PL 1.29.0]. The docs say only the team owner can change roles; release 1.32.0 lets team admins set Moderator or clear a role [MIO-6081]. Banned, suspended or removed members have no role choices.
+- **Resend welcome email or send a sign-in link:** hub → Members → a member's row menu now has **Resend welcome email** and **Send sign-in link** [MIO-6289, PL 1.40.0].
 - **Warning or banning a member** isn't done in the admin. Use the member's profile in the hub ("Open profile in hub") [docs admin-members].
 - **Muted members:** a muted member now sees a muted notice when trying to comment, instead of a retry error [MIO-5070, HUB v0.144.0].
 - **Notify All for posts:** hub owners and admins can turn on Notify All when posting a discussion, so every member gets notified; it also works for scheduled posts and drafts [MIO-5905, MIO-6292, HUB v0.148.0].
@@ -169,6 +171,7 @@ Sources are written in brackets:
   - "Notify members who already qualify" only controls the backfill notifications; qualifying members get the badge either way.
 - **Members can connect an AI app** (Claude, ChatGPT or another MCP client) to their own hub access, by approving a consent screen on the hub's login [docs guides/connect-ai-apps-to-a-hub]. This is the member's own AI app, not a built-in chat.
 - **Connected apps screen:** members now get their own Connected apps screen in their hub account settings, to see and disconnect the AI apps they've approved [MIO-6090, HUB v0.147.0].
+- **Account now lists connected AI apps too:** Account shows the AI apps connected to the team (for example an MCP client used to build hubs), each with a **Disconnect** button [MIO-5264, MIO-4416, PL 1.40.0].
 - **A floating Wisdom chat bubble now shows on hub pages for the Alliance account only** [MIO-6188, HUB v0.145.0, Merged 2026-10-28]. It reopens the legacy V2 chat panel, not a new built-in AI assistant, and isn't offered to other hubs. Don't promise it to other customers.
 - **Member sign-in:** members sign in by magic link (email). Creators sign in to the admin with a password.
 
@@ -194,6 +197,7 @@ Sources are written in brackets:
 
 - **Sign In / Sign Up pages:** every hub has default Sign In and Sign Up pages [MIO-4532]. The onboarding page is editable [MIO-5017].
 - **Opening the editor:** Hub → Pages → a row's **Edit page**, and every other hub-editor entry point, now sign you in automatically, with no separate login step [MIO-6183, PL 1.36.0].
+- **Preview before first publish:** a page that has never been published can now be previewed from its draft, instead of needing a first publish before preview works [PL 1.40.0].
 - **Undo/Redo:** the editor's Undo/Redo now covers every staged change, not just the last one or two [MIO-5632, HUB v0.149.0].
 - **Page header controls:** a page can be set to hide the header search box, Sign In and Sign Up buttons [MIO-5287, HUB v0.144.0].
 - **Header visibility:** when a page's header is set to not visible (`settings.header.visibility` false), signed-out viewers see no header at all [MIO-5079, HUB v0.146.0].
