@@ -1,8 +1,10 @@
-// Weekly activity report, DM'd to Brandon: membership.io Platform Active Users (Karleigh's Monday
-// exec KPI, replacing Userpilot, which shuts off 2026-11-07) as one message with a short summary,
-// a PNG card (headline, change vs the week before, by-plan breakdown) and a CSV of every active user.
+// Weekly activity report: membership.io Platform Active Users (Karleigh's Monday exec KPI, replacing
+// Userpilot, which shuts off 2026-11-07) as one Slack message with a short summary, a PNG card
+// (headline, change vs the week before, by-plan breakdown) and a CSV of every active user. Posts to
+// ACTIVE_USERS_CHANNEL (#8-mio-success-questions since 2026-11-04, Brandon); without it, DMs Brandon.
 //
-//   node src/weekly/activeUsersReport.js          → DM it
+//   node src/weekly/activeUsersReport.js          → post it (the Monday 08:00 launchd run)
+//   node src/weekly/activeUsersReport.js --dm     → DM it to Brandon only (for tests: never the channel)
 //   node src/weekly/activeUsersReport.js --dry    → write the PNG + CSV, print their paths and the text, send nothing
 //
 // Definition (Karleigh, 2026-11-04): anyone with any activity in the app (page view, click, any
@@ -24,10 +26,28 @@ const path = require("path");
 const { execFileSync } = require("child_process");
 const { TZ, ymdInTz, ymdShift, zonedMidnightMs } = require("./dates");
 const { cardHtml, renderPng, toCsv } = require("./activeUsersCard");
+const { hubCounts, totalHubs } = require("./teamHubs");
 
 const DRY = process.argv.includes("--dry");
 const WITH_TME = process.env.ACTIVE_USERS_TME === "1";
 const DM_TARGET = process.env.ACTIVE_USERS_DM || process.env.USAGE_REPORT_DM || process.env.SUPPORT_SPY_USER_ID || "";
+
+// Counting hubs in Nova takes ~6 minutes (1,609 teams on 2026-11-04), so launchd starts the run at
+// 07:50 and the channel post waits for ACTIVE_USERS_POST_AT ("08:00", Eastern). Never waits more than
+// 30 minutes, and never on a --dm test. (Runs are Mondays, so no DST change happens that day.)
+function msUntilPostAt(postAt, now = Date.now()) {
+  if (!/^\d{2}:\d{2}$/.test(postAt || "")) return 0;
+  const [h, m] = postAt.split(":").map(Number);
+  const wait = zonedMidnightMs(ymdInTz(new Date(now))) + (h * 60 + m) * 60000 - now;
+  return wait > 0 && wait <= 30 * 60000 ? wait : 0;
+}
+
+// Where the report goes: the team channel, or Brandon's DM for a --dm test (or if no channel is set).
+function resolveTarget({ channel = process.env.ACTIVE_USERS_CHANNEL || "", dm = DM_TARGET, forceDm = process.argv.includes("--dm") } = {}) {
+  if (channel && !forceDm) return { kind: "channel", id: channel };
+  if (dm) return { kind: "dm", id: dm };
+  return null;
+}
 const POSTHOG_RO = path.join(os.userInfo().homedir, "nova-tools", "posthog-ro.mjs");
 const MIO_PROJECT = "47673";
 const TME_PROJECT = "49811";
@@ -151,11 +171,12 @@ function fetchTme(anchorSec) {
   return { visitors: { cur: Number(v[0]), prev: Number(v[1]) }, events, sites };
 }
 
-function mioSection(weeks, plans) {
+function mioSection(weeks, plans, hubs) {
   const [cur, prev, ...older] = weeks;
   const lines = ["*Membership.io: Platform Active Users*"];
   const change = prev ? ` (${signed(cur.users - prev.users)} vs the week before)` : "";
   lines.push(`*${fmt(cur.users)}* unique users active in the app${change}`);
+  if (hubs && !hubs.error) lines.push(`*${fmt(hubs.total)}* hubs from active members`);
   if (prev) lines.push(`Prior weeks: ${[prev, ...older].map((w) => `week of ${day(w.from)}: ${fmt(w.users)}`).join(" · ")}`);
   if (plans && plans.error) {
     lines.push(`_By plan: couldn't load (${plans.error})_`);
@@ -195,32 +216,49 @@ function tmeSection(tme) {
 }
 
 // The full text report (the fallback when the image can't be made). tme = null leaves TME out.
-function buildReport({ weeks, plans, tme }) {
+function buildReport({ weeks, plans, tme, hubs }) {
   const lines = [`*${weekLabel(weeks)}*`, ""];
-  lines.push(...mioSection(weeks, plans), "");
+  lines.push(...mioSection(weeks, plans, hubs), "");
+  const hn = hubsNote(hubs);
+  if (hn) lines.push(hn, "");
   if (tme) lines.push(...tmeSection(tme), "");
   lines.push("_Source: PostHog. Membership.io counts logged-in users with any page view, click or tracked event on app.membership.io, each once, under their latest plan that week._");
   return lines.join("\n");
 }
 
+// Only speaks when the hub count is missing or partial, so the total is never read as complete when it isn't.
+function hubsNote(hubs) {
+  if (!hubs) return "";
+  if (hubs.error) return `_Hub counts unavailable this week: ${hubs.error}_`;
+  if (hubs.failed) return `_${fmt(hubs.failed)} team${hubs.failed === 1 ? "'s" : "s'"} hub counts couldn't be read from Nova, so the hubs total leaves them out._`;
+  return "";
+}
+
 // The comment above the attached card + CSV (Slack mrkdwn). csvError = why there's no CSV, if so.
-function summaryComment({ weeks, tme, csvError }) {
+function summaryComment({ weeks, tme, csvError, hubs }) {
   const [cur, prev] = weeks;
   const change = prev ? ` (${signed(cur.users - prev.users)} vs the week before)` : "";
   const lines = [`*${weekLabel(weeks)}*`, `*Platform Active Users:* *${fmt(cur.users)}*${change}`];
-  lines.push(csvError ? `_No CSV this week: ${csvError}_` : "The CSV lists every active user with their plan and activity for the week.");
+  lines.push(csvError ? `_No CSV this week: ${csvError}_` : "The CSV lists every active user with their plan, hubs and activity for the week.");
+  const hn = hubsNote(hubs);
+  if (hn) lines.push(hn);
   if (tme) lines.push("", ...tmeSection(tme));
   return lines.join("\n");
 }
 
 // The CSV: one row per active user, plan grouped exactly like the chart. HogQL reserves
-// `team_id`, so posthog-ro returns that column as mio_team_id.
-const CSV_HEADER = ["email", "name", "plan", "plan_group", "team_id", "first_active", "last_active", "active_days", "events", "pageviews"];
+// `team_id`, so posthog-ro returns that column as mio_team_id. `hubs` = hubs in that user's current
+// team (teammates show the same number; the image's total counts each team once).
+const CSV_HEADER = ["email", "name", "plan", "plan_group", "team_id", "hubs", "first_active", "last_active", "active_days", "events", "pageviews"];
 const CSV_SOURCE = { team_id: "mio_team_id" };
-function usersCsv(users) {
+function usersCsv(users, hubsByTeam = new Map()) {
   const idx = Object.fromEntries(users.columns.map((c, i) => [c, i]));
-  const rows = users.rows.map((r) => CSV_HEADER.map((h) => (h === "plan_group" ? planGroup(r[idx.plan]) : r[idx[CSV_SOURCE[h] || h]])));
-  return toCsv(CSV_HEADER, rows);
+  const cell = (r, h) => {
+    if (h === "plan_group") return planGroup(r[idx.plan]);
+    if (h === "hubs") return hubsByTeam.get(String(r[idx.mio_team_id] ?? "")) ?? "";
+    return r[idx[CSV_SOURCE[h] || h]];
+  };
+  return toCsv(CSV_HEADER, users.rows.map((r) => CSV_HEADER.map((h) => cell(r, h))));
 }
 
 async function main() {
@@ -237,6 +275,18 @@ async function main() {
   }
   const tme = WITH_TME ? attempt("tme", () => fetchTme(anchorSec)) : null;
 
+  // Hubs from active members: each active user's current team, counted once, read from Nova.
+  let hubs;
+  if (users.error) {
+    hubs = { error: "no user list to take teams from" };
+  } else {
+    const t0 = Date.now();
+    const teamCol = users.columns.indexOf("mio_team_id");
+    const r = await hubCounts(users.rows.map((row) => row[teamCol])).catch((e) => ({ counts: new Map(), error: e.message }));
+    hubs = r.error ? { error: r.error } : { counts: r.counts, total: totalHubs(r.counts), failed: r.failed };
+    console.log(`${new Date().toISOString()} hubs: ${r.error ? `unavailable (${r.error})` : `${hubs.total} across ${r.counts.size} teams, ${r.failed} failed`} in ${Math.round((Date.now() - t0) / 1000)}s`);
+  }
+
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "active-users-"));
   const stamp = ymd(weeks[0].from); // the week's Sunday
   const label = weekLabel(weeks);
@@ -245,7 +295,7 @@ async function main() {
     try {
       const png = path.join(outDir, `platform-active-users-week-of-${stamp}.png`);
       const { bars, other, total } = groupPlans(plans);
-      const html = cardHtml({ weeks, bars, other, total, periodLabel: `${label}, ${ymd(weeks[0].from).slice(0, 4)}` });
+      const html = cardHtml({ weeks, bars, other, total, hubs: hubs.error ? undefined : hubs.total, periodLabel: `${label}, ${ymd(weeks[0].from).slice(0, 4)}` });
       const { brandFont } = await renderPng(html, png);
       if (!brandFont) console.error(`${new Date().toISOString()} card: Circular XX didn't load from membership.io (renamed on a deploy?), used the system sans`);
       files.push({ path: png, title: `Platform Active Users, ${label}` });
@@ -255,26 +305,34 @@ async function main() {
   }
   if (!users.error) {
     const csv = path.join(outDir, `active-users-week-of-${stamp}.csv`);
-    fs.writeFileSync(csv, usersCsv(users));
+    fs.writeFileSync(csv, usersCsv(users, hubs.counts));
     files.push({ path: csv, title: `Active users, ${label} (${fmt(users.rows.length)} rows)` });
   }
   const hasCard = files.some((f) => f.path.endsWith(".png"));
-  const text = hasCard ? summaryComment({ weeks, tme, csvError: users.error }) : buildReport({ weeks, plans, tme });
+  const text = hasCard ? summaryComment({ weeks, tme, csvError: users.error, hubs }) : buildReport({ weeks, plans, tme, hubs });
 
-  if (DRY || !DM_TARGET) {
-    if (!DM_TARGET && !DRY) console.log("(no ACTIVE_USERS_DM / USAGE_REPORT_DM / SUPPORT_SPY_USER_ID set, printing instead of sending)");
+  const target = resolveTarget();
+  if (DRY || !target) {
+    if (!target && !DRY) console.log("(no ACTIVE_USERS_CHANNEL or DM target set, printing instead of sending)");
+    if (target) console.log(`(would post to ${target.kind} ${target.id})`);
     console.log(text);
     for (const f of files) console.log(`FILE ${f.path}`);
     if (users.error) console.log(`(no CSV: ${users.error})`);
+    fs.rmSync(outDir, { recursive: true, force: true }); // the CSV holds customer emails
     return;
   }
 
   try {
+    if (target.kind === "channel") {
+      const wait = msUntilPostAt(process.env.ACTIVE_USERS_POST_AT);
+      if (wait) { console.log(`${new Date().toISOString()} ready; holding ${Math.round(wait / 1000)}s for ${process.env.ACTIVE_USERS_POST_AT}`); await new Promise((r) => setTimeout(r, wait)); }
+    }
     const { WebClient } = require("@slack/web-api");
     const web = new WebClient(process.env.SLACK_BOT_TOKEN);
-    const conv = await web.conversations.open({ users: DM_TARGET });
+    // A channel post needs the bot to be a member (no chat:write.public scope); a DM needs one opened.
+    const channelId = target.kind === "channel" ? target.id : (await web.conversations.open({ users: target.id })).channel.id;
     const upload = (list, comment) => web.files.uploadV2({
-      channel_id: conv.channel.id,
+      channel_id: channelId,
       initial_comment: comment,
       file_uploads: list.map((f) => ({ file: fs.createReadStream(f.path), filename: path.basename(f.path), title: f.title })),
     });
@@ -282,10 +340,10 @@ async function main() {
       await upload(files, text);
     } else {
       // No card: the full text report, then the CSV (if any) underneath.
-      await web.chat.postMessage({ channel: conv.channel.id, text: `Weekly activity report: ${fmt(weeks[0].users)} Platform Active Users`, blocks: [{ type: "markdown", text }] });
+      await web.chat.postMessage({ channel: channelId, text: `Weekly activity report: ${fmt(weeks[0].users)} Platform Active Users`, blocks: [{ type: "markdown", text }] });
       if (files.length) await upload(files, undefined);
     }
-    console.log(`${new Date().toISOString()} sent activity report to ${DM_TARGET} (mio ${weeks[0].users}, card ${hasCard ? "yes" : "no"}, csv ${users.error ? "no" : users.rows.length}${tme ? `, TME ${tme.error ? "failed" : tme.visitors.cur}` : ""})`);
+    console.log(`${new Date().toISOString()} sent activity report to ${target.kind} ${target.id} (mio ${weeks[0].users}, hubs ${hubs.error ? "no" : hubs.total}, card ${hasCard ? "yes" : "no"}, csv ${users.error ? "no" : users.rows.length}${tme ? `, TME ${tme.error ? "failed" : tme.visitors.cur}` : ""})`);
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true }); // the CSV holds customer emails: don't leave it in /tmp
   }
@@ -295,4 +353,4 @@ if (require.main === module) {
   main().catch((e) => { console.error(`${new Date().toISOString()} activity report failed:`, e.message); process.exitCode = 1; });
 }
 
-module.exports = { buildReport, summaryComment, planGroup, groupPlans, PLAN_GROUPS, tmeQueries, usersCsv, weekAnchorMs, weekLabel };
+module.exports = { buildReport, summaryComment, planGroup, groupPlans, PLAN_GROUPS, tmeQueries, usersCsv, weekAnchorMs, weekLabel, resolveTarget, msUntilPostAt };

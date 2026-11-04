@@ -1,6 +1,22 @@
 const test = require("node:test");
 const assert = require("node:assert");
-const { buildReport, summaryComment, planGroup, groupPlans, PLAN_GROUPS, tmeQueries, usersCsv, weekAnchorMs, weekLabel } = require("./activeUsersReport");
+const { buildReport, summaryComment, planGroup, groupPlans, PLAN_GROUPS, tmeQueries, usersCsv, weekAnchorMs, weekLabel, resolveTarget, msUntilPostAt } = require("./activeUsersReport");
+
+test("post time: a run that finishes early holds until 08:00 Eastern; late, unset or far-off never waits", () => {
+  const at = (iso) => Date.parse(iso);
+  // Monday Nov 9: ready at 07:56:30 EST (12:56:30Z) → wait 3.5 minutes for 08:00 EST (13:00Z)
+  assert.equal(msUntilPostAt("08:00", at("2026-11-09T12:56:30Z")), 210000);
+  assert.equal(msUntilPostAt("08:00", at("2026-11-09T13:02:00Z")), 0, "already past 8:00 → post now");
+  assert.equal(msUntilPostAt("", at("2026-11-09T12:56:30Z")), 0, "no POST_AT → post now");
+  assert.equal(msUntilPostAt("08:00", at("2026-11-09T10:00:00Z")), 0, "more than 30 min early (a manual run) → don't sit and wait");
+});
+
+test("target: the team channel by default; --dm sends only to Brandon; DM when no channel is set", () => {
+  assert.deepEqual(resolveTarget({ channel: "C075KKQHSHW", dm: "U07EHN238HZ", forceDm: false }), { kind: "channel", id: "C075KKQHSHW" });
+  assert.deepEqual(resolveTarget({ channel: "C075KKQHSHW", dm: "U07EHN238HZ", forceDm: true }), { kind: "dm", id: "U07EHN238HZ" });
+  assert.deepEqual(resolveTarget({ channel: "", dm: "U07EHN238HZ", forceDm: false }), { kind: "dm", id: "U07EHN238HZ" });
+  assert.equal(resolveTarget({ channel: "", dm: "", forceDm: false }), null);
+});
 
 test("week window: the last completed Sunday-to-Saturday week in Eastern time", () => {
   const iso = (ms) => new Date(ms).toISOString();
@@ -115,18 +131,30 @@ test("summary comment above the card: number, change, paste line, CSV note", () 
   assert.doesNotMatch(noCsv, /The CSV lists/);
 });
 
-test("CSV: one row per user, plan grouped like the chart, quoted where needed", () => {
+test("hubs: silent when complete, says so when missing or partial (message and text fallback)", () => {
+  const ok = { total: 2140, failed: 0, counts: new Map() };
+  assert.doesNotMatch(summaryComment({ weeks, tme: null, hubs: ok }), /hub counts/i);
+  assert.match(summaryComment({ weeks, tme: null, hubs: { error: "100 of 100 team lookups failed (Session lapsed)" } }), /_Hub counts unavailable this week: 100 of 100 team lookups failed \(Session lapsed\)_/);
+  assert.match(summaryComment({ weeks, tme: null, hubs: { ...ok, failed: 3 } }), /_3 teams' hub counts couldn't be read from Nova, so the hubs total leaves them out\._/);
+  assert.match(buildReport({ weeks, plans, tme: null, hubs: ok }), /\*2,140\* hubs from active members/);
+  assert.doesNotMatch(buildReport({ weeks, plans, tme: null, hubs: { error: "x" } }), /hubs from active members/);
+});
+
+test("CSV: one row per user, plan grouped like the chart, hubs of their team, quoted where needed", () => {
   const users = {
     columns: ["email", "name", "plan", "mio_team_id", "first_active", "last_active", "active_days", "events", "pageviews"],
     rows: [
       ["a@x.com", "Smith, Jo", "bf-grow-2025", 12, "2026-11-03T09:00:00-05:00", "2026-11-04T10:00:00-05:00", 2, 40, 30],
       ["b@y.com", 'Al "Bud"', "may-2023-pro", 13, "2026-11-04T08:00:00-05:00", "2026-11-04T08:05:00-05:00", 1, 3, 2],
+      ["c@z.com", "No Team", "", null, "2026-11-04T08:00:00-05:00", "2026-11-04T08:01:00-05:00", 1, 2, 1],
     ],
   };
-  const lines = usersCsv(users).trim().split("\n");
-  assert.equal(lines[0], "email,name,plan,plan_group,team_id,first_active,last_active,active_days,events,pageviews");
-  assert.equal(lines[1], 'a@x.com,"Smith, Jo",bf-grow-2025,Grow,12,2026-11-03T09:00:00-05:00,2026-11-04T10:00:00-05:00,2,40,30');
-  assert.equal(lines[2], 'b@y.com,"Al ""Bud""",may-2023-pro,Pro,13,2026-11-04T08:00:00-05:00,2026-11-04T08:05:00-05:00,1,3,2');
+  const lines = usersCsv(users, new Map([["12", 3], ["13", 0]])).trim().split("\n");
+  assert.equal(lines[0], "email,name,plan,plan_group,team_id,hubs,first_active,last_active,active_days,events,pageviews");
+  assert.equal(lines[1], 'a@x.com,"Smith, Jo",bf-grow-2025,Grow,12,3,2026-11-03T09:00:00-05:00,2026-11-04T10:00:00-05:00,2,40,30');
+  assert.equal(lines[2], 'b@y.com,"Al ""Bud""",may-2023-pro,Pro,13,0,2026-11-04T08:00:00-05:00,2026-11-04T08:05:00-05:00,1,3,2', "zero hubs stays 0, not blank");
+  assert.equal(lines[3], "c@z.com,No Team,,No plan,,,2026-11-04T08:00:00-05:00,2026-11-04T08:01:00-05:00,1,2,1", "no team, no hubs");
+  assert.match(usersCsv(users).split("\n")[1], /,12,,2026/, "no Nova counts → hubs left blank");
 });
 
 test("TME queries: bounded to the window, preview hosts excluded, no em dashes in any message", () => {
