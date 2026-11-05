@@ -59,9 +59,9 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Desktop and mobile section visibility | Section visibility setting | same | Mobile or desktop visibility, switching at the 660px hub breakpoint | [releases] |
 | Section animations (Animate On Scroll) | Platform AOS on sections | moved | Editor: per-section entrance animation setting, authored by the creator (not automatic like V2's platform AOS) | MIO-3344 |
 | Personalisation tokens ({{ first_name }}) | Text and button tokens | partial | Become {{viewer.first_name}}; work in headlines, text and buttons, not in page titles, menu labels or emails | [v3-facts] |
-| Embed code blocks and iframes | Embed-code block; iframes (Grow+) | partial | Only allowlisted iframe hosts work; eng adds new hosts (tockify.com added 10-15) | [migration] |
+| Embed code blocks and iframes | Embed-code block; iframes (Grow+) | partial | Only allowlisted iframe hosts work; a new embed node kind in the editor adds chat widgets, calendars and maps | [HUB v0.151.0] |
 | Custom CSS | Theme → Custom CSS (Scale) | partial | No admin field; set via API or MCP; V2 CSS doesn't carry and is rewritten by hand | [migration] |
-| Colours, fonts, logo, light/dark | Hub theme (Customize) | same | Hub editor appearance panel; branding image edits stay a draft until Publish; carried by migration (very light primaries get a dark-mode lock) | MIO-4071, MIO-4289 |
+| Colours, fonts, logo, light/dark | Hub theme (Customize) | same | Hub editor appearance panel; branding image edits stay a draft until Publish; a node can override the logo to Auto, Light or Dark; carried by migration (very light primaries get a dark-mode lock) | MIO-4071, MIO-4289, MIO-6174 |
 | Navigation menus | Header and footer menu | same | Editor nav panel, icons from the icon grid; carried by migration | [migration] |
 | Hub templates | Standard (Grow+) and premium (Scale) templates; Copy Template URL | partial | New hubs can start from the starter template where enabled; no template picker in the admin | [docs] |
 | Login and register pages | System login and register pages | same | Default Sign In and Sign Up pages with an editable brand panel | MIO-4532 |
@@ -182,7 +182,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | V2 feature | Where it was in V2 | V3 status | Where it is in V3 | Ticket |
 |---|---|---|---|---|
 | Team accounts | Team accounts (1, 5 or 10 by plan) | moved | Account → Team; invite teammates by email | MIO-4629 |
-| Team admin access | Team account roles | partial | Team admins use the admin; money, credentials and access changes stay owner-only | MIO-4575 |
+| Team admin access | Team account roles | partial | Team admins can open the hub, edit pages and customize; money, credentials and access changes stay owner-only, with refusal messages naming the reason | MIO-4575, MIO-6074 |
 | Creator plan billing | Chargebee plan (Start, Grow, Scale) | moved | Account → Billing (your Membership.io plan) | [admin-map] |
 | Multiple hubs | Hubs list (1, 3 or 10 by plan) | moved | Dashboard lists the hubs; there is no All hubs page | MIO-5459 |
 | Hub preview as owner | Hub Preview | same | Hub → Preview, Open hub and View page sign the owner into the hub | MIO-4344 |

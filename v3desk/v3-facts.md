@@ -37,10 +37,12 @@ Sources are written in brackets:
 - **Behind switches that are OFF in prod (don't promise them):** hub Forms on the Email page (`emailForms`), the form-submitted automation trigger and "Notify the team" step (`formAutomations`), and contact form history (`contactFormRecord`) [PL 1.29.0 to 1.32.0, MIO-5737; code 10-27].
 - **Admin sign-up:** public sign-up is closed unless switched on (`VITE_SIGNUP_ENABLED`, MIO-5684, PL 1.25.1). Creators get accounts from us; check https://app.member.dev/register before saying otherwise. Google sign-in is hidden on the admin login page [PL 1.26.0].
 - **Admin status:** an "alpha preview". Know these limits [S 10-22 scrum].
+- **Session expiry keeps your work:** if an admin session expires mid-edit, the page and unsaved work stay in place instead of being lost, and a write that lands right as the session expires is held and replayed once the same person signs back in [MIO-5807, PL 1.41.0].
 - **Inline editor:** an owner or hub admin opens a hub page and adds `?edit=1` to the URL [HUB v0.131.0, v0.132.0, MIO-3863, MIO-4925].
 - **Admin → hub:** "Open hub" / "View page" / "Preview" sign the creator into their hub as themselves [MIO-4344].
 - **Hub → Admin:** the hub header's **Manage** button signs an owner or admin back into Admin, now that the admin-side handoff pages are live [PL 1.39.0, MIO-6370].
 - **Handoff edge cases fixed:** the Hub → Admin handoff now refuses a live account that has no access to the hub's team, ignores a second **Sign out** click, and wraps a long email instead of overflowing [PL 1.40.0].
+- **Manage works without an Admin cookie, and on phones:** opening Manage signs the hub owner straight into Admin even with no existing Admin session cookie; the desktop account dropdown shows Manage down to 660px wide, and phone account sheets now get their own Manage row for owners and admins [HUB v0.151.0, MIO-6371].
 - **Content pieces (admin v1.37.0):** piece listing, editing and featured files shipped on the Content tab, behind `content_pieces_enabled`. admin-map doesn't list this flag, so whether prod has it on isn't verified; don't promise it yet [PL 1.37.0, MIO-5956].
 
 ## 2. Connecting apps
@@ -160,7 +162,7 @@ Sources are written in brackets:
   - can see attachments on public posts [MIO-5427]
   - a private hub now shows its own login page instead of the wrong screen [MIO-4440, HUB v0.146.0]
 - **Spaces and playlists:** spaces can be hidden [MIO-4711] or given explicit access grants [MIO-3235]. Playlists can be locked to "Specific people" [MIO-4947].
-- **Team admins** (not just owners) can use the admin, but money, credentials and access changes stay owner-only [MIO-4575]. Team invites go out by email [MIO-4629].
+- **Team admins** (not just owners) can use the admin: open the hub, edit pages and customize, with refusal messages now naming the real reason when something's owner-only. Money, credentials and access changes stay owner-only [MIO-4575, MIO-6074, PL 1.41.0]. Team invites go out by email [MIO-4629].
 - **Member roles in the admin:** hub → Members → a member's row menu, or **Role** in their record, sets **Admin**, **Moderator** or **Member** [MIO-6040, PL 1.29.0]. The docs say only the team owner can change roles; release 1.32.0 lets team admins set Moderator or clear a role [MIO-6081]. Banned, suspended or removed members have no role choices.
 - **Resend welcome email or send a sign-in link:** hub → Members → a member's row menu now has **Resend welcome email** and **Send sign-in link** [MIO-6289, PL 1.40.0].
 - **Warning or banning a member** isn't done in the admin. Use the member's profile in the hub ("Open profile in hub") [docs admin-members].
@@ -205,6 +207,8 @@ Sources are written in brackets:
 - **Countdown blocks:** the editor has a Countdown section with a Deadline control [HUB v0.144.0].
 - **Entrance animations:** the editor can set an authored entrance animation per section, rendered on the live page. This is authored by the creator, not automatic like V2's platform AOS [MIO-3344, HUB v0.150.0].
 - **Button scroll-to-section:** an editor button can now target a section on the same page, scrolling to it instead of navigating away [HUB v0.150.0].
+- **Per-node logo version:** an editor node can override the hub logo to Auto, Light or Dark instead of always inheriting the hub-wide theme logo [HUB v0.151.0, MIO-6174].
+- **Embed node kind:** the editor has a new embed node for chat widgets, calendars and maps, alongside the existing allowlisted iframe embed block [HUB v0.151.0].
 - **Contact form blocks:** the editor can add a contact form section to a hub page, and visitors can submit it [HUB v0.147.0]. Submissions aren't visible in the admin yet: the Forms tab, contact-form history and the notify-the-team automation step are still off in prod (`emailForms`, `contactFormRecord`, `formAutomations`) [PL 1.29.0 to 1.32.0, MIO-5737].
 - **Deleting pages:** a deleted page goes to trash for 30 days and can be restored.
 - **Personal greetings:** text like `{{viewer.first_name|friend}}` personalises headlines, text and buttons. These tokens don't work in page titles, menu labels or emails yet.
