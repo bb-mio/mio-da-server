@@ -111,3 +111,20 @@ test("a queued run can be cancelled: it never starts and the ones behind it move
   await settle();
   assert.deepEqual(started, ["a", "c"]);
 });
+
+test("background jobs wait behind foreground ones and leave a slot free", async () => {
+  const pool = createPool({ max: 3 });
+  const started = [];
+  const bg = ["b1", "b2", "b3"].map((n) => job(n, started));
+  bg.forEach((j, i) => pool.schedule(false, j.start, null, `bg${i}`, { background: true }));
+  await settle();
+  assert.deepEqual(started, ["b1", "b2"], "two background runs, the third slot kept for people");
+  const fg = job("f1", started);
+  pool.schedule(false, fg.start, null, "fg");
+  await settle();
+  assert.deepEqual(started, ["b1", "b2", "f1"], "a person's run takes the free slot at once");
+  bg[0].finish(); await settle();
+  assert.deepEqual(started, ["b1", "b2", "f1"], "b3 waits: 2 running would leave no free slot");
+  fg.finish(); await settle();
+  assert.deepEqual(started, ["b1", "b2", "f1", "b3"]);
+});

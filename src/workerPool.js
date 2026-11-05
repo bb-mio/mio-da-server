@@ -35,8 +35,13 @@ function createPool({ max = 3, note = async () => {}, log = () => {} } = {}) {
   }
 
   function pump() {
+    // People first: a background (automatic) job starts only when no foreground job is waiting,
+    // and only while it leaves one slot free (after-hours auto DA, 2026-11-05).
+    const fgWaiting = () => queue.some((j) => !j.background);
     for (let i = 0; i < queue.length && active < max; i++) {
-      if (queue[i].isBuild && builds >= 1) continue;
+      const j = queue[i];
+      if (j.isBuild && builds >= 1) continue;
+      if (j.background && (fgWaiting() || active >= max - 1)) continue;
       const job = queue.splice(i, 1)[0]; i--;
       active++; if (job.isBuild) builds++;
       const finish = () => { active--; if (job.isBuild) builds--; pump(); };
@@ -52,9 +57,10 @@ function createPool({ max = 3, note = async () => {}, log = () => {} } = {}) {
 
   // note: { channel, ts, base } for the request's message, or null when there is none
   // (automatic drafts, ephemeral replies). key: the run's id, so a queued run can be cancelled.
-  function schedule(isBuild, start, noteRef = null, key = null) {
+  // background: an after-hours automatic run, which waits behind people's runs (see pump).
+  function schedule(isBuild, start, noteRef = null, key = null, { background = false } = {}) {
     return new Promise((resolve) => {
-      const job = { isBuild, note: noteRef && noteRef.channel && noteRef.ts && noteRef.base ? noteRef : null, shown: null, key, resolve };
+      const job = { isBuild, background, note: noteRef && noteRef.channel && noteRef.ts && noteRef.base ? noteRef : null, shown: null, key, resolve };
       job.start = (done) => start(() => { done(); resolve(); });
       queue.push(job);
       pump();
@@ -74,13 +80,21 @@ function createPool({ max = 3, note = async () => {}, log = () => {} } = {}) {
     return true;
   }
 
+  // Drop every WAITING background job (shift start). Returns how many were dropped.
+  function dropBackground() {
+    let n = 0;
+    for (let i = queue.length - 1; i >= 0; i--) if (queue[i].background) { queue.splice(i, 1)[0].resolve(); n++; }
+    if (n) refresh();
+    return n;
+  }
+
   // Resolve once nothing is running or queued (shutdown drain).
   const drain = () => new Promise((resolve) => {
     (function check() { return active === 0 && queue.length === 0 ? resolve() : setTimeout(check, 200); })();
   });
 
   const stats = () => ({ active, queued: queue.length, max });
-  return { schedule, cancel, drain, stats };
+  return { schedule, cancel, dropBackground, drain, stats };
 }
 
 module.exports = { createPool, ordinal };
