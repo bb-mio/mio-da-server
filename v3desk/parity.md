@@ -36,8 +36,8 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 
 | V2 feature | Where it was in V2 | V3 status | Where it is in V3 | Ticket |
 |---|---|---|---|---|
-| Zoom recordings import | Connected apps → Zoom | same | Apps → Zoom (or Account → Integrations) → Import, up to 50 per import; never connect one Zoom user on V2 and V3 at once | MIO-5337 |
-| Zoom auto-import into playlists | Zoom auto-sync with folder → playlist (Grow+) | same | Account → Integrations → Zoom card → **Automatic import** switch (new connections start off) and **Edit playlists** (up to 10); not on the Apps sheet | MIO-5966 |
+| Zoom recordings import | Connected apps → Zoom | same | Apps → Zoom → Import, up to 50 per import; never connect one Zoom user on V2 and V3 at once | MIO-5337 |
+| Zoom auto-import into playlists | Zoom auto-sync with folder → playlist (Grow+) | same | Apps → your Zoom account → **Automatic import** switch (new connections start off) and **Edit playlists** (up to 10); Account → Integrations was removed as a duplicate page | MIO-5966, MIO-6677 |
 | Zoom connection at the move | Connected apps → Zoom | moved | Eng copies the V2 Zoom connection at cut-over, so the owner doesn't reconnect | MIO-5780 |
 | Podcast RSS import | Connected apps → podcasts | same | Apps → Podcast: checks hourly; more than 10 new episodes in one check pauses the feed | MIO-5134 |
 | Google Drive import | Connected apps → Google Drive | unclear | Apps shows Drive only when the backend offers it; prod availability not verified | MIO-4896 |

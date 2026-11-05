@@ -26,7 +26,6 @@ Sources are written in brackets:
   - Team
   - Profile & security
   - Payment accounts: the Stripe account every hub pays into
-  - Integrations: the Zoom card (each account's **Automatic import** switch and **Edit playlists**, which the Apps sheet doesn't have) and the podcast card
   - Developer tools: API keys, webhook endpoints, external login, verified domains, OAuth clients
   - Billing: a placeholder ("Billing isn't in the API yet"); no plan, seats or invoices are shown [PL 68cc8162f]
   - [code 10-27]
@@ -45,11 +44,11 @@ Sources are written in brackets:
 
 ## 2. Connecting apps
 
-**Where:** the **Apps** page in the left rail (new 10-27) lists Zoom, Podcast and, when it's offered, Google Drive. Each app opens a sheet to connect, manage and **Import** [code 10-27, MIO-5252]. Account → Integrations still has the Zoom card.
+**Where:** the **Apps** page in the left rail (new 10-27) lists Zoom, Podcast and, when it's offered, Google Drive. Each app opens a sheet to connect, manage and **Import** [code 10-27, MIO-5252]. Account → Integrations was removed as a duplicate page; Zoom and podcast controls now live only on Apps [MIO-6677, PL 1.42.1].
 
 ### Zoom ✅ live in prod
 
-- **Where:** Apps → Zoom (or Account → Integrations) → Connect.
+- **Where:** Apps → Zoom → Connect.
   - Owner only. The team needs at least one hub.
   - More than one Zoom account can be connected, and each one has Reconnect.
   - [PL 1.19.0, MIO-5337; S 10-16 Claudiu: connect, browse, import, search, auto-import and disconnect all passed on prod]
@@ -57,14 +56,14 @@ Sources are written in brackets:
 - **What comes in:** the connected user's cloud recordings, one MP4 per meeting. Zoom's own transcript files are NOT imported; V3 transcribes the video itself, which is on by default.
 - **Manual import:** Apps → your Zoom account → **Import recordings** → **Last 7 days** or **Last 30 days** → tick up to 50 per import [PL 68cc8162f].
 - **Auto-import (per connection since 10-26/27):**
-  - Each Zoom connection has its own **Automatic import** switch, in **Account → Integrations** → Zoom card (not on the Apps sheet). Owner only; others see it disabled. When on, it shows "since <date>" [MIO-5966 Deployed 10-26; admin MIO-6052, PL 1.34.0].
+  - Each Zoom connection has its own **Automatic import** switch, on its Zoom card under Apps → **Your apps** (Account → Integrations was removed as a duplicate page [MIO-6677, PL 1.42.1]). Owner only; others see it disabled. When on, it shows "since <date>" [MIO-5966 Deployed 10-26; admin MIO-6052, PL 1.34.0].
   - **New connections start with auto-import OFF.** Connections that already existed before the switch stayed ON. The V2 hand-off copies the team's V2 setting [MIO-5966].
   - **Target playlists:** each connection can send new recordings into up to 10 of the team's playlists, in order. Without targets they land in the team **Library** only [MIO-5967 Deployed 10-26; MIO-6052].
   - New recordings arrive about 5 to 10 minutes after Zoom finishes them. V3 checks Zoom every 5 minutes, because Zoom's webhooks never arrived [MIO-5336, S 10-21].
   - It looks back 2 days, and only takes recordings that started after the connection was made.
   - A recording deleted in V3 never comes back on its own; manual import still works.
   - Files now keep the Zoom meeting's start time as the recorded date, not import time (MIO-5965, Deployed 2026-10-26). Check the admin to confirm dates show correctly.
-  - Auto-import pauses when storage is full; the Integrations card says so [MIO-5167].
+  - Auto-import pauses when storage is full; the Zoom card on Apps says so [MIO-5167].
   - The download limit is 5 GB per recording.
 - **Moving from V2:** engineering can copy a team's V2 Zoom connection at cut-over, so the owner doesn't reconnect [MIO-5780, on prod 10-22]. It's run per team by an operator, not automatically.
 - **🛑 Never connect the same Zoom user in V2 and V3 at the same time.** Zoom keeps one login per Zoom user. The other side silently stops working at its next refresh (on V2, with no error) [S 10-20 Claudiu].

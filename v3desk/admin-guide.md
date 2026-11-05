@@ -1,18 +1,18 @@
 # V3 admin guide (app.member.dev)
 
-Built from the production admin source (Searchie-Inc/mio-platform @ 68cc8162f, Admin v1.42.0) on 2026-11-05.
+Built from the production admin source (Searchie-Inc/mio-platform @ 82e19edae, Admin v1.42.1) on 2026-11-05.
 Bold text is the exact on-screen label; → separates clicks; `{hubId}` paths are inside a hub (Dashboard → a hub card).
 If generated/admin-map.md or generated/releases.md is newer and disagrees with a line here, they win.
 "Owner only" marks controls only the team owner can use. Team admins can open the hub, edit pages and customize.
 Sequence delivery is held in prod: controls that start sequence emails are disabled with "Sequence delivery is temporarily unavailable. You can keep managing drafts."
 
 ## Dashboard (`/`)
-- **What's here:** greeting, **Connect an AI assistant** card, **Needs you** (open alerts) beside **Team**, then **Your hubs** with a **List**/**Cards** switch and **New hub**. A team with no hubs sees **Start your first hub** instead.
+- **What's here:** greeting, **Connect an AI assistant** card, then **Your hubs** with a **List**/**Cards** switch and **New hub**. A team with no hubs sees **Start your first hub** instead.
 - **Create a hub:** Dashboard → **New hub** → **Hub name** (the slug fills in) → **Create hub**. The new hub opens on its Home.
 - **Start the first hub from a template:** with no hubs yet, Dashboard → **Start your first hub** → **Blank hub** or a template card (only templates the backend offers) → name it → **Create hub**.
 - **Open a hub's admin:** Dashboard → **Your hubs** → click the hub card, or the **Hubs** row at the top of the rail → pick the hub. There is no All hubs page; **See all hubs** goes back to the Dashboard.
 - **Open a hub as members see it:** Dashboard → the eye button on a hub card (**Open as members see it**) opens the live hub in a new tab, signed in as you.
-- **See every alert:** Dashboard → **Needs you** → **See all** opens **Notifications** (failed payments, reports and domain problems).
+- **See every alert:** rail → **Notifications** (failed payments, reports and domain problems). The Dashboard's **Needs you** and **Team** sections were removed [MIO-6675, PL 1.42.1].
 - **Connect Claude, ChatGPT or Grok:** Dashboard → **Connect an AI assistant** → pick the assistant tab → **Copy URL** (or **Copy command** / **Copy message**) → follow its steps, then sign in and approve the consent screen.
 - **Switch team:** rail → **Account** (your avatar) → the team switcher → pick the team. Hubs, Library and Contacts belong to the active team.
 
@@ -57,7 +57,7 @@ Sequence delivery is held in prod: controls that start sequence emails are disab
 - **What's here:** **Your apps** (connected accounts with **On**, **Paused**, **Not syncing** or **Needs reconnecting**) and **Bring in content** (Zoom, Podcast, and Google Drive only when offered). Imported files land in the Library.
 - **Connect Zoom:** Apps → **Zoom** → **Connect** → approve in Zoom. Another account: open the Zoom sheet → **Connect another Zoom account** → **Connect**.
 - **Import Zoom recordings by hand:** Apps → your Zoom account → **Import recordings** → **Last 7 days** or **Last 30 days** → tick recordings → import.
-- **Zoom auto-import and target playlists:** not on the Apps sheet. Use **Account** → **Integrations** → Zoom card → **Automatic import** and **Edit playlists**.
+- **Zoom auto-import and target playlists:** Apps → your Zoom account → **Automatic import** and **Edit playlists** (previously only on Account → Integrations, removed as a duplicate page) [MIO-6677, PL 1.42.1].
 - **Connect a podcast:** Apps → **Podcast** → **Connect a podcast** → paste the RSS feed or Apple Podcasts link; optionally pick playlists under **Also add new episodes to**.
 - **Manage a podcast:** open it under **Your apps** → **Add new episodes automatically**, **Also add them to playlists**, **Check now**, **Feed link** or **Import episodes**.
 - **Reconnect or disconnect:** **Your apps** → **Reconnect** on a row that needs it, or open the app → **Disconnect** (files already brought in stay in the Library).
@@ -80,7 +80,7 @@ Sequence delivery is held in prod: controls that start sequence emails are disab
 ## Account (`/account`)
 - **What's here:** the rail's **Account** row (your avatar) opens the account menu: team switcher, **Theme**, **Settings**, **API keys**, **What's New?**, **Getting started**, **Help** → **Docs**, **Sign Out**.
 - **Open Account:** account menu → **Settings**. It lands on **Profile & security**.
-- **Account sections:** **Team**, **Profile & security**, **Payment accounts**, **Integrations**, **Developer tools**, **Billing** (a left column on desktop, pill tabs on a phone).
+- **Account sections:** **Team**, **Profile & security**, **Payment accounts**, **Developer tools**, **Billing** (a left column on desktop, pill tabs on a phone).
 - **Switch team:** account menu → the team switcher (**Teams**) → pick a team.
 - **Light or dark admin:** account menu → **Theme** → **Light**, **Dark** or **System**.
 - **Sign out:** account menu → **Sign Out**.
@@ -107,11 +107,6 @@ Sequence delivery is held in prod: controls that start sequence emails are disab
 - **Disconnect Stripe:** there is no disconnect button in the admin.
 - **Hub revenue:** not here; see each hub's **Payments**.
 
-## Account → Integrations (`/account/integrations`)
-- **What's here:** the Zoom card (each connected Zoom account with **Automatic import** and its playlists) and the podcast card (each feed with **Automatic import**, **Check now**, **Edit playlists**). Owner only.
-- **Connect Zoom:** **Integrations** → **Connect Zoom** (or **Connect another Zoom account**) → allow every permission Zoom asks for.
-- **Zoom auto-import on or off:** Zoom card → the account's **Automatic import** switch. When on, only new recordings are imported.
-- **Send new recordings to playlists:** Zoom card → **Edit playlists** → pick them in order. With none, recordings go to the Library only.
 - **Podcast controls:** podcast card → **Automatic import**, **Check now** (or **Resume**), **Edit playlists**, **Browse episodes**, **Update URL**, **Disconnect podcast**; **Connect a podcast** adds a feed.
 - **Disconnect Zoom:** Zoom card → **Disconnect** → confirm **Disconnect**. Recordings already in the Library stay.
 
