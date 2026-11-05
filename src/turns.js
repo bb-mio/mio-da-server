@@ -41,4 +41,27 @@ function toTurns(msgs) {
   return out;
 }
 
-module.exports = { sideOfEmail, sideOfSlack, toTurns };
+const DAY = 864e5;
+
+// The current episode: from the client turn where the count last (re)started, to the end. A count
+// restarts at the next client turn after a close or ✅ resolve (resets, ms), after 14+ days of quiet,
+// or at a client turn marked "new topic" (restartIds: that turn's id). An episode always starts on
+// a client turn: an opening message from us doesn't count.
+function currentEpisode(turns, { resets = [], restartIds = [], quietDays = 14 } = {}) {
+  let start = -1, pending = false;
+  for (let i = 0; i < turns.length; i++) {
+    const t = turns[i], prev = turns[i - 1];
+    if (prev && resets.some((r) => r > prev.lastTs && r <= t.firstTs)) pending = true;
+    if (t.side !== "client") continue;
+    const quiet = prev && t.firstTs - prev.lastTs >= quietDays * DAY;
+    if (start < 0 || pending || quiet || restartIds.includes(t.id)) { start = i; pending = false; }
+  }
+  if (start < 0) return null;
+  const ep = turns.slice(start);
+  return { id: ep[0].id, startTs: ep[0].firstTs, turns: ep, clientTurns: ep.filter((t) => t.side === "client").length, last: ep[ep.length - 1] };
+}
+
+// The escalation moment: the client's 3rd turn after two of ours, with nothing from us since.
+const atTurnThree = (ep) => !!ep && ep.last.side === "client" && ep.clientTurns === 3;
+
+module.exports = { sideOfEmail, sideOfSlack, toTurns, currentEpisode, atTurnThree };

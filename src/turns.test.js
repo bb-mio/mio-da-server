@@ -30,3 +30,42 @@ test("bursts collapse: three client emails before we answer are one turn; two re
   assert.equal(turns[0].firstTs, 1);
   assert.equal(turns[0].lastTs, 4);
 });
+
+const { currentEpisode, atTurnThree } = require("./turns");
+const D = 864e5, HR = 3600e3;
+// "cuc" → client, us, client, one hour apart.
+const seq = (sides) => toTurns(sides.split("").map((s, i) => ({ id: `m${i}`, side: s === "c" ? "client" : "us", ts: (i + 1) * HR, text: "" })));
+
+test("trigger exactly on the client's 3rd turn after two of ours, never the 2nd or 4th, never after our reply", () => {
+  assert.equal(atTurnThree(currentEpisode(seq("cuc"))), false);
+  assert.equal(atTurnThree(currentEpisode(seq("cucuc"))), true);
+  assert.equal(atTurnThree(currentEpisode(seq("cucucu"))), false);
+  assert.equal(atTurnThree(currentEpisode(seq("cucucuc"))), false);
+  assert.equal(atTurnThree(currentEpisode(seq("ucucuc"))), true, "an opening message from us doesn't count");
+});
+
+test("bursts count once: client x3, us, client, us x2, client = turn 3", () => {
+  assert.equal(atTurnThree(currentEpisode(seq("cccucuuc"))), true);
+});
+
+test("episode resets: a close between turns, 14+ days of quiet, a new-topic mark", () => {
+  const t = seq("cucuc");
+  const closed = currentEpisode(t, { resets: [t[3].lastTs + 1] });
+  assert.equal(closed.id, t[4].id, "closed after our 2nd reply: their next message is turn 1");
+  assert.equal(atTurnThree(closed), false);
+  const quiet = toTurns([...seq("cucu").flatMap((x) => x.msgs), { id: "late", side: "client", ts: 4 * HR + 15 * D }]);
+  assert.equal(currentEpisode(quiet).id, "late");
+  const marked = currentEpisode(t, { restartIds: [t[2].id] });
+  assert.equal(marked.id, t[2].id);
+  assert.equal(atTurnThree(marked), false);
+});
+
+test("a reset between the client's turn and our reply applies at their next turn", () => {
+  const t = seq("cucuc");
+  assert.equal(currentEpisode(t, { resets: [t[2].lastTs + 1] }).id, t[4].id);
+});
+
+test("no client turn → no episode", () => {
+  assert.equal(currentEpisode(seq("uu")), null);
+  assert.equal(atTurnThree(null), false);
+});
