@@ -168,7 +168,7 @@ Sequence delivery is held in prod: controls that start sequence emails are disab
 - **Homepage:** row **•••** → **Set as Homepage** (publish the page first).
 - **Address and search:** row **•••** → **Settings** → **Address**, **Search title**, **Search description**; **Parent page** sets where Back goes.
 - **Copy, rename, delete:** row **•••** → **Duplicate**, **Rename**, **Delete page**. Deleted pages wait 30 days in **Recently deleted** → **Restore**.
-- **Header, Footer, Phone menu toggles:** removed from Pages in v1.39.1; they aren't on this screen.
+- **Header, Footer, Phone menu toggles:** removed from Pages in v1.39.1; the footer menu, phone tab bar and footer visitor switch are now edited in the hub editor instead [HUB v0.152.0, MIO-6273].
 
 ## Members (`/hubs/{hubId}/members`)
 - **What's here:** tabs **All members**, **Achievements**, **Attributes**, **Moderation**. **All members** has **Filters** (**Role**, **Plan**, **Status**, **Removed**) and **Add people**; a row opens the member's page.

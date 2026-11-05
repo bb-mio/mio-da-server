@@ -175,6 +175,7 @@ Sources are written in brackets:
 - **Connected AI apps:** Account → **Profile & security** → **Connected AI apps** lists the AI apps (Claude, ChatGPT, MCP clients) you approved for your own account, each with **Disconnect** [MIO-5264, MIO-4416, PL 1.40.0].
 - **A floating Wisdom chat bubble now shows on hub pages for the Alliance account only** [MIO-6188, HUB v0.145.0, Merged 2026-10-28]. It reopens the legacy V2 chat panel, not a new built-in AI assistant, and isn't offered to other hubs. Don't promise it to other customers.
 - **Member sign-in:** members sign in by magic link (email). Creators sign in to the admin with a password.
+- **Member online status window:** a member now counts as online for 30 minutes instead of 5 [MIO-6640, HUB v0.152.0].
 
 ## 6. Email and sequences
 
@@ -202,7 +203,9 @@ Sources are written in brackets:
 - **Undo/Redo:** the editor's Undo/Redo now covers every staged change, not just the last one or two [MIO-5632, HUB v0.149.0].
 - **Page header controls:** a page can be set to hide the header search box, Sign In and Sign Up buttons [MIO-5287, HUB v0.144.0].
 - **Header visibility:** when a page's header is set to not visible (`settings.header.visibility` false), signed-out viewers see no header at all [MIO-5079, HUB v0.146.0].
+- **Phone header:** Sign In and Sign Up buttons aren't shown there anymore; they're in the hamburger menu instead [HUB v0.152.0].
 - **Footer visibility:** when a page's footer is set to not visible (`settings.footer.visibility` false), signed-out viewers see no footer either [MIO-6226, HUB v0.148.0].
+- **Footer menu, phone tab bar and footer visitor switch:** now edited from the hub editor [MIO-6273, HUB v0.152.0].
 - **Countdown blocks:** the editor has a Countdown section with a Deadline control [HUB v0.144.0].
 - **Entrance animations:** the editor can set an authored entrance animation per section, rendered on the live page. This is authored by the creator, not automatic like V2's platform AOS [MIO-3344, HUB v0.150.0].
 - **Button scroll-to-section:** an editor button can now target a section on the same page, scrolling to it instead of navigating away [HUB v0.150.0].

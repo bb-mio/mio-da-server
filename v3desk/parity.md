@@ -26,7 +26,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Video trim | Trim (all plans) | unclear | No V3 source covers trimming | [docs] |
 | Spotlight search (incl. transcripts) | Spotlight / hub search (all plans) | same | Hub search covers content and transcripts; hub pages also have a Search section | [docs] |
 | Scheduled release dates | Playlist schedule (Grow+) | moved | Hub → Content → row **•••** → **Schedule…** (then **Change schedule** or **Publish now**); future V2 dates not migrated (gap scan 10-08) | MIO-4711 |
-| Lesson progress and progress rings | Hub progress tracking | partial | Progress is tracked per lesson; fix for playlist watch pages saving no progress has merged to main, not confirmed live in hubs yet | MIO-5612, Merged 2026-10-28 |
+| Lesson progress and progress rings | Hub progress tracking | same | Progress is tracked per lesson; a signed-in member now resumes a lesson from their saved position, and lessons can auto-complete | MIO-5612, MIO-4312, HUB v0.152.0 |
 | Comments on lessons | Hub comments (all plans) | same | Comments on lessons in the hub; viewers who can't post see them read-only | [docs] |
 | Comments inbox for owners | Comments inbox (unread count, reply, delete, restore) | planned | No hub-wide list of new lesson comments yet | MIO-6108 |
 | My List | My List (all plans) | same | Saved items (My List) in the hub | [docs] |
@@ -62,7 +62,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Embed code blocks and iframes | Embed-code block; iframes (Grow+) | partial | Only allowlisted iframe hosts work; a new embed node kind in the editor adds chat widgets, calendars and maps | [HUB v0.151.0] |
 | Custom CSS | Theme → Custom CSS (Scale) | moved | Hub → Settings → **Tracking & footer** → **Custom CSS** → **Save**; V2 CSS doesn't carry and is rewritten by hand | [admin-guide] |
 | Colours, fonts, logo, light/dark | Hub theme (Customize) | same | Hub editor appearance panel; branding image edits stay a draft until Publish; a node can override the logo to Auto, Light or Dark; carried by migration (very light primaries get a dark-mode lock) | MIO-4071, MIO-4289, MIO-6174 |
-| Navigation menus | Header and footer menu | same | Editor nav panel, icons from the icon grid; carried by migration | [migration] |
+| Navigation menus | Header and footer menu | same | Editor nav panel, icons from the icon grid; also edit the footer menu, phone tab bar and footer visitor switch; carried by migration | [migration], MIO-6273 |
 | Hub templates | Standard (Grow+) and premium (Scale) templates; Copy Template URL | partial | Only a team with no hubs sees **Start your first hub** with **Blank hub** and template cards; **New hub** has no template picker | [admin-guide] |
 | Login and register pages | System login and register pages | same | Default Sign In and Sign Up pages with an editable brand panel | MIO-4532 |
 | Register / checkout page | Hub register page with plans | partial | Sign Up page plus price links; one-time plans open a buyer checkout page on Stripe Elements, subscriptions still redirect to Stripe hosted checkout; the rest of the embedded Checkouts system stays dev only | [v3-facts] |
