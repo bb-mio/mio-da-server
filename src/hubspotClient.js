@@ -403,7 +403,41 @@ function createHubspotClient({ token } = {}) {
     return { id: String(r.data.id) };
   }
 
-  return { fetchRecentTickets, fetchTicketsSince, fetchTicket, getTicketEmails, fetchTicketExtras, fetchOpenTickets, fetchOwners, fetchTierAcv, findContactIdByEmail, contactByEmail, contactEmails, contactHistoryByEmail, createTicket, createNote };
+  // Open Mio - Support tickets with the fields autoRun.waitingOnUs needs (≤ 200, newest first).
+  async function searchOpenSupport({ pipelineId = "26983269" } = {}) {
+    if (!token) throw new Error("HUBSPOT_TOKEN not set");
+    const axios = require("axios");
+    const props = ["subject", "createdate", "hs_pipeline", "hs_pipeline_stage", "hs_is_closed", "hs_last_message_received_at", "hs_last_message_sent_at"];
+    const out = [];
+    let after;
+    do {
+      const r = await axios.post(
+        SEARCH_API,
+        {
+          filterGroups: [{ filters: [{ propertyName: "hs_pipeline", operator: "EQ", value: pipelineId }, { propertyName: "hs_is_closed", operator: "EQ", value: "false" }] }],
+          sorts: [{ propertyName: "createdate", direction: "DESCENDING" }],
+          properties: props,
+          limit: 100,
+          after,
+        },
+        { headers: writeHeaders(), timeout: 20000 }
+      );
+      out.push(...(r.data.results || []));
+      after = r.data.paging && r.data.paging.next && r.data.paging.next.after;
+    } while (after && out.length < 200);
+    return out;
+  }
+
+  // A write: one screenshot into HubSpot Files as PRIVATE (see privateUploadForm). → the file id.
+  async function uploadPrivateFile({ path: p, name }) {
+    if (!token) throw new Error("HUBSPOT_TOKEN not set");
+    const bytes = require("fs").readFileSync(p);
+    const r = await fetch("https://api.hubapi.com/files/v3/files", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: privateUploadForm({ name: name || require("path").basename(p), bytes }), signal: AbortSignal.timeout(60000) });
+    if (!r.ok) throw new Error(`HubSpot file upload ${r.status}`);
+    return String((await r.json()).id);
+  }
+
+  return { fetchRecentTickets, fetchTicketsSince, fetchTicket, getTicketEmails, fetchTicketExtras, fetchOpenTickets, fetchOwners, fetchTierAcv, findContactIdByEmail, contactByEmail, contactEmails, contactHistoryByEmail, createTicket, createNote, searchOpenSupport, uploadPrivateFile };
 }
 
 // Association type ids, read from /crm/v4/associations/{from}/{to}/labels rather
@@ -430,11 +464,13 @@ function buildTicketPayload({ subject, content, pipelineId, stageId, ownerId, co
   return payload;
 }
 
-function buildNotePayload({ body, timestamp, ticketId, contactId }) {
+// attachmentIds: HubSpot file ids (uploadPrivateFile) shown on the note, e.g. the DA's screenshots.
+function buildNotePayload({ body, timestamp, ticketId, contactId, attachmentIds = [] }) {
   if (!body) throw new Error("note body is required");
   const payload = {
     properties: { hs_note_body: String(body), hs_timestamp: String(timestamp || Date.now()) },
   };
+  if (attachmentIds && attachmentIds.length) payload.properties.hs_attachment_ids = attachmentIds.join(";");
   const associations = [];
   if (ticketId) associations.push(assocTo(ticketId, ASSOC.NOTE_TO_TICKET));
   if (contactId) associations.push(assocTo(contactId, ASSOC.NOTE_TO_CONTACT));
@@ -442,7 +478,17 @@ function buildNotePayload({ body, timestamp, ticketId, contactId }) {
   return payload;
 }
 
+// A screenshot as a PRIVATE HubSpot file (only signed-in HubSpot users can open it). Customer
+// hubs and member views can show personal data, so never PUBLIC (2026-11-05).
+function privateUploadForm({ name, bytes }) {
+  const fd = new FormData();
+  fd.append("file", new Blob([bytes], { type: "image/png" }), name);
+  fd.append("folderPath", "/Mio DA screenshots");
+  fd.append("options", JSON.stringify({ access: "PRIVATE", overwrite: false }));
+  return fd;
+}
+
 module.exports = {
   createHubspotClient, normalize, resolveNames, buildTicketSearchFilters,
-  buildTicketPayload, buildNotePayload, ASSOC,
+  buildTicketPayload, buildNotePayload, privateUploadForm, ASSOC,
 };
