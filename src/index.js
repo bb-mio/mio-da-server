@@ -125,27 +125,42 @@ const DRAFT_TYPES = new Set(["feasibility", "feature"]);
 // Draft in a dedicated worker PROCESS (not the server's event loop) so the heavy
 // claude stream can't starve Socket Mode / polling. Serialized: one worker at a
 // time (the Go has 2 cores). The server just spawns and waits on the child.
-function enqueueDraft({ ticket, store, log, extraContext, statusTs }) {
+// auto: { trigger, afterHours } for an automatic run (the HubSpot note's heading): afterHours is
+// the after-hours DA (src/autoRun.js), a background job that waits behind people's runs; without
+// it, the poller's on-shift new-ticket draft. by: who clicked Run DA (the note says so).
+function enqueueDraft({ ticket, store, log, extraContext, statusTs, auto = null, by = null }) {
   const ch = process.env.SLACK_TICKET_CHANNEL || process.env.SLACK_CHANNEL;
   const note = statusTs ? { channel: ch, ts: statusTs, base: "⏳ Requesting Mio DA…" } : null;
   const thread_ts = store.get("ticket", ticket.id) || "";
+  const afterHours = !!(auto && auto.afterHours);
+  if (afterHours && !thread_ts) { log(`auto DA: no Slack card for ticket ${ticket.id}, not run`); return Promise.resolve(); }
   const run = registerRun({ kind: `draft ${ticket.id}`, channel: ch, threadTs: thread_ts, statusTs, note, log });
   if (note) note.runId = run.id;
-  return scheduleWorker(false, (done) => {
+  const env = {
+    ...process.env, ...runEnv(run),
+    ...(auto ? { MIODA_AUTO_TRIGGER: auto.trigger, ...(afterHours ? { MIODA_AUTO_RUN: "1" } : {}) } : {}),
+    ...(by ? { MIODA_RUN_BY: by } : {}),
+  };
+  let started = false;
+  const queued = workerPool.schedule(false, (done) => {
+    started = true;
     run.ui.finally(() => {
       const { spawn } = require("child_process");
       // Fixed argv positions: [ticketId, thread_ts, extraContext, statusTs]. statusTs
       // (if set) is a pre-posted "Requesting…" message the worker morphs into status.
       const args = [path.join(__dirname, "draftWorker.js"), ticket.id, thread_ts, extraContext || "", statusTs || ""];
-      log(`spawning draft worker for ticket ${ticket.id}${extraContext ? " (with added context)" : ""}…`);
+      log(`spawning draft worker for ticket ${ticket.id}${extraContext ? " (with added context)" : ""}${afterHours ? " (after-hours DA)" : ""}…`);
       const child = spawn(process.execPath, args, {
-        cwd: path.join(__dirname, ".."), env: { ...process.env, ...runEnv(run) }, stdio: RUN_STDIO,
+        cwd: path.join(__dirname, ".."), env, stdio: RUN_STDIO,
       });
       trackChild(run, child);
       child.on("exit", (code) => { log(`draft worker for ${ticket.id} exited (${code})${run.cancelledBy ? " (cancelled)" : ""}`); endRun(run, log); done(); });
       child.on("error", (e) => { log(`draft worker spawn error: ${e.message}`); endRun(run, log); done(); });
     });
-  }, note, run.id);
+  }, note, run.id, { background: afterHours });
+  // An after-hours run dropped from the queue at 9 AM never started: close it out.
+  if (afterHours) queued.then(() => { if (!started) { endRun(run, log); log(`after-hours DA run for ${ticket.id} dropped (shift started)`); } });
+  return queued;
 }
 
 // Free-form /mio-da ask — same worker+serialization pattern so it can't deadlock
@@ -473,6 +488,7 @@ async function pollTicketsOnce({ hubspot, slack, store, chargebee }) {
     if (spam) {
       spamCount++;
       t._spam = { spam: true, score, reasons };
+      store.setMeta(`spam:${t.id}`, "1"); // the after-hours DA never runs it (autoRun.isSpam; Not spam lifts it)
       if (suppress) {
         store.mark("ticket", t.id); // seen — never reprocessed
         log(`suppressed spam ticket ${t.id} (${reasons.join(", ")}): ${String(t.subject || "").slice(0, 70)} | ${t.url}`);
@@ -491,6 +507,10 @@ async function pollTicketsOnce({ hubspot, slack, store, chargebee }) {
   log(`ticket poll: ${tickets.length} since watermark, ${freshAll.length} new (${spamCount} spam flagged), posting ${toPost.length}`);
 
   const draftEnabled = process.env.MIOVA_DRAFT !== "0";
+  // Off shift, the after-hours DA (src/autoRun.js) runs every waiting Support ticket, new ones
+  // included: the poller leaves them to it, so none runs twice. In dry mode it drafts as before.
+  const ar = require("./autoRun");
+  const afterHoursOwns = ["schedule", "on"].includes(ar.mode()) && ar.isOn();
   for (const t of toPost) {
     // What the sender is worth and who they work for (clientValue.js): the card's caution line.
     if (!t._spam && t.senderEmail && process.env.CLIENT_VALUE_CARD !== "0") t._value = await cardValue(t);
@@ -501,7 +521,8 @@ async function pollTicketsOnce({ hubspot, slack, store, chargebee }) {
     // ("would love to collaborate") classifies as `feature`, which IS a draft
     // type, so without this the weekly limit gets burned on junk.
     if (draftEnabled && DRAFT_TYPES.has(t.type) && !t._spam) {
-      enqueueDraft({ ticket: t, slack, store, log });
+      if (afterHoursOwns && String(t.pipelineId) === ar.SUPPORT.pipeline) log(`auto-draft for ticket ${t.id} left to the after-hours DA`);
+      else enqueueDraft({ ticket: t, slack, store, log, auto: { trigger: "new ticket", afterHours: false } });
     } else if (t._spam) {
       log(`skipped auto-draft for spam ticket ${t.id}`);
     }
@@ -978,7 +999,7 @@ async function main() {
           const ticket = await hubspot.fetchTicket(ticketId);
           ticket.type = classifyTicket(ticket);
           log(`Run DA button clicked for ticket ${ticketId}`);
-          enqueueDraft({ ticket, slack: ticketSlack, store, log, statusTs });
+          enqueueDraft({ ticket, slack: ticketSlack, store, log, statusTs, by: (body.user && (body.user.name || body.user.username)) || null });
         } catch (e) { log("run_va handler error: " + e.message); }
       });
 
@@ -1690,14 +1711,14 @@ async function main() {
         } catch (e) { log("add_context error: " + e.message); }
       });
 
-      boltApp.view("add_context_submit", async ({ ack, view }) => {
+      boltApp.view("add_context_submit", async ({ ack, body, view }) => {
         await ack();
         try {
           const ticketId = view.private_metadata;
           const context = (view.state.values.ctx.ctx_input.value || "").trim();
           if (!context) return;
           log(`Add-context re-run for ticket ${ticketId}`);
-          enqueueDraft({ ticket: { id: ticketId }, slack: ticketSlack, store, log, extraContext: context });
+          enqueueDraft({ ticket: { id: ticketId }, slack: ticketSlack, store, log, extraContext: context, by: (body.user && (body.user.name || body.user.username)) || null });
         } catch (e) { log("add_context_submit error: " + e.message); }
       });
 
@@ -2663,6 +2684,36 @@ async function main() {
       } catch (e) {
         log("ticket poll error:", e.message);
       }
+      // After-hours auto DA (src/autoRun.js): off shift, queue waiting Support tickets once each.
+      if (process.env.AUTO_DA !== "off") {
+        try {
+          await require("./autoRun").tick({
+            hubspot, store, log,
+            enqueue: (t, trigger) => enqueueDraft({ ticket: { id: String(t.id) }, store, log, auto: { trigger, afterHours: true } }),
+            dropQueued: () => workerPool.dropBackground(),
+          });
+        } catch (e) { log("auto DA tick error:", e.message); }
+      }
+      // 9 AM summary on weekdays (once a day): what the after-hours DA did since the last one.
+      // Dry mode logs it instead of posting.
+      try {
+        const ar = require("./autoRun");
+        const now = new Date(), day = ar.etDay(now);
+        const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "numeric", hourCycle: "h23" }).formatToParts(now).map((x) => [x.type, x.value]));
+        if (!["Sat", "Sun"].includes(parts.weekday) && Number(parts.hour) >= 9 && store.getMeta("autorun:summary_day") !== day && ar.mode() !== "off") {
+          const since = store.getMeta("autorun:summary_day") || ar.etDay(new Date(Date.now() - 864e5));
+          const after = Date.parse(store.getMeta("autorun:summary_at") || "") || 0;
+          const entries = [];
+          for (let d = new Date(`${since}T12:00:00Z`); ar.etDay(d) <= day; d = new Date(d.getTime() + 864e5)) {
+            try { entries.push(...JSON.parse(store.getMeta(`autorun:log:${ar.etDay(d)}`) || "[]").filter((e) => Date.parse(e.at) > after)); } catch {}
+          }
+          const text = ar.summaryText(entries, { label: parts.weekday === "Mon" ? "Over the weekend" : "Overnight" });
+          if (ar.mode() === "dry") log(`[dry] 9 AM summary: ${text.replace(/\n/g, " | ")}`);
+          else await ticketSlack.post({ text });
+          store.setMeta("autorun:summary_day", day);
+          store.setMeta("autorun:summary_at", now.toISOString());
+        }
+      } catch (e) { log("auto DA summary error:", e.message); }
       // Ticket watch: escalation notes, thank-you auto-close, SLA pings + 4h re-pings,
       // six mapped owners, Mon-Fri 8-6 ET (src/ticketWatch.js; replaces pollSlaOnce).
       // TICKET_WATCH_START (ISO time) holds the whole pass until then.
