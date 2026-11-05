@@ -44,6 +44,20 @@ const log = (...a) => console.log(new Date().toISOString(), "[draft-worker]", ..
   const context = [extraContext, known && require("./commonCases").playbook(known)].filter(Boolean).join("\n\n") || null;
   const slack = createSlackClient({ channel: process.env.SLACK_TICKET_CHANNEL });
 
+  // The value/caution line for the HubSpot note (clientValue.js, as on the ticket card), as plain text.
+  if (ticket.senderEmail && process.env.CLIENT_VALUE_CARD !== "0") {
+    let timer;
+    try {
+      const cv = require("./clientValue");
+      const a = await Promise.race([
+        cv.assess(ticket.senderEmail.trim(), { ticket, log }),
+        new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timed out")), Number(process.env.CLIENT_VALUE_TIMEOUT_MS || 20000)); }),
+      ]);
+      ticket._valueLine = String(cv.cardLine(a) || "").replace(/\*/g, "").replace(/<([^|>]+)\|([^>]+)>/g, "$2");
+    } catch (e) { log(`value line failed: ${e.message}`); }
+    finally { clearTimeout(timer); }
+  }
+
   await runDraftAndPost({ ticket, slack, store, thread_ts, log, extraContext: context, statusTs });
   store.close();
   process.exit(0);

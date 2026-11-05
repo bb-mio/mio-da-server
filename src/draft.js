@@ -37,7 +37,7 @@ function replyQuote(draft) {
 
 async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraContext, statusTs: preStatusTs }) {
   thread_ts = thread_ts || store.get("ticket", ticket.id);
-  if (!thread_ts) { log("no thread_ts for ticket " + ticket.id); return; }
+  if (!thread_ts) { log("no thread_ts for ticket " + ticket.id); return { status: "failed", error: "no Slack thread for this ticket" }; }
 
   let statusTs = preStatusTs || null;
   const steps = [];
@@ -125,6 +125,9 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
         .catch((e) => log("review post failed: " + (e.data ? e.data.error : e.message)));
     }
 
+    // Screenshots for the HubSpot note: this run's captures (tmp: deleted once the note is written)
+    // and the DA's own (src/shots.js clears its folder on exit).
+    const noteImages = [];
     if (process.env.MIOVA_SCREENSHOTS !== "0") {
       const tmp = (n) => require("path").join(require("os").tmpdir(), `shot-${ticket.id}-${n}.png`);
       let n = 0;
@@ -138,7 +141,7 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
         try {
           await captureUrl(url, out);
           await slack.uploadImage({ path: out, thread_ts, title: "Mio DA finding", comment: `📸 *What Mio DA saw:* ${url}` });
-          require("fs").unlinkSync(out);
+          noteImages.push({ path: out, tmp: true });
           log(`screenshot posted: ${url}`);
         } catch (e) {
           log(`screenshot failed for ${url}: ${e.message}`);
@@ -153,7 +156,7 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
           const r = await captureUrl(cs.url, out, { click: cs.click });
           await slack.uploadImage({ path: out, thread_ts, title: "Mio DA click-through",
             comment: `👆 *Clicked* "${cs.click}" on ${cs.url}\n➡️ *Landed on:* ${r.landedUrl || "(no navigation)"}` });
-          require("fs").unlinkSync(out);
+          noteImages.push({ path: out, tmp: true });
           log(`click-through posted: ${cs.url} >> ${cs.click} -> ${r.landedUrl}`);
         } catch (e) {
           log(`click-through failed for ${cs.url}: ${e.message}`);
@@ -173,7 +176,7 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
           const nav = imp.click ? `\n👆 *Clicked* "${imp.click}" ➡️ *Landed on:* ${r.landedUrl}` : "";
           await slack.uploadImage({ path: out, thread_ts, title: "Mio DA — as member",
             comment: `🕵️ *Viewing as member* (audience ${imp.audience}) on hub ${imp.hub}${imp.path ? ` — ${imp.path}` : ""}${nav}` });
-          require("fs").unlinkSync(out);
+          noteImages.push({ path: out, tmp: true });
           log(`impersonated shot posted: audience=${imp.audience} hub=${imp.hub}`);
         } catch (e) {
           log(`impersonation failed for audience=${imp.audience}: ${e.message}`);
@@ -183,13 +186,37 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
 
       // 4. screenshots the DA took itself: one standard message, numbered (src/shots.js)
       await shots.post(slack, thread_ts, taken, log);
+      noteImages.push(...taken.map((s) => ({ path: s.path })));
     }
+
+    // The HubSpot note (after-hours auto DA, 2026-11-05): the same answer, findings and screenshots.
+    // MIODA_AUTO_RUN: an after-hours run. MIODA_AUTO_TRIGGER alone: the poller's on-shift
+    // new-ticket draft. Neither: a person's Run DA (MIODA_RUN_BY says who).
+    const afterHours = process.env.MIODA_AUTO_RUN === "1";
+    const auto = afterHours || !!process.env.MIODA_AUTO_TRIGGER;
+    const hubspot = require("./hubspotClient").createHubspotClient({});
+    const note = await require("./ticketNote").write({
+      hubspot, ticket, draft, timedOut: !!timedOut,
+      contactId: ticket.senderEmail ? await hubspot.findContactIdByEmail(ticket.senderEmail).catch(() => null) : null,
+      trigger: process.env.MIODA_AUTO_TRIGGER || "Run DA",
+      by: auto ? null : (process.env.MIODA_RUN_BY || "an agent"),
+      auto: afterHours ? "automatic (after hours)" : "automatic",
+      caution: ticket._valueLine || "",
+      review: require("./ticketNote").plainReview(reviewed.block),
+      slackUrl: await slack.permalink(thread_ts),
+      images: noteImages, log,
+    });
+    if (note.ok === false) await slack.post({ thread_ts, text: `⚠️ Couldn't write the HubSpot note: ${note.error}` }).catch(() => {});
+    else if (note.ok) log(`ticket note ${note.noteId} written for ${ticket.id} (${note.attached} screenshots)`);
+    for (const img of noteImages) if (img.tmp) { try { require("fs").unlinkSync(img.path); } catch {} }
+    return { status: timedOut ? "timeout" : "ok", noteId: note.noteId || null, noteError: note.error || null };
   } catch (e) {
     if (heartbeat) clearInterval(heartbeat);
     log(`mio-da draft failed for ${ticket.id}: ${e.message}`);
     const msg = `⚠️ Mio DA couldn't finish (${String(e.message).slice(0, 120)}). Use *Run DA* to retry.`;
     if (statusTs) await slack.update({ ts: statusTs, text: msg }).catch(() => {});
     else await slack.post({ text: msg, thread_ts }).catch(() => {});
+    return { status: "failed", error: e.message };
   }
 }
 

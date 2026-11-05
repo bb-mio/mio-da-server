@@ -22,8 +22,10 @@ function mdToHtml(md) {
   }).join("");
 }
 
-function buildBody({ draft, trigger, by = null, caution = "", review = "", slackUrl = "", shots = 0, timedOut = false }) {
-  const who = by ? `run by ${by}` : "automatic (after hours)";
+// auto: how an automatic run is labelled ("automatic (after hours)", or "automatic" for the
+// poller's on-shift new-ticket draft). by: who clicked Run DA.
+function buildBody({ draft, trigger, by = null, auto = "automatic (after hours)", caution = "", review = "", slackUrl = "", shots = 0, timedOut = false }) {
+  const who = by ? `run by ${by}` : auto;
   const head = `<p><b>Mio DA · ${esc(trigger)} · ${esc(who)}</b></p>`;
   const warn = caution ? `<p>${esc(caution)}</p>` : "";
   const banner = timedOut ? "<p><b>Timed out: partial findings below. Use Run DA to finish.</b></p>" : "";
@@ -31,7 +33,7 @@ function buildBody({ draft, trigger, by = null, caution = "", review = "", slack
   if (timedOut) md = md.replace(/\n?[*_]{0,2}\s*Suggested reply[\s\S]*$/i, "");
   else md = md.replace(/[*_]{0,2}\s*Suggested reply\s*[*_]{0,2}\s*:?\s*[*_]{0,2}/i, "**Suggested reply (review before sending):** ");
   const tail = [
-    review ? `<p>Second opinion: ${esc(review)}</p>` : "",
+    review ? `<p>Second opinion: ${esc(review).replace(/\n/g, "<br>")}</p>` : "",
     shots ? `<p>${shots} screenshot${shots > 1 ? "s" : ""} attached.</p>` : "",
     slackUrl ? `<p>Discussion: <a href="${esc(slackUrl)}">Slack thread</a></p>` : "",
   ].join("");
@@ -41,12 +43,21 @@ function buildBody({ draft, trigger, by = null, caution = "", review = "", slack
   return `${head}${warn}${banner}${body}${tail}`.slice(0, MAX);
 }
 
+// The reviewer's Slack block (reviewLoop.formatReviewBlock) as plain text for the note:
+// "🧪 *Codex second opinion:* ✅ agrees (91/100)" → "Codex: ✅ agrees (91/100)".
+const plainReview = (block) => String(block || "")
+  .replace(/\*/g, "")
+  .replace(/(^|[\s(])_(.+?)_(?=$|[\s).,:;])/gm, "$1$2")
+  .replace(/^🧪\s*/, "")
+  .replace(/^(.*?) second opinion:/, "$1:")
+  .trim();
+
 // Write one note for one run. Never throws: → { ok, noteId, attached, failedUploads } | { ok:false, error }
 // | { dry:true, body } | { skipped:true }.
-async function write({ hubspot, ticket, contactId = null, draft, trigger, by = null, caution = "", review = "", slackUrl = "", images = [], timedOut = false, env = process.env, log = () => {} }) {
+async function write({ hubspot, ticket, contactId = null, draft, trigger, by = null, auto, caution = "", review = "", slackUrl = "", images = [], timedOut = false, env = process.env, log = () => {} }) {
   if (env.DA_TICKET_NOTES === "0") return { skipped: true };
   if (String(env.AUTO_DA || "").toLowerCase() === "dry") {
-    const body = buildBody({ draft, trigger, by, caution, review, slackUrl, shots: images.length, timedOut });
+    const body = buildBody({ draft, trigger, by, auto, caution, review, slackUrl, shots: images.length, timedOut });
     log(`[dry] note for ticket ${ticket.id} (${body.length} chars, ${images.length} screenshots)`);
     return { dry: true, body };
   }
@@ -56,7 +67,7 @@ async function write({ hubspot, ticket, contactId = null, draft, trigger, by = n
     try { ids.push(await hubspot.uploadPrivateFile({ path: img.path, name: `ticket-${ticket.id}-${ids.length + 1}.png` })); }
     catch (e) { failed++; log(`note screenshot upload failed: ${e.message}`); }
   }
-  let body = buildBody({ draft, trigger, by, caution, review, slackUrl, shots: ids.length, timedOut });
+  let body = buildBody({ draft, trigger, by, auto, caution, review, slackUrl, shots: ids.length, timedOut });
   if (failed) body += `<p>${failed} screenshot${failed > 1 ? "s" : ""} couldn't be attached: screenshots in the Slack thread.</p>`;
   try {
     const r = await hubspot.createNote({ body, ticketId: ticket.id, contactId, attachmentIds: ids });
@@ -66,4 +77,4 @@ async function write({ hubspot, ticket, contactId = null, draft, trigger, by = n
   }
 }
 
-module.exports = { buildBody, mdToHtml, write, MAX };
+module.exports = { buildBody, mdToHtml, plainReview, write, MAX };

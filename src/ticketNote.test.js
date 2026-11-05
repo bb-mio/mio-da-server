@@ -57,3 +57,15 @@ test("AUTO_DA=dry and DA_TICKET_NOTES=0 write nothing", async () => {
   assert.equal((await write({ hubspot: hs, ticket: { id: "9" }, draft: "x", trigger: "new ticket", env: { DA_TICKET_NOTES: "0" } })).skipped, true);
   assert.equal(hs.notes.length + hs.uploads.length, 0);
 });
+
+const { plainReview } = require("./ticketNote");
+
+test("the poller's on-shift draft is labelled automatic; the reviewer's Slack block becomes plain text", () => {
+  assert.match(buildBody({ draft, trigger: "new ticket", auto: "automatic" }), /<b>Mio DA · new ticket · automatic<\/b>/);
+  const block = "🧪 *Codex second opinion:* ✅ agrees (91/100)\nThe trial state is `in_trial`, as claimed.";
+  assert.equal(plainReview(block), "Codex: ✅ agrees (91/100)\nThe trial state is `in_trial`, as claimed.");
+  assert.match(buildBody({ draft, trigger: "new ticket", review: plainReview(block) }), /Second opinion: Codex: ✅ agrees \(91\/100\)<br>The trial state/);
+  assert.equal(plainReview("🧪 _Codex second opinion unavailable (timeout). The answer above is unreviewed._"), "Codex second opinion unavailable (timeout). The answer above is unreviewed.");
+  assert.equal(plainReview("• _Not ruled out:_ a cached login"), "• Not ruled out: a cached login");
+  assert.equal(plainReview(""), "");
+});
