@@ -129,6 +129,13 @@ function createSlackClient({ token, channel, dryRun = false, log = console.log }
         log(`[warn] reaction failed (${err}) — needs 'reactions:write' scope?`);
       }
     },
+
+    // A link to a thread, for the HubSpot note. chat.getPermalink needs no extra scope.
+    async permalink(ts) {
+      if (dryRun || !ts) return "";
+      const r = await web.chat.getPermalink({ channel: resolvedChannel || channel, message_ts: ts }).catch(() => null);
+      return (r && r.permalink) || "";
+    },
   };
 }
 
