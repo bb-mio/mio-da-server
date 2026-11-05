@@ -56,6 +56,8 @@ function notSpam(store, ticketId) {
   const undone = store.getSpamMark(ticketId) ? undoSpam(store, ticketId) : null;
   const { email } = senderOf(store, ticketId);
   if (email && !store.spamKnown("ham_sender", email)) store.addSpamSignal("ham_sender", email);
+  // Lift the poller's flag, so the after-hours DA may run this ticket (autoRun.isSpam).
+  if (store.getMeta && store.getMeta(`spam:${ticketId}`) === "1") store.setMeta(`spam:${ticketId}`, "0");
   return { email, undone };
 }
 

@@ -118,3 +118,12 @@ test("clicking Mark as Spam: one click, trains, and rewrites the card", async ()
   await handlers.undo_spam({ ack: async () => {}, body: body("undo_spam"), client });
   assert.equal(s.spamKnown("sender", "pitch@agency.biz"), 0);
 });
+
+test("Not spam lifts the poller's spam flag, so the after-hours DA can run the ticket", () => {
+  const { isSpam } = require("./autoRun");
+  const s = freshStore({ 5: { sender: "member@coachco.com" } });
+  s.setMeta("spam:5", "1"); // the poller flagged it
+  assert.equal(isSpam(s, "5"), true);
+  notSpam(s, "5");
+  assert.equal(isSpam(s, "5"), false);
+});

@@ -59,3 +59,70 @@ test("outcomes go in the day log; the 9 AM summary lists them", () => {
   assert.match(text, /failed: <https:\/\/hs\/3\|Billing> \(HubSpot 500\)/);
   assert.equal(summaryText([], { label: "Overnight" }), "*Overnight:* no automatic DA runs.");
 });
+
+const { tick, isSpam } = require("./autoRun");
+const ticket = (id, p) => ({ id, properties: { hs_pipeline: "26983269", hs_pipeline_stage: "61795077", hs_is_closed: "false", createdate: "2026-11-05T22:00:00Z", subject: `t${id}`, ...p } });
+
+test("off shift: queue each waiting ticket once, skip thank-yous, respect the cap; on shift: drop queued runs", async () => {
+  const store = memStore(); const queued = []; const dropped = [];
+  const deps = {
+    store, env: {}, now: new Date("2026-11-06T03:00:00Z"), log: () => {},
+    hubspot: { searchOpenSupport: async () => [
+      ticket("1", { hs_last_message_received_at: "2026-11-06T02:00:00Z" }),
+      ticket("2", { hs_last_message_received_at: "2026-11-06T01:00:00Z", hs_last_message_sent_at: "2026-11-06T01:30:00Z" }), // answered
+      ticket("3", { hs_last_message_received_at: "2026-11-06T02:30:00Z" }),
+    ], getTicketEmails: async (id) => [{ direction: "INCOMING_EMAIL", text: id === "3" ? "Thanks so much, all sorted!" : "Still can't log in" }] },
+    enqueue: (t, trigger) => queued.push([t.id, trigger]),
+    dropQueued: () => dropped.push(1),
+  };
+  await tick(deps);
+  assert.deepEqual(queued.map((q) => q[0]), ["1"]);
+  assert.match(queued[0][1], /^after the customer's message on/);
+  await tick(deps);
+  assert.equal(queued.length, 1, "never twice for the same customer message");
+  await tick({ ...deps, now: new Date("2026-11-06T15:00:00Z") }); // Fri 10 AM
+  assert.equal(dropped.length, 1);
+  const capped = memStore();
+  await tick({ ...deps, store: capped, env: { AUTO_DA_MAX_PER_DAY: "0" } });
+  assert.equal(queued.length, 1, "cap 0 queues nothing");
+});
+
+test("dry mode logs what it would run, once per customer message, and queues nothing", async () => {
+  const queued = [], logs = [];
+  const deps = { store: memStore(), env: { AUTO_DA: "dry" }, now: new Date("2026-11-07T17:00:00Z"), log: (m) => logs.push(m),
+    hubspot: { searchOpenSupport: async () => [ticket("1", { hs_last_message_received_at: "2026-11-07T16:00:00Z" })], getTicketEmails: async () => [{ direction: "INCOMING_EMAIL", text: "help" }] },
+    enqueue: () => queued.push(1), dropQueued: () => {} };
+  await tick(deps);
+  await tick(deps);
+  assert.equal(queued.length, 0);
+  assert.equal(logs.filter((l) => /\[dry\] would run ticket 1/.test(l)).length, 1);
+});
+
+test("spam is never auto-run: flagged by the poller (until Not spam) or marked by an agent", async () => {
+  const store = memStore(); const queued = [];
+  store.setMeta("spam:1", "1");
+  store.getSpamMark = (id) => (String(id) === "3" ? { ticket_id: "3" } : null);
+  const waiting = { hs_last_message_received_at: "2026-11-06T02:00:00Z" };
+  await tick({ store, env: {}, now: new Date("2026-11-06T03:00:00Z"), log: () => {},
+    hubspot: { searchOpenSupport: async () => [ticket("1", waiting), ticket("3", waiting), ticket("4", waiting)], getTicketEmails: async () => [{ direction: "INCOMING_EMAIL", text: "help" }] },
+    enqueue: (t) => queued.push(t.id), dropQueued: () => 0 });
+  assert.deepEqual(queued, ["4"]);
+  assert.equal(isSpam(store, "1"), true);
+  store.setMeta("spam:1", "0"); // the Not spam button
+  assert.equal(isSpam(store, "1"), false);
+});
+
+test("a ticket without its Slack card yet waits for the next tick, unmarked", async () => {
+  const store = memStore(); const queued = [];
+  const cards = new Map([["4", "1793900000.1"]]);
+  store.get = (kind, id) => (kind === "ticket" ? cards.get(String(id)) : undefined);
+  const waiting = { hs_last_message_received_at: "2026-11-06T02:00:00Z" };
+  const deps = { store, env: {}, now: new Date("2026-11-06T03:00:00Z"), log: () => {},
+    hubspot: { searchOpenSupport: async () => [ticket("1", waiting), ticket("4", waiting)], getTicketEmails: async () => [{ direction: "INCOMING_EMAIL", text: "help" }] },
+    enqueue: (t) => queued.push(t.id), dropQueued: () => 0 };
+  await tick(deps);
+  assert.deepEqual(queued, ["4"]);
+  cards.set("1", "1793900000.2"); // the poller posted its card
+  await tick(deps);
+  assert.deepEqual(queued, ["4", "1"]);
+});

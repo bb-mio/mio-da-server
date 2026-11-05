@@ -35,7 +35,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[draft-worker]", ..
     let open = null;
     try { open = await hubspot.searchOpenSupport(); } catch (e) { log(`auto run recheck failed for ${ticketId}: ${e.message}`); }
     const fresh = open && open.find((t) => String(t.id) === String(ticketId));
-    const why = !ar.isOn() ? "the shift started" : !open ? "HubSpot search failed" : !fresh ? "closed or moved" : !ar.waitingOnUs(fresh) ? "an agent answered" : null;
+    const why = !ar.isOn() ? "the shift started" : ar.isSpam(store, ticketId) ? "spam" : !open ? "HubSpot search failed" : !fresh ? "closed or moved" : !ar.waitingOnUs(fresh) ? "an agent answered" : null;
     if (why) {
       ar.logOutcome(store, { ticketId, subject: ticket.subject, status: open ? "skipped" : "failed", reason: why, url: ticket.url });
       log(`auto run skipped for ${ticketId}: ${why}`); store.close(); process.exit(0);

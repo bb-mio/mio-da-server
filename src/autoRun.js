@@ -65,4 +65,46 @@ function summaryText(entries, { label = "Overnight" } = {}) {
   return L.join("\n").slice(0, 3900);
 }
 
-module.exports = { isOn, mode, onShift, SUPPORT, waitingOnUs, runKey, etDay, logOutcome, summaryText };
+// Spam is never auto-run: flagged by the poller (meta spam:<id>, "0" after Not spam) or marked by an agent.
+const isSpam = (store, id) => !!(store.getSpamMark && store.getSpamMark(String(id))) || store.getMeta(`spam:${id}`) === "1";
+
+const ET_WHEN = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+// One pass (every poll tick). deps: { hubspot, store, enqueue(ticket, trigger), dropQueued(), now, env, log }.
+async function tick({ hubspot, store, enqueue, dropQueued, now = new Date(), env = process.env, log = () => {} }) {
+  const m = mode(env);
+  if (!isOn(now, env)) {
+    if (m !== "off" && store.getMeta("autorun:was_on") === "1") {
+      const n = dropQueued();
+      log(`auto DA off (shift started): dropped ${n || 0} queued automatic run(s)`);
+    }
+    store.setMeta("autorun:was_on", "0");
+    return;
+  }
+  store.setMeta("autorun:was_on", "1");
+  const cap = Number(env.AUTO_DA_MAX_PER_DAY == null ? 40 : env.AUTO_DA_MAX_PER_DAY);
+  const countKey = `autorun:count:${etDay(now)}`;
+  let count = Number(store.getMeta(countKey) || 0);
+  const open = await hubspot.searchOpenSupport();
+  const { isThankYouOnly } = require("./thankYou");
+  for (const t of open.filter(waitingOnUs).reverse()) { // oldest first
+    const key = runKey(t);
+    if (store.getMeta(key) || isSpam(store, t.id)) continue;
+    // No Slack card yet: the poller posts it first (next tick), or suppressed it as spam (never).
+    if (store.get && !store.get("ticket", String(t.id))) continue;
+    if (m === "dry" && store.getMeta(`${key}:dry`)) continue; // dry mode logs each message once
+    const emails = await hubspot.getTicketEmails(t.id, 1).catch(() => []);
+    const last = emails[emails.length - 1];
+    if (last && /INCOMING/i.test(last.direction) && isThankYouOnly(last.text).match) { store.setMeta(key, "thanks"); continue; }
+    const rec = t.properties.hs_last_message_received_at;
+    const trigger = rec && rec !== t.properties.createdate && Date.parse(rec) - Date.parse(t.properties.createdate) > 60000
+      ? `after the customer's message on ${ET_WHEN.format(new Date(rec))} ET` : "new ticket";
+    if (m === "dry") { log(`[dry] would run ticket ${t.id} (${trigger}): ${String(t.properties.subject || "").slice(0, 60)}`); store.setMeta(`${key}:dry`, "1"); continue; }
+    if (count >= cap) { log(`auto DA daily cap (${cap}) reached: ticket ${t.id} not auto-run`); store.setMeta(key, "cap"); logOutcome(store, { ticketId: t.id, subject: t.properties.subject, status: "skipped", reason: "the daily cap" }); continue; }
+    store.setMeta(key, "queued");
+    store.setMeta(countKey, String(++count));
+    enqueue(t, trigger);
+    log(`auto DA queued ticket ${t.id} (${trigger})`);
+  }
+}
+
+module.exports = { isOn, mode, onShift, SUPPORT, waitingOnUs, runKey, etDay, logOutcome, summaryText, isSpam, tick };
