@@ -91,10 +91,10 @@ async function withLock(fn, { waitMs = 120000, staleMs = 600000 } = {}) {
   try { return await fn(); } finally { try { fs.rmSync(p, { force: true }); } catch {} }
 }
 
-function run(args, { timeoutMs }) {
+function run(args, { timeoutMs, cwd } = {}) {
   return new Promise((resolve) => {
     let out = "", err = "", done = false;
-    const child = spawn(GROK_BIN, args, { env: lockedEnv(), stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(GROK_BIN, args, { env: lockedEnv(), stdio: ["ignore", "pipe", "pipe"], ...(cwd ? { cwd } : {}) });
     const finish = (r) => { if (done) return; done = true; clearTimeout(timer); resolve(r); };
     const timer = setTimeout(() => { try { require("./procTree").killTree(child.pid, { graceMs: 1000 }); } catch {} finish({ code: -1, out, err, timedOut: true }); }, timeoutMs);
     child.stdout.on("data", (d) => { out += d; });
@@ -102,6 +102,36 @@ function run(args, { timeoutMs }) {
     child.on("error", (e) => finish({ code: -1, out, err: `${err}${e.message}` }));
     child.on("close", (code) => finish({ code, out, err }));
   });
+}
+
+// Renew the sign-in before each run, OUTSIDE the sandbox. Grok's access token lasts ~6 hours and the
+// CLI renews it by writing auth.json(.lock) in GROK_HOME, which `--sandbox strict` forbids: from
+// 2026-10-27 18:34 every run 401'd, retried silently for 3 minutes and timed out (152 runs, no
+// alert; Brandon: "Grok is still timing out after 3 minutes"). `grok models` makes no model call
+// and runs no tools; it only refreshes the token. → null when signed in, else the reason.
+function refreshSignIn({ runImpl = run } = {}) {
+  return runImpl(["models"], { timeoutMs: 30000, cwd: os.tmpdir() }).then((r) => {
+    const out = `${r.out || ""}\n${r.err || ""}`;
+    if (r.timedOut) return "the sign-in check timed out";
+    if (/not authenticated|log ?in required|please log ?in/i.test(out) && !/logged in with/i.test(out)) return "not signed in";
+    return null;
+  });
+}
+// Did this run fail on the sign-in? Grok's own log says so even when stdout is silent.
+function signInFailedRecently(sinceMs) {
+  try {
+    const p = path.join(GROK_HOME, "logs", "unified.jsonl");
+    const st = fs.statSync(p);
+    const fd = fs.openSync(p, "r");
+    const len = Math.min(st.size, 200000);
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, st.size - len);
+    fs.closeSync(fd);
+    return buf.toString("utf8").split("\n").some((l) => {
+      const ts = Date.parse((l.match(/"ts":"([^"]+)"/) || [])[1]);
+      return ts >= sinceMs && /auth 401|auth refresh failed|Invalid or expired credentials/.test(l);
+    });
+  } catch { return false; }
 }
 
 // Ask Grok one thing. → { text } or { error }. purpose names the caller in the usage log.
@@ -113,8 +143,14 @@ async function ask(prompt, { purpose = "ask", maxTurns = 6, timeoutMs = 150000, 
     const promptFile = path.join(cwd, "prompt.txt"); // in its own folder: it has no tool that reads files
     try {
       fs.writeFileSync(promptFile, redactSecrets(String(prompt)), { mode: 0o600 });
+      const signIn = await refreshSignIn();
+      if (signIn) return { error: `Grok isn't signed in on the Air (${signIn}): GROK_HOME=~/.mioda-grok grok login --device-auth` };
+      const started = Date.now();
       const res = await run(lockedArgs({ cwd, promptFile, maxTurns, model, effort }), { timeoutMs });
-      if (res.timedOut) return { error: `timed out after ${Math.round(timeoutMs / 1000)}s` };
+      if (res.timedOut) {
+        if (signInFailedRecently(started)) return { error: "Grok isn't signed in on the Air (its token was refused): GROK_HOME=~/.mioda-grok grok login --device-auth" };
+        return { error: `timed out after ${Math.round(timeoutMs / 1000)}s` };
+      }
       const p = parseOutput(res.out || res.err);
       if (p.error && /not authenticated|log ?in|sign ?in/i.test(`${p.error} ${res.err}`)) return { error: "Grok isn't signed in on the Air (GROK_HOME=~/.mioda-grok grok login --device-auth)" };
       return p.error ? { error: p.error } : { text: p.text };
@@ -134,7 +170,7 @@ const SEARCH_RULES = [
 ].join(" ");
 const search = (question, opts = {}) => ask(`${SEARCH_RULES}\n\nQuestion: ${question}`, { purpose: "search", ...opts });
 
-module.exports = { ask, search, lockedArgs, lockedEnv, parseOutput, GROK_HOME };
+module.exports = { ask, search, lockedArgs, lockedEnv, parseOutput, refreshSignIn, GROK_HOME };
 
 if (require.main === module) {
   const [cmd, ...rest] = process.argv.slice(2);

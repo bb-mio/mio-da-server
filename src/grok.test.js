@@ -37,3 +37,13 @@ test("model and reasoning effort are passed through only when set", () => {
   const b = lockedArgs({ cwd: "/tmp/x", promptFile: "/tmp/x/p.txt" });
   assert.ok(!b.includes("--reasoning-effort") && !b.includes("--model"));
 });
+
+test("the sign-in is renewed outside the sandbox before each run; a real sign-out is reported, not waited out", async () => {
+  const { refreshSignIn } = require("./grok");
+  const calls = [];
+  const ok = await refreshSignIn({ runImpl: async (args, o) => { calls.push([args, o.timeoutMs]); return { code: 0, out: "You are logged in with grok.com.\n\nDefault model: grok-4.7" }; } });
+  assert.equal(ok, null);
+  assert.deepEqual(calls, [[["models"], 30000]], "only `grok models`: no prompt, no tools, no sandbox flags");
+  assert.equal(await refreshSignIn({ runImpl: async () => ({ code: 0, out: "You are not authenticated.\n" }) }), "not signed in");
+  assert.equal(await refreshSignIn({ runImpl: async () => ({ timedOut: true }) }), "the sign-in check timed out");
+});
