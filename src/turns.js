@@ -1,0 +1,44 @@
+// turns — who said what, counted in turns, for the escalation watch (Brandon, 2026-11-05: "if we
+// reply twice, and the client replies back to us for a third time without approval of resolution").
+// Pure. Messages are [{ id, ts (ms), side: "client" | "us" | "skip", text }], oldest first.
+// Design: docs/plans/2026-11-05-escalation-watch-design.md ("The core: counting turns").
+const OUR_EMAIL = /@(membership\.io|searchie\.io|searchie\.com)\s*>?\s*$/i;
+// Auto-replies, by subject or by how the body opens. A client who mentions being "out of office"
+// mid-message is still writing to us, so the body test only looks at the start.
+const AUTO_SUBJECT = /^\s*(?:automatic reply|auto(?:matic)?[- ]?(?:reply|response)|autoreply|out of (?:the )?office|ooo\b|undeliverable|delivery status notification|mail delivery (?:failed|subsystem)|returned mail)/i;
+const AUTO_BODY = /^\s*(?:this is an automat(?:ed|ic) (?:reply|response|message)|thank you for your (?:email|message)[.,!]? (?:i am|i'm) (?:currently )?(?:out|away)|(?:i am|i'm) (?:currently )?(?:out of (?:the )?office|away from (?:my|the) (?:desk|office)|on (?:annual |parental |maternity )?leave)|auto-?response)/i;
+
+// HubSpot email → side. "EMAIL" is what we sent; forwards and drafts are skipped.
+function sideOfEmail(e) {
+  const dir = String(e.direction || (e.inbound ? "INCOMING_EMAIL" : "EMAIL")).toUpperCase();
+  if (dir === "EMAIL") return "us";
+  if (dir !== "INCOMING_EMAIL") return "skip";
+  if (OUR_EMAIL.test(String(e.from || ""))) return "skip"; // our team on CC
+  if (AUTO_SUBJECT.test(String(e.subject || "")) || AUTO_BODY.test(String(e.text || ""))) return "skip";
+  return "client";
+}
+
+// Slack message → side. Our own messages carry no user_team in client channels (checked
+// 2026-11-05), so a message without another workspace's team is ours only if users.info says staff
+// (our team, not a guest): isStaff(userId). Joins, renames, bot posts and tombstones are skipped.
+const PERSON_SUBTYPES = new Set([undefined, "", "thread_broadcast", "file_share", "me_message"]);
+function sideOfSlack(m, { ourTeam = "T0J5WJFQT", isStaff = () => false } = {}) {
+  if (!m || !m.user || m.bot_id || !PERSON_SUBTYPES.has(m.subtype)) return "skip";
+  if (m.user_team && m.user_team !== ourTeam) return "client";
+  return isStaff(m.user) ? "us" : "client";
+}
+
+// Consecutive messages from the same side are one turn (a client's burst of three emails, our two
+// back-to-back replies). A turn's id is its first message's id.
+function toTurns(msgs) {
+  const out = [];
+  for (const m of msgs) {
+    if (m.side === "skip") continue;
+    const last = out[out.length - 1];
+    if (last && last.side === m.side) { last.msgs.push(m); last.lastTs = m.ts; }
+    else out.push({ side: m.side, id: m.id, firstTs: m.ts, lastTs: m.ts, msgs: [m] });
+  }
+  return out;
+}
+
+module.exports = { sideOfEmail, sideOfSlack, toTurns };
