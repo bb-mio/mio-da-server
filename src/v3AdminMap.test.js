@@ -70,6 +70,10 @@ test("render marks Settings V2 sections as OFF in prod and lists the click paths
   assert.match(md, /\| Business \| Payments \| `\/hubs\/\{hubId\}\/payments` \| ✅ live \|/);
   assert.match(md, /new Settings page \(settingsV2\) is OFF in prod[\s\S]*\*\*Domain\*\*/);
   assert.match(md, /Sequence delivery is held in prod/);
+  // accountV2 is on in this fixture: the rail hides API keys (areas.ts isOn), it lives in Developer tools
+  assert.match(md, /\| API keys \| `\/api-keys` \| ↪ not in the rail: it's Account → Developer tools \|/);
+  const off = am.parseAreas(AREAS); off.platformSubFlags.accountV2 = false;
+  assert.match(am.renderAdminMap({ areas: off, account: [], settingsPages: am.parseSettingsPages(HUBNAV), sha: "x", generatedAt: "t" }), /\| API keys \| `\/api-keys` \| ✅ live \|/);
 });
 
 test("buildAdminMap reads the Production deployment's commit and writes the file", async () => {

@@ -10,7 +10,7 @@ const path = require("path");
 const { V3_DIR, V3_CLAUDE_ARGS, V3_ENV_ALLOW } = require("./v3Prompt");
 const { commitNotes } = require("./v3Drafts");
 
-const FILES = ["v3-facts.md", "known-gaps.md", "parity.md"]; // a missing file is skipped
+const FILES = ["v3-facts.md", "known-gaps.md", "parity.md", "admin-guide.md"]; // a missing file is skipped
 const STATE = () => process.env.V3_CURATE_STATE || path.join(__dirname, "..", "data", "v3-curate-state.json");
 const MAX_OPS = 20, MAX_DELETES = 6, MAX_INSERT_LINES = 8, MAX_LINE = 800, GIVE_UP_AFTER = 3;
 
@@ -58,7 +58,8 @@ function buildPrompt({ releaseText, mapDiff, files }) {
     "- Don't invent behaviour the release notes don't state.",
     "- Prefer editing an existing line to adding one. Add new bullets under the right section heading. Table rows keep the same number of | cells.",
     "- If a known-gaps.md row's problem is now fixed, delete that row.",
-    "- In parity.md never delete a row: update its V3 status (same, moved, partial, missing, planned or unclear), where-in-V3 and ticket cells.", "",
+    "- In parity.md never delete a row: update its V3 status (same, moved, partial, missing, planned or unclear), where-in-V3 and ticket cells.",
+    "- admin-guide.md is the click-path map of the admin. When a release adds, renames, moves or removes a screen, tab, button or label, fix the matching bullet, or add one under the right screen heading. Each bullet stays one line starting with `- **<task>:**`, with exact labels in bold and → between them.", "",
     "Return ONLY a JSON object, no prose and no code fence:",
     '{"ops":[{"file":"v3-facts.md","op":"replace","line":12,"old":"<exact current line>","new":"<new line>"},{"file":"v3-facts.md","op":"insert_after","line":20,"old":"<exact current line 20>","lines":["- new bullet"]},{"file":"known-gaps.md","op":"delete","line":9,"old":"<exact current line>"}],"note":"<one sentence on what changed>"}',
     'If nothing needs changing, return {"ops":[],"note":"<why>"}.', "",

@@ -14,6 +14,6 @@ These are things support will run into, with the Jira ticket (MIO- prefix) so a 
 | MIO-5186 | After a hub moves its domain from V2 to V3, old V2 links (`/playlist/…`, `/file/…`, `/directory`) go nowhere. | Open question | Share the new links. Bookmarks need updating. |
 | MIO-5908 | After a domain move, links in emails or texts open in the browser instead of the white-label app. | Open | None yet. Flag it to the mobile team for app customers. |
 | MIO-5634 | (Internal) Registering a domain reserves it before ownership is proven. | Held until after the Alliance go-live | None needed by support. |
-| MIO-5595 | A custom domain that Cloudflare dropped isn't re-created automatically. | Open | Remove the domain and register it again through the API. |
+| MIO-5595 | A custom domain that Cloudflare dropped isn't re-created automatically. | Open | Hub → Settings → **Domain** → **Remove**, then **Add custom domain** again. |
 | MIO-5018 | Sequence (drip) emails can't be activated, resumed or enrolled in prod. The admin says "Sequence delivery is temporarily unavailable." | On hold on purpose | None. This is a deliberate hold, not a bug. |
 | MIO-5805 | Some admin screens (Coupons, Team) are cramped on phones. | Planned | Use a desktop browser. |

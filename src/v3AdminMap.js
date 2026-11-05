@@ -145,7 +145,9 @@ function renderAdminMap({ areas, account, settingsPages, sha, generatedAt }) {
     "# V3 admin map (PROD)", "",
     `Generated ${generatedAt} from ${REPO} @ ${sha} (the Production deployment). Prod ignores dev overrides, so this is what users see at https://app.member.dev. Use these labels for click paths.`, "",
     "## Left rail", "", "| Menu | Path | In prod |", "|---|---|---|",
-    ...areas.platform.map((a) => `| ${a.label} | \`${a.path}\` | ${on(a.enabled)} |`),
+    // areas.ts isOn(): with accountV2 on, the API keys rail item is hidden and /api-keys redirects
+    // to Account → Developer tools.
+    ...areas.platform.map((a) => `| ${a.label} | \`${a.path}\` | ${a.id === "apiKeys" && areas.platformSubFlags.accountV2 ? "↪ not in the rail: it's Account → Developer tools" : on(a.enabled)} |`),
     "", "## Account sections", "",
   ];
   if (areas.platformSubFlags.accountV2 === false) L.push("⛔ The sectioned Account area (accountV2) is OFF in prod; Account is one page.", "");

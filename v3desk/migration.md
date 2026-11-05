@@ -26,7 +26,7 @@ Written for support, for "will X move over?" questions. Last reviewed: 2026-10-2
 | Custom domain | ✅ Yes, by DNS change | See v3-facts.md §3: TXT records first, then edit the one CNAME to DNS-only. |
 | **Custom CSS** | ❌ No | Dropped and reported. V2's CSS doesn't match V3's page structure (0 of 33 real selectors matched in tests), so it has to be rewritten by hand in V3. |
 | **Analytics history** (page views, plays, watch time, retention) | ❌ No | Lives in V2's Elasticsearch and isn't migrated. |
-| **Tracking pixels / Google Analytics / Facebook Pixel** | ❌ Not automatically | V3 can store a Google Tag Manager ID through the API only (`settings.tracking.gtm_container_id`). There's no field for GA or Facebook IDs, and whether hubs load the GTM container isn't verified yet. |
+| **Tracking pixels / Google Analytics / Facebook Pixel** | ❌ Not automatically | Hub → Settings → **Tracking & footer** → **Google Tag Manager** holds a GTM container ID. There's no field for GA or Facebook IDs (load them inside GTM), and whether hubs load the GTM container isn't verified yet. |
 | Embedded code blocks | ❌ No | Only allowlisted iframes work in V3. |
 | **Old V2 links** (`/playlist/…`, `/file/…`, `/directory`) | ❌ Not redirected | MIO-5186. Bookmarks and old emails stop working; links inside migrated pages are rewritten. |
 | Native mobile app links | ❌ Not yet | Links open in the browser instead of the app (MIO-5908). The app itself is decided per customer (MIO-4574). |

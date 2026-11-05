@@ -16,7 +16,7 @@ Sources are written in brackets:
 ## 1. Where things are (and aren't) in the prod admin
 
 - **The admin was redesigned on 2026-10-27** (admin v1.33.0 and v1.34.0, Milan's design, MIO-5252). Every main screen got the new look: dashboard, Apps, Pages, Content, Library, Automations, Contacts, Members. Lists have a Cards/List switch, and most edits open in a side sheet. If a customer's screenshot looks different from older help, that's why [S 10-27 #8-mio-v3-admin; PL 1.33.0].
-- **Left rail:** Dashboard, Library, Contacts, **Apps** (new), API keys, Notifications, Account. There is no "All hubs" page; the Dashboard is the landing page, and you open a hub from it [MIO-5459; code 10-27].
+- **Left rail:** Dashboard, Library, Contacts, **Apps**, Notifications, Account. **API keys is not in the rail:** it's Account → **Developer tools** (/api-keys redirects there). There is no "All hubs" page; the Dashboard is the landing page, and you open a hub from it [MIO-5459, PL 68cc8162f]
 - **Inside a hub:**
   - Hub group: Preview, Home, Content, Pages, Members, Community, Events
   - Business group: Email, Automations, Payments, Analytics (reordered 10-27)
@@ -26,24 +26,22 @@ Sources are written in brackets:
   - Team
   - Profile & security
   - Payment accounts: the Stripe account every hub pays into
-  - Integrations: the Zoom connection card (Apps has the same and more)
+  - Integrations: the Zoom card (each account's **Automatic import** switch and **Edit playlists**, which the Apps sheet doesn't have) and the podcast card
   - Developer tools: API keys, webhook endpoints, external login, verified domains, OAuth clients
-  - Billing: the creator's own Membership.io plan
+  - Billing: a placeholder ("Billing isn't in the API yet"); no plan, seats or invoices are shown [PL 68cc8162f]
   - [code 10-27]
 - **Hub Settings now has the new multi-section page in prod:** Basics, Sign-up, Domain, Email, Policies, Tracking & footer, Delete hub, turned on in admin v1.35.0 (`settingsV2`, MIO-6176) [PL 1.35.0, 10-27]. `docs/guides/admin-hub-settings.md` describes these screens, and they now match prod.
-- **No admin screen exists (API only, done by support or eng) for:**
-  - import from Stripe
-  - [code 10-27]
-- **Behind switches that are OFF in prod (don't promise them):** hub Forms on the Email page (`emailForms`), the form-submitted automation trigger and "Notify the team" step (`formAutomations`), and contact form history (`contactFormRecord`) [PL 1.29.0 to 1.32.0, MIO-5737; code 10-27].
+- **No admin screen exists (API only, done by support or eng) for:** import from Stripe, contact CSV import, picking webhook events and sending test webhooks, and disconnecting Stripe. Warning and banning members happen in the hub, not the admin [PL 68cc8162f].
+- **Behind switches that are OFF in prod (don't promise them):** hub Forms on the Email page (`emailForms`), Email → Broadcasts (`emailBroadcasts`), the form-submitted automation trigger and "Notify the team" step (`formAutomations`), contact form history (`contactFormRecord`), the Payments → Checkouts tab (hidden; no backend yet) and Notifications → Preferences (hidden) [PL 1.29.0 to 1.32.0, MIO-5737; code 10-27].
 - **Admin sign-up:** public sign-up is closed unless switched on (`VITE_SIGNUP_ENABLED`, MIO-5684, PL 1.25.1). Creators get accounts from us; check https://app.member.dev/register before saying otherwise. Google sign-in is hidden on the admin login page [PL 1.26.0].
 - **Admin status:** an "alpha preview". Know these limits [S 10-22 scrum].
 - **Session expiry keeps your work:** if an admin session expires mid-edit, the page and unsaved work stay in place instead of being lost, and a write that lands right as the session expires is held and replayed once the same person signs back in [MIO-5807, PL 1.41.0].
 - **Inline editor:** an owner or hub admin opens a hub page and adds `?edit=1` to the URL [HUB v0.131.0, v0.132.0, MIO-3863, MIO-4925].
-- **Admin → hub:** "Open hub" / "View page" / "Preview" sign the creator into their hub as themselves [MIO-4344].
+- **Admin → hub:** **Open hub**, **Open in Preview** and **Open as members see it** sign the creator into their hub as themselves [MIO-4344, PL 68cc8162f]
 - **Hub → Admin:** the hub header's **Manage** button signs an owner or admin back into Admin, now that the admin-side handoff pages are live [PL 1.39.0, MIO-6370].
 - **Handoff edge cases fixed:** the Hub → Admin handoff now refuses a live account that has no access to the hub's team, ignores a second **Sign out** click, and wraps a long email instead of overflowing [PL 1.40.0].
 - **Manage works without an Admin cookie, and on phones:** opening Manage signs the hub owner straight into Admin even with no existing Admin session cookie; the desktop account dropdown shows Manage down to 660px wide, and phone account sheets now get their own Manage row for owners and admins [HUB v0.151.0, MIO-6371].
-- **Content pieces (admin v1.37.0):** piece listing, editing and featured files shipped on the Content tab, behind `content_pieces_enabled`. admin-map doesn't list this flag, so whether prod has it on isn't verified; don't promise it yet [PL 1.37.0, MIO-5956].
+- **Content pieces (admin v1.37.0):** piece listing, editing and featured files on the Content tab. A per-hub backend setting (`content_pieces_enabled`) turns it on, not an admin flag, and no prod hub is verified with it on; don't promise it yet [PL 1.37.0, MIO-5956].
 
 ## 2. Connecting apps
 
@@ -57,9 +55,9 @@ Sources are written in brackets:
   - [PL 1.19.0, MIO-5337; S 10-16 Claudiu: connect, browse, import, search, auto-import and disconnect all passed on prod]
 - **App:** V3 uses the same Zoom app as V2 ("Membership.io"). Scopes are `recording:read:admin user:read:admin`. That app is blocked in the EU [S 10-19 Claudiu].
 - **What comes in:** the connected user's cloud recordings, one MP4 per meeting. Zoom's own transcript files are NOT imported; V3 transcribes the video itself, which is on by default.
-- **Manual import:** Apps → Zoom → **Import** lists recent recordings (last 7 or 30 days). Tick up to 50 per import [code 10-27].
+- **Manual import:** Apps → your Zoom account → **Import recordings** → **Last 7 days** or **Last 30 days** → tick up to 50 per import [PL 68cc8162f].
 - **Auto-import (per connection since 10-26/27):**
-  - Each Zoom connection has its own **auto-import on/off switch**. Owner only; others see it disabled. When on, it shows "since <date>" [MIO-5966 Deployed 10-26; admin MIO-6052, PL 1.34.0, 10-27].
+  - Each Zoom connection has its own **Automatic import** switch, in **Account → Integrations** → Zoom card (not on the Apps sheet). Owner only; others see it disabled. When on, it shows "since <date>" [MIO-5966 Deployed 10-26; admin MIO-6052, PL 1.34.0].
   - **New connections start with auto-import OFF.** Connections that already existed before the switch stayed ON. The V2 hand-off copies the team's V2 setting [MIO-5966].
   - **Target playlists:** each connection can send new recordings into up to 10 of the team's playlists, in order. Without targets they land in the team **Library** only [MIO-5967 Deployed 10-26; MIO-6052].
   - New recordings arrive about 5 to 10 minutes after Zoom finishes them. V3 checks Zoom every 5 minutes, because Zoom's webhooks never arrived [MIO-5336, S 10-21].
@@ -130,7 +128,7 @@ Sources are written in brackets:
 ## 4. Payments and checkout
 
 - **✅ Refunds:**
-  - Payments → a payment → Refund. The dialog lists a subscription's payments [PL 1.17.1].
+  - Payments → **Orders** → the order's **•••** → **Refund**, full or **Part of it**. The dialog lists a subscription's payments [PL 68cc8162f].
   - A full refund ends the subscription and removes access within seconds; a partial refund keeps access [MIO-5021; S 10-22 MIO-5714 rehearsal].
   - If Stripe fails during a refund, the admin shows an error and nothing is refunded [MIO-5302].
 - **✅ Payment failed:** members see a notice while Stripe retries [MIO-5037]. Only subscription charges send the payment-failed email, not an abandoned one-time checkout [MIO-5571].
@@ -143,7 +141,7 @@ Sources are written in brackets:
 - **❌ One-time purchases get no receipt or invoice link** in Plan & Billing; subscriptions do [MIO-5474].
 - **Coupons:**
   - They exist under the hub's Payments, and the screen is cramped on phones [MIO-5805].
-  - They moved to Stripe promotion codes [MIO-5236, Done 2026-10-28]: Stripe checks the code at checkout, and coupons now have a duration (once, repeating or forever). They're still created in the admin, never in Stripe.
+  - They moved to Stripe promotion codes [MIO-5236, Done 2026-10-28]: Stripe checks the code at checkout. They're created in the admin, never in Stripe. The admin's **New coupon** form has no duration field (Code, Discount, Works on, Ends, Uses, First purchase only) [PL 68cc8162f].
 - **Products:** Payments → Products now shows each product as **Active** or **Inactive** (replacing On sale/Off sale), and the product dialog no longer has a separate "Show on this hub" switch [PL 1.39.0].
 - **✅ Live in prod:** one-time plan purchases now open a buyer checkout page on Stripe Elements instead of redirecting to Stripe hosted checkout [HUB v0.148.0]. Subscriptions still redirect to Stripe hosted checkout. The rest of the embedded "Checkouts" system [MIO-5691/5692/5693] stays dev only; the Payments → Checkouts tab is now hidden instead of showing an error, since the backend doesn't serve checkouts yet [PL 1.39.0, MIO-6452].
 - **Known bugs:**
@@ -165,7 +163,7 @@ Sources are written in brackets:
 - **Team admins** (not just owners) can use the admin: open the hub, edit pages and customize, with refusal messages now naming the real reason when something's owner-only. Money, credentials and access changes stay owner-only [MIO-4575, MIO-6074, PL 1.41.0]. Team invites go out by email [MIO-4629].
 - **Member roles in the admin:** hub → Members → a member's row menu, or **Role** in their record, sets **Admin**, **Moderator** or **Member** [MIO-6040, PL 1.29.0]. The docs say only the team owner can change roles; release 1.32.0 lets team admins set Moderator or clear a role [MIO-6081]. Banned, suspended or removed members have no role choices.
 - **Resend welcome email or send a sign-in link:** hub → Members → a member's row menu now has **Resend welcome email** and **Send sign-in link** [MIO-6289, PL 1.40.0].
-- **Warning or banning a member** isn't done in the admin. Use the member's profile in the hub ("Open profile in hub") [docs admin-members].
+- **Warning or banning a member** isn't done in the admin. **Members → Moderation** lists **Reports**, **Removed content**, **Muted and banned** and an **Audit log**; acting on a report, warning and banning happen in the hub [PL 68cc8162f].
 - **Muted members:** a muted member now sees a muted notice when trying to comment, instead of a retry error [MIO-5070, HUB v0.144.0].
 - **Notify All for posts:** hub owners and admins can turn on Notify All when posting a discussion, so every member gets notified; it also works for scheduled posts and drafts [MIO-5905, MIO-6292, HUB v0.148.0].
 - **Achievements in the admin:** hub → Members → **Achievements** creates badges [MIO-6030, PL 1.31.0].
@@ -173,7 +171,7 @@ Sources are written in brackets:
   - "Notify members who already qualify" only controls the backfill notifications; qualifying members get the badge either way.
 - **Members can connect an AI app** (Claude, ChatGPT or another MCP client) to their own hub access, by approving a consent screen on the hub's login [docs guides/connect-ai-apps-to-a-hub]. This is the member's own AI app, not a built-in chat.
 - **Connected apps screen:** members now get their own Connected apps screen in their hub account settings, to see and disconnect the AI apps they've approved [MIO-6090, HUB v0.147.0].
-- **Account now lists connected AI apps too:** Account shows the AI apps connected to the team (for example an MCP client used to build hubs), each with a **Disconnect** button [MIO-5264, MIO-4416, PL 1.40.0].
+- **Connected AI apps:** Account → **Profile & security** → **Connected AI apps** lists the AI apps (Claude, ChatGPT, MCP clients) you approved for your own account, each with **Disconnect** [MIO-5264, MIO-4416, PL 1.40.0].
 - **A floating Wisdom chat bubble now shows on hub pages for the Alliance account only** [MIO-6188, HUB v0.145.0, Merged 2026-10-28]. It reopens the legacy V2 chat panel, not a new built-in AI assistant, and isn't offered to other hubs. Don't promise it to other customers.
 - **Member sign-in:** members sign in by magic link (email). Creators sign in to the admin with a password.
 

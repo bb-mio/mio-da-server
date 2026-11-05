@@ -7,7 +7,7 @@ const fs = require("fs");
 const path = require("path");
 const { V3_DIR, V3_CLAUDE_ARGS, V3_ENV_ALLOW } = require("./v3Prompt");
 
-const CURATED = new Set(["v3-facts.md", "known-gaps.md", "migration.md", "parity.md"]);
+const CURATED = new Set(["v3-facts.md", "known-gaps.md", "migration.md", "parity.md", "admin-guide.md"]);
 const DRAFTS = () => process.env.V3_DRAFTS_DIR || path.join(__dirname, "..", "data", "v3-drafts");
 const THREAD = () => process.env.V3_NOTES_THREAD_FILE || path.join(__dirname, "..", "data", "v3-notes-thread.json");
 const NOTES_CHANNEL = () => process.env.V3_NOTES_CHANNEL || "C0C71HWMYP7"; // #mio-agent-logs

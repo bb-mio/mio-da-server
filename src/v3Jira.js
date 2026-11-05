@@ -16,7 +16,7 @@ const { withRetry } = require("./v3Knowledge");
 
 const KEY = /\bMIO-\d{1,6}\b/g;
 // CLAUDE.md is left out on purpose: its examples aren't citations.
-const CURATED = ["v3-facts.md", "known-gaps.md", "migration.md", "parity.md"];
+const CURATED = ["v3-facts.md", "known-gaps.md", "migration.md", "parity.md", "admin-guide.md"];
 const FIELDS = "summary,status,updated,created,issuetype";
 const LIMITS = { shipped: 150, merged: 100, qa: 60, closed: 40, created: 100 };
 const ALERT_AFTER_FAILS = 2; // one blip is normal; two runs in a row is worth a look
