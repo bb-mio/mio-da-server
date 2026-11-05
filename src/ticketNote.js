@@ -41,4 +41,29 @@ function buildBody({ draft, trigger, by = null, caution = "", review = "", slack
   return `${head}${warn}${banner}${body}${tail}`.slice(0, MAX);
 }
 
-module.exports = { buildBody, mdToHtml, MAX };
+// Write one note for one run. Never throws: → { ok, noteId, attached, failedUploads } | { ok:false, error }
+// | { dry:true, body } | { skipped:true }.
+async function write({ hubspot, ticket, contactId = null, draft, trigger, by = null, caution = "", review = "", slackUrl = "", images = [], timedOut = false, env = process.env, log = () => {} }) {
+  if (env.DA_TICKET_NOTES === "0") return { skipped: true };
+  if (String(env.AUTO_DA || "").toLowerCase() === "dry") {
+    const body = buildBody({ draft, trigger, by, caution, review, slackUrl, shots: images.length, timedOut });
+    log(`[dry] note for ticket ${ticket.id} (${body.length} chars, ${images.length} screenshots)`);
+    return { dry: true, body };
+  }
+  const ids = [];
+  let failed = 0;
+  for (const img of images.slice(0, 10)) {
+    try { ids.push(await hubspot.uploadPrivateFile({ path: img.path, name: `ticket-${ticket.id}-${ids.length + 1}.png` })); }
+    catch (e) { failed++; log(`note screenshot upload failed: ${e.message}`); }
+  }
+  let body = buildBody({ draft, trigger, by, caution, review, slackUrl, shots: ids.length, timedOut });
+  if (failed) body += `<p>${failed} screenshot${failed > 1 ? "s" : ""} couldn't be attached: screenshots in the Slack thread.</p>`;
+  try {
+    const r = await hubspot.createNote({ body, ticketId: ticket.id, contactId, attachmentIds: ids });
+    return { ok: true, noteId: r.id, attached: ids.length, failedUploads: failed };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e).slice(0, 200) };
+  }
+}
+
+module.exports = { buildBody, mdToHtml, write, MAX };

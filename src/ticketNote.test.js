@@ -29,3 +29,31 @@ test("HTML is escaped; long answers are cut with a pointer to Slack", () => {
   assert.ok(long.length <= MAX);
   assert.match(long, /full answer in the <a href="https:\/\/s\/p1">Slack thread<\/a>/);
 });
+
+const { write } = require("./ticketNote");
+const fakeHs = (over = {}) => ({ uploads: [], notes: [], async uploadPrivateFile(f) { this.uploads.push(f.path); return `f${this.uploads.length}`; }, async createNote(n) { this.notes.push(n); return { id: "N1" }; }, ...over });
+
+test("uploads screenshots privately, then one note with them attached", async () => {
+  const hs = fakeHs();
+  const r = await write({ hubspot: hs, ticket: { id: "9", senderEmail: "" }, draft: "*Summary:* x", trigger: "new ticket", images: [{ path: "/tmp/a.png" }, { path: "/tmp/b.png" }], env: {} });
+  assert.deepEqual(hs.uploads, ["/tmp/a.png", "/tmp/b.png"]);
+  assert.deepEqual(hs.notes[0].attachmentIds, ["f1", "f2"]);
+  assert.equal(hs.notes[0].ticketId, "9");
+  assert.deepEqual(r, { ok: true, noteId: "N1", attached: 2, failedUploads: 0 });
+});
+
+test("a failed upload still writes the note and says so; a failed note is reported, not thrown", async () => {
+  const hs = fakeHs({ async uploadPrivateFile() { throw new Error("HubSpot file upload 403"); } });
+  const r = await write({ hubspot: hs, ticket: { id: "9" }, draft: "x", trigger: "new ticket", images: [{ path: "/tmp/a.png" }], env: {} });
+  assert.equal(r.ok, true);
+  assert.match(hs.notes[0].body, /screenshots in the Slack thread/);
+  const bad = await write({ hubspot: fakeHs({ async createNote() { throw new Error("HubSpot 500"); } }), ticket: { id: "9" }, draft: "x", trigger: "new ticket", env: {} });
+  assert.deepEqual(bad, { ok: false, error: "HubSpot 500" });
+});
+
+test("AUTO_DA=dry and DA_TICKET_NOTES=0 write nothing", async () => {
+  const hs = fakeHs();
+  assert.equal((await write({ hubspot: hs, ticket: { id: "9" }, draft: "x", trigger: "new ticket", env: { AUTO_DA: "dry" } })).dry, true);
+  assert.equal((await write({ hubspot: hs, ticket: { id: "9" }, draft: "x", trigger: "new ticket", env: { DA_TICKET_NOTES: "0" } })).skipped, true);
+  assert.equal(hs.notes.length + hs.uploads.length, 0);
+});
