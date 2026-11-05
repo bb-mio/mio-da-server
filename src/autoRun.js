@@ -22,4 +22,23 @@ function isOn(now = new Date(), env = process.env) {
   return !onShift(now);
 }
 
-module.exports = { isOn, mode, onShift };
+// Mio - Support (stage ids read from the pipeline, 2026-11-05).
+const SUPPORT = { pipeline: "26983269", stageNew: "61795075", waitingOnDev: "70927720" };
+const ms = (v) => (v ? Date.parse(v) || 0 : 0);
+
+// Pure: a ticket search result → is the customer waiting on us? Our first reply always comes
+// minutes to hours after a ticket opens (no auto-acknowledgments, checked 2026-11-05), so "sent"
+// means a person answered.
+function waitingOnUs(t) {
+  const p = t.properties || {};
+  if (String(p.hs_pipeline) !== SUPPORT.pipeline) return false;
+  if (String(p.hs_is_closed) === "true") return false;
+  if (String(p.hs_pipeline_stage) === SUPPORT.waitingOnDev) return false;
+  const rec = ms(p.hs_last_message_received_at), sent = ms(p.hs_last_message_sent_at);
+  if (rec) return rec > sent;
+  return !sent && String(p.hs_pipeline_stage) === SUPPORT.stageNew;
+}
+// The store key that marks "the DA already ran for this customer message".
+const runKey = (t) => `autorun:${t.id}:${(t.properties || {}).hs_last_message_received_at || (t.properties || {}).createdate}`;
+
+module.exports = { isOn, mode, onShift, SUPPORT, waitingOnUs, runKey };

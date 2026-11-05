@@ -25,3 +25,22 @@ test("AUTO_DA override: on / off / dry / schedule (default)", () => {
   assert.equal(isOn(thuNoon, { AUTO_DA: "dry" }), false);   // dry follows the schedule
   assert.equal(mode({ AUTO_DA: "nonsense" }), "schedule");
 });
+
+const { waitingOnUs, runKey, SUPPORT } = require("./autoRun");
+const T = (p) => ({ id: "1", properties: { hs_pipeline: "26983269", hs_pipeline_stage: "61795077", hs_is_closed: "false", createdate: "2026-11-05T22:00:00Z", ...p } });
+
+test("waiting on us: the customer's latest message is newer than our latest reply", () => {
+  assert.equal(waitingOnUs(T({ hs_last_message_received_at: "2026-11-05T23:00:00Z", hs_last_message_sent_at: "2026-11-05T22:30:00Z" })), true);
+  assert.equal(waitingOnUs(T({ hs_last_message_received_at: "2026-11-05T22:00:00Z", hs_last_message_sent_at: "2026-11-05T22:30:00Z" })), false); // an agent answered
+  assert.equal(waitingOnUs(T({ hs_last_message_received_at: "2026-11-05T22:00:00Z" })), true);  // never answered
+  assert.equal(waitingOnUs(T({ hs_pipeline_stage: "61795075" })), true);                         // a New ticket with no messages (form)
+  assert.equal(waitingOnUs(T({ hs_pipeline_stage: "61795077" })), false);                        // no messages, not New: nothing to answer
+  assert.equal(waitingOnUs(T({ hs_is_closed: "true", hs_last_message_received_at: "2026-11-05T23:00:00Z" })), false);
+  assert.equal(waitingOnUs(T({ hs_pipeline_stage: SUPPORT.waitingOnDev, hs_last_message_received_at: "2026-11-05T23:00:00Z" })), false);
+  assert.equal(waitingOnUs(T({ hs_pipeline: "0", hs_last_message_received_at: "2026-11-05T23:00:00Z" })), false); // TME - Support
+});
+
+test("one run per customer message", () => {
+  assert.equal(runKey(T({ hs_last_message_received_at: "2026-11-05T23:00:00Z" })), "autorun:1:2026-11-05T23:00:00Z");
+  assert.equal(runKey(T({})), "autorun:1:2026-11-05T22:00:00Z"); // no messages: keyed on creation
+});
