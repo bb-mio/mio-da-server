@@ -28,6 +28,19 @@ const log = (...a) => console.log(new Date().toISOString(), "[draft-worker]", ..
 
   const hubspot = createHubspotClient({});
   const ticket = await hubspot.fetchTicket(ticketId);
+  // An automatic (after-hours) run checks again just before it starts: still off shift, still
+  // open, still waiting on us (src/autoRun.js). Skips go in the day log for the 9 AM summary.
+  if (process.env.MIODA_AUTO_RUN === "1") {
+    const ar = require("./autoRun");
+    let open = null;
+    try { open = await hubspot.searchOpenSupport(); } catch (e) { log(`auto run recheck failed for ${ticketId}: ${e.message}`); }
+    const fresh = open && open.find((t) => String(t.id) === String(ticketId));
+    const why = !ar.isOn() ? "the shift started" : !open ? "HubSpot search failed" : !fresh ? "closed or moved" : !ar.waitingOnUs(fresh) ? "an agent answered" : null;
+    if (why) {
+      ar.logOutcome(store, { ticketId, subject: ticket.subject, status: open ? "skipped" : "failed", reason: why, url: ticket.url });
+      log(`auto run skipped for ${ticketId}: ${why}`); store.close(); process.exit(0);
+    }
+  }
   // Pull the FULL ticket the way /engineer does: customer email + email thread +
   // downloaded screenshots/attachments. The DA should almost never lack an id/URL.
   try {
@@ -58,7 +71,13 @@ const log = (...a) => console.log(new Date().toISOString(), "[draft-worker]", ..
     finally { clearTimeout(timer); }
   }
 
-  await runDraftAndPost({ ticket, slack, store, thread_ts, log, extraContext: context, statusTs });
+  const outcome = await runDraftAndPost({ ticket, slack, store, thread_ts, log, extraContext: context, statusTs });
+  if (process.env.MIODA_AUTO_RUN === "1") require("./autoRun").logOutcome(store, {
+    ticketId, subject: ticket.subject, url: ticket.url,
+    status: outcome && outcome.status === "failed" ? "failed" : outcome && outcome.status === "timeout" ? "timeout" : "ok",
+    reason: (outcome && (outcome.error || outcome.noteError)) || undefined,
+    caution: /^(🔴|🟠|⚠️)/.test(ticket._valueLine || ""),
+  });
   store.close();
   process.exit(0);
 })().catch((e) => { log("worker error:", e.message); process.exit(1); });

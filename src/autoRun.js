@@ -41,4 +41,28 @@ function waitingOnUs(t) {
 // The store key that marks "the DA already ran for this customer message".
 const runKey = (t) => `autorun:${t.id}:${(t.properties || {}).hs_last_message_received_at || (t.properties || {}).createdate}`;
 
-module.exports = { isOn, mode, onShift, SUPPORT, waitingOnUs, runKey };
+// The day log (meta autorun:log:<YYYY-MM-DD, Eastern>) the 9 AM summary reads.
+const etDay = (d = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(d);
+function logOutcome(store, entry) {
+  const key = `autorun:log:${entry.day || etDay()}`;
+  let list = [];
+  try { list = JSON.parse(store.getMeta(key) || "[]"); } catch {}
+  list.push({ at: new Date().toISOString(), ...entry });
+  store.setMeta(key, JSON.stringify(list.slice(-300)));
+}
+function summaryText(entries, { label = "Overnight" } = {}) {
+  if (!entries.length) return `*${label}:* no automatic DA runs.`;
+  const ok = entries.filter((e) => e.status === "ok" || e.status === "timeout");
+  const failed = entries.filter((e) => e.status === "failed");
+  const skipped = entries.filter((e) => e.status === "skipped");
+  const caution = ok.filter((e) => e.caution);
+  const reasons = [...new Set(skipped.map((e) => e.reason))].join(", ");
+  const link = (e) => `<${e.url}|${String(e.subject || e.ticketId).replace(/[<>|]/g, "").slice(0, 60)}>`;
+  const L = [`*${label}:* ${ok.length} ticket${ok.length === 1 ? "" : "s"} run, ${caution.length} ⚠️ caution, ${failed.length} failed, ${skipped.length} skipped${reasons ? ` (${reasons})` : ""}`];
+  if (caution.length) L.push(`⚠️ ${caution.map(link).join(" · ")}`);
+  if (ok.length) L.push(`Notes written: ${ok.filter((e) => !e.caution).map(link).join(" · ") || "(all listed above)"}`);
+  if (failed.length) L.push(`failed: ${failed.map((e) => `${link(e)} (${e.reason || "?"})`).join(" · ")}`);
+  return L.join("\n").slice(0, 3900);
+}
+
+module.exports = { isOn, mode, onShift, SUPPORT, waitingOnUs, runKey, etDay, logOutcome, summaryText };
