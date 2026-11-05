@@ -86,6 +86,7 @@ Sources are written in brackets:
   - Connecting starts from one of the team's hubs. With no hub, the button is hidden and it says **Create a hub first**.
   - The hub's Home page also shows a **Connect Stripe** step.
   - [docs guides/platform-account, admin-hub-home]
+- **Account Payments now shows which Stripe account is connected** [PL 1.42.0].
 - **One Stripe account per team.** It pays for all of the team's hubs.
 - **🛑 Disconnecting Stripe does NOT stop subscriptions already billing.** They keep renewing at Stripe [MIO-4013, open].
 - **A disconnected Stripe account stays tied to its old team.** Another team gets "already connected to a different team" (409) [MIO-5512, open].

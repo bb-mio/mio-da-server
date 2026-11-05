@@ -129,7 +129,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Pinned posts | Pinned discussions | same | Pinning by elevated members; a Pinned posts section for pages | MIO-5881 |
 | Broadcast posts | Broadcast posts (Grow+): in-app, email, push | same | A discussion marked broadcast notifies members (the toggle is now called Notify All); owners and admins only, and works for scheduled posts and drafts too | MIO-5905 |
 | Direct messages | Conversations | same | 1:1 and group DMs in the hub; gap scan 10-08 said group DM history isn't migrated | [docs] |
-| Moderation reports | Hub reports and removed content | moved | Hub → Members → **Moderation** (**Reports**, **Removed content**, **Muted and banned**, **Audit log**); acting on reports happens in the hub | [admin-guide] |
+| Moderation reports | Hub reports and removed content | moved | Hub → Members → **Moderation** (**Reports**, **Removed content**, **Muted and banned**, **Audit log**); unseen reports also show in Home → **Needs you**; acting on reports happens in the hub | MIO-5843 |
 | Community guidelines and banner | Discussions page | same | Edit the Discussions banner and Guidelines card in the editor | MIO-5628 |
 | Events and calendar | Calendar page | moved | Hub → Events with RSVPs (going, maybe, not going) and an .ics calendar feed | [docs] |
 | In-hub notifications | Hub notifications | same | Notification inbox and preferences in the hub | [docs] |

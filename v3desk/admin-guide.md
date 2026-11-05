@@ -1,6 +1,6 @@
 # V3 admin guide (app.member.dev)
 
-Built from the production admin source (Searchie-Inc/mio-platform @ 68cc8162f, Admin v1.41.0) on 2026-11-05.
+Built from the production admin source (Searchie-Inc/mio-platform @ 68cc8162f, Admin v1.42.0) on 2026-11-05.
 Bold text is the exact on-screen label; → separates clicks; `{hubId}` paths are inside a hub (Dashboard → a hub card).
 If generated/admin-map.md or generated/releases.md is newer and disagrees with a line here, they win.
 "Owner only" marks controls only the team owner can use. Team admins can open the hub, edit pages and customize.
@@ -101,7 +101,7 @@ Sequence delivery is held in prod: controls that start sequence emails are disab
 - **Disconnect an AI app:** **Connected AI apps** → the app's row → **Disconnect**. These are the AI apps (Claude, ChatGPT, MCP clients) you approved for your own account.
 
 ## Account → Payment accounts (`/account/payments`)
-- **What's here:** the team's Stripe status: **Connect Stripe**, **Payments aren't enabled** (with **Continue in Stripe**) or **Ready to accept payments**. One Stripe account pays for every hub on the team. Owner only.
+- **What's here:** the team's Stripe status: **Connect Stripe**, **Payments aren't enabled** (with **Continue in Stripe**) or **Ready to accept payments**, now naming which Stripe account is connected. One Stripe account pays for every hub on the team. Owner only [PL 1.42.0].
 - **Connect Stripe:** **Payment accounts** → **Connect Stripe** → finish on Stripe and return. With no hub yet it shows **Create a hub first**.
 - **Finish an unfinished setup:** **Payment accounts** → **Continue in Stripe**.
 - **Disconnect Stripe:** there is no disconnect button in the admin.
@@ -139,7 +139,7 @@ Sequence delivery is held in prod: controls that start sequence emails are disab
 - **Change or leave the hub:** the hub tile at the top of the rail → pick another hub or **See all hubs**; **Exit to platform** at the bottom of the rail.
 
 ## Home (`/hubs/{hubId}`)
-- **What's here:** **Overview** cover (hub name, address with **Copy URL**, favicon), stats, **Needs you** and **Get started**, and **Activity** (**All**, **Joined**, **Posted**, **Paid**).
+- **What's here:** **Overview** cover (hub name, address with **Copy URL**, favicon), stats, **Needs you** (now also surfaces unseen member reports) and **Get started**, and **Activity** (**All**, **Joined**, **Posted**, **Paid**) [MIO-5843, PL 1.42.0].
 - **Copy the hub link:** Home → **Copy URL** on the cover.
 - **Change the favicon:** Home → the pen on the cover picture (**Change favicon**).
 - **Clear an alert:** Home → **Needs you** → **Mark as fixed** or **Dismiss**.
@@ -270,8 +270,8 @@ Sequence delivery is held in prod: controls that start sequence emails are disab
 - **Default address:** `hub.member.dev/<slug>`; change the slug in **Basics**.
 
 ## Settings → Email (`/hubs/{hubId}/settings/email`)
-- **What's here:** **Email** (**From name**, **Reply-to email**), **Your mail server**, **Deliverability** and **Blocked addresses**. The same controls sit on hub **Email** → **Sending**, **Deliverability** and **Blocked addresses**.
-- **Sender name and reply-to:** **Settings** → **Email** → **From name**, **Reply-to email** → **Save**.
+- **What's here:** **Your mail server**, **Deliverability** and **Blocked addresses**, plus a link to **Email → Sending** for the sender name and reply-to instead of repeating that form [MIO-6307, PL 1.42.0].
+- **Sender name and reply-to:** **Settings** → **Email** links to **Email → Sending** → **From name**, **Reply-to email** → **Save** [MIO-6307].
 - **Use your own SMTP:** **Email** → **Your mail server** → **Server address**, **Port**, **Encryption**, **Username**, **Password**, sender → **Test and turn on** (owner only). Sequences pause while it's on.
 - **Test or switch off SMTP:** **Your mail server** → **Send test** (to your own address), or **Turn off** → **Turn off**.
 - **Block an address:** **Blocked addresses** → **Block address** → **Email address** (owner only). Unsubscribes and spam reports are listed here too.
