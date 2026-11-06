@@ -185,4 +185,4 @@ async function ticketPass({ open, mapping = {}, mentionFor, store, slack, readTh
   return posts;
 }
 
-module.exports = { mode, highValueOf, messageFor, decide, ticketPass, valueOfEmail, ESC_KEYS, REASONS };
+module.exports = { mode, highValueOf, messageFor, decide, ticketPass, valueOfEmail, quoteOf, ESC_KEYS, REASONS };

@@ -39,4 +39,136 @@ function slackCall({ userToken = process.env.SLACK_USER_TOKEN, botToken = proces
   };
 }
 
-module.exports = { guard, slackCall, READS };
+const turns = require("./turns");
+const esc = require("./escalationWatch");
+const { etDay } = require("./autoRun");
+const OUR_TEAM = process.env.SLACK_TEAM_ID || "T0J5WJFQT";
+const WORKSPACE = "https://northresults.slack.com";
+const RESOLVED = /^(white_check_mark|heavy_check_mark|ballot_box_with_check|white_tick|done)$/;
+const ms = (ts) => Math.round(Number(ts) * 1000);
+const linkTo = (ch, ts, root) => `${WORKSPACE}/archives/${ch}/p${String(ts).replace(".", "")}${root && root !== ts ? `?thread_ts=${root}&cid=${ch}` : ""}`;
+
+// Who's who, through users.info (bot token): staff = our team, not a guest, not a bot.
+// null when the lookup failed (the thread waits for the next pass).
+function createPeople(call, ourTeam) {
+  const cache = new Map();
+  return async (id) => {
+    if (!cache.has(id)) {
+      const u = await call("bot", "users.info", { user: id }).then((r) => r.user || null).catch(() => null);
+      if (!u) return null;
+      cache.set(id, { staff: u.team_id === ourTeam && !u.is_restricted && !u.is_ultra_restricted && !u.is_bot,
+        name: (u.profile && (u.profile.display_name || u.profile.real_name)) || u.real_name || u.name || "" });
+    }
+    return cache.get(id);
+  };
+}
+
+function cardFor({ client, channel, kind, lastOurs, quote, link, valueLine }) {
+  const head = `🏢 *${client.name}* (Enterprise) in <#${channel}>: ${kind === "new" ? "new conversation" : `follow-up after ${lastOurs || "our"} replied`}`;
+  const text = `${head}${valueLine ? `\n${valueLine}` : ""}\n${esc.quoteOf(quote)}`.slice(0, 2900);
+  return { text, blocks: [
+    { type: "section", text: { type: "mrkdwn", text } },
+    { type: "actions", elements: [
+      { type: "button", style: "primary", text: { type: "plain_text", text: "🤖 Run DA", emoji: true }, action_id: "ent_run_da", value: link },
+      { type: "button", text: { type: "plain_text", text: "Open in Slack", emoji: true }, action_id: "ent_open", url: link },
+    ] },
+  ] };
+}
+
+// One thread: cards for new client turns, then the escalation decision. Returns the posts made.
+async function scanThread({ call, post, people, channel, client, root, init, store, ourTeam, daChannel, read, findEscalation, valueLine, log }) {
+  const key = `ent:${channel}:${root.ts}`;
+  let st = {};
+  try { st = JSON.parse(store.getMeta(key) || "{}"); } catch {}
+  const seen = Number(st.seen || init);
+  const raw = root.reply_count ? ((await call("user", "conversations.replies", { channel, ts: root.ts, limit: 200 })).messages || [root]) : [root];
+  const ids = new Set();
+  for (const m of raw) {
+    if (m.user && !(m.user_team && m.user_team !== ourTeam)) ids.add(m.user);
+    for (const r of m.reactions || []) for (const u of r.users || []) ids.add(u);
+  }
+  const who = new Map();
+  for (const id of ids) { const p = await people(id); if (!p) throw new Error(`couldn't look up ${id}`); who.set(id, p); }
+  const staff = (u) => !!(who.get(u) || {}).staff;
+  const msgs = raw.map((m) => ({ id: m.ts, ts: ms(m.ts), side: turns.sideOfSlack(m, { ourTeam, isStaff: staff }), text: m.text || "", user: m.user }));
+  const resets = raw.filter((m) => (m.reactions || []).some((r) => RESOLVED.test(r.name) && (r.users || []).some(staff))).map((m) => ms(m.ts) + 1);
+  const all = turns.toTurns(msgs);
+  let posts = 0;
+  // A client turn is new when its first message is (compare Slack ts strings as numbers: exact, no ms rounding).
+  for (const t of all.filter((x) => x.side === "client" && Number(x.id) > seen)) {
+    const prev = all[all.indexOf(t) - 1];
+    const kind = prev && prev.side === "us" ? "followup" : "new";
+    const lastOurs = prev ? (who.get(prev.msgs[prev.msgs.length - 1].user) || {}).name : "";
+    const link = linkTo(channel, t.id, root.ts);
+    const quote = t.msgs.map((m) => m.text).join("\n");
+    if (!st.card) {
+      const r = await post(cardFor({ client, channel, kind, lastOurs, quote, link, valueLine: await valueLine(client).catch(() => "") }), "enterprise card");
+      st.card = r.ts;
+      store.setMeta(key, JSON.stringify(st)); // a later failure in this pass must not post the card twice
+    } else {
+      await post({ text: `💬 *${client.name}* wrote again in <#${channel}>${kind === "followup" ? ` after ${lastOurs || "our"} reply` : ""} (<${link}|open>):\n${esc.quoteOf(quote)}`, thread_ts: st.card }, "enterprise reply");
+    }
+    posts++;
+  }
+  const d = await esc.decide({ messages: msgs, state: st, resets, log, deps: {
+    valueOf: async () => ({ high: true, label: `${client.name} (Enterprise)`, valueBit: "", name: client.name }),
+    read: (input) => read(input, { log }),
+    findEscalation: async (o) => findEscalation({
+      threadMessages: st.card && st.card !== "dry" ? ((await call("bot", "conversations.replies", { channel: daChannel, ts: st.card, limit: 200 })).messages || []) : [],
+      customer: { emails: (client.emails || []).map((e) => e.email), names: client.aliases && client.aliases.length ? client.aliases : [client.name] }, ...o }),
+  } });
+  if (d.action) {
+    await post({ ...esc.messageFor(d.action, { threadTs: st.card, ref: `s:${channel}:${root.ts}`, ticket: false }), thread_ts: st.card }, `escalation ${d.action.kind}`);
+    posts++;
+  }
+  // seen moves on either way (no card or note twice); escRetry makes the next pass decide again
+  // after a failed value check or AI read.
+  store.setMeta(key, JSON.stringify({ ...st, ...d.state, seen: Math.max(seen, ...raw.map((m) => Number(m.ts))), escRetry: !!d.retry }));
+  return posts;
+}
+
+// One pass over the Enterprise channels. deps: call (raw Slack, guarded here), store, read
+// (escalationRead.read), findEscalation (escalation.findEscalation with search deps), valueLine.
+async function tick({ call, store, reg = require("./clientRegistry").load(), daChannel = process.env.SLACK_TICKET_CHANNEL || "C0BER0XHD2S", ourTeam = OUR_TEAM,
+  env = process.env, now = new Date(), log = () => {}, read, findEscalation, valueLine = async () => "" }) {
+  const m = esc.mode(env);
+  if (m === "off") return { posts: 0 };
+  const cr = require("./clientRegistry");
+  const safe = guard(call, { daChannel, clientChannels: new Set(cr.clientChannelIds(reg)) });
+  const people = createPeople(safe, ourTeam);
+  const post = async (msg, what) => {
+    if (m === "dry") { log(`[dry] ${what}: ${String(msg.text).replace(/\s+/g, " ").slice(0, 200)}`); return { ts: "dry" }; }
+    const r = await safe("bot", "chat.postMessage", { unfurl_links: false, unfurl_media: false, ...msg, channel: daChannel });
+    return { ts: r.ts };
+  };
+  const nowSec = now.getTime() / 1000;
+  let posts = 0;
+  for (const { channel, client } of cr.enterpriseChannels(reg)) {
+    const init = Number(store.getMeta(`ent:init:${channel}`) || 0);
+    if (!init) { store.setMeta(`ent:init:${channel}`, String(nowSec)); continue; } // first pass: start from now
+    let history;
+    try {
+      history = await safe("user", "conversations.history", { channel, oldest: String(nowSec - Number(env.ENTERPRISE_LOOKBACK_DAYS || 60) * 86400), limit: 200 });
+    } catch (e) {
+      const day = etDay(now);
+      if (store.getMeta(`ent:readfail:${channel}`) !== day) { log(`enterprise watch: can't read ${client.name} (${channel}): ${e.slackError || e.message}`); store.setMeta(`ent:readfail:${channel}`, day); }
+      if (!store.getMeta(`ent:readfail-noted:${channel}`)) {
+        await post({ text: `⚠️ The Enterprise watch can't read <#${channel}> (${client.name}): ${e.slackError || e.message}. Its threads aren't being watched.` }, "read failure").catch(() => {});
+        store.setMeta(`ent:readfail-noted:${channel}`, "1");
+      }
+      continue;
+    }
+    const roots = (history.messages || []).filter((x) => !x.thread_ts || x.thread_ts === x.ts).sort((a, b) => Number(a.ts) - Number(b.ts));
+    for (const root of roots) {
+      let st = {};
+      try { st = JSON.parse(store.getMeta(`ent:${channel}:${root.ts}`) || "{}"); } catch {}
+      const latest = Math.max(Number(root.ts), Number(root.latest_reply || 0));
+      if (latest <= Number(st.seen || init) && !st.escRetry) continue;
+      try { posts += await scanThread({ call: safe, post, people, channel, client, root, init, store, ourTeam, daChannel, read, findEscalation, valueLine, log }); }
+      catch (e) { log(`enterprise watch: ${client.name} thread ${root.ts} skipped (${e.message})`); }
+    }
+  }
+  return { posts };
+}
+
+module.exports = { guard, slackCall, READS, tick, createPeople, cardFor };
