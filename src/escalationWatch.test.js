@@ -106,3 +106,68 @@ test("failures: value or AI failing → no warning, retried at most 3 times a tu
 test("a person's dropdown pick for this episode silences it", async () => {
   assert.equal((await decide({ messages: conv, state: { escQuiet: "m0" }, deps: deps() })).why, "already handled this episode");
 });
+
+const { ticketPass } = require("./escalationWatch");
+const memStore = (init = {}) => { const m = new Map(Object.entries(init)); return { getMeta: (k) => m.get(k), setMeta: (k, v) => m.set(k, v), get: (s, id) => m.get(`${s}:${id}`), set: (s, id, v) => m.set(`${s}:${id}`, v) }; };
+const at0 = Date.parse("2026-11-02T14:00:00Z");
+const email = (id, dir, text, hrs, from = "matt@client.com") => ({ id, direction: dir, inbound: dir === "INCOMING_EMAIL", text, from, subject: "Videos", ts: at0 + hrs * H });
+const THREAD = [email("e1", "INCOMING_EMAIL", "Videos won't play", 0), email("e2", "EMAIL", "Try clearing cache", 1, "erika@membership.io"), email("e3", "INCOMING_EMAIL", "Still nothing", 2), email("e4", "EMAIL", "Send a recording?", 3, "erika@membership.io"), email("e5", "INCOMING_EMAIL", "Here. Still broken.", 4)];
+const T = (over = {}) => ({ id: "42", pipelineId: "26983269", ownerId: "7", ownerEmail: "erika@membership.io", stageName: "Waiting on us", lastCustomerResponseAt: "2026-11-02T18:00:00Z", url: "https://hs/42", ...over });
+const pass = (over = {}) => {
+  const posts = [];
+  const args = {
+    open: [T()], mapping: { "erika@membership.io": "U_ERIKA" }, mentionFor: require("./ticketWatch").mentionFor,
+    store: memStore({ "ticket:42": "171.5", "watch:42": JSON.stringify({ escCheckedAt: 0, sla: "" }) }),
+    slack: { post: async (m) => { posts.push(m); return { ts: "p" }; } }, readThread: async () => [], postCard: null,
+    hsTickets: { emails: async () => THREAD, closeTimes: async () => [] },
+    valueOf: async () => ({ email: "matt@client.com", self: { found: true, level: "very_high", name: "Matt Client" }, links: [] }),
+    read: async () => ({ label: "unresolved", why: "x" }), findEscalation: async () => null,
+    env: { ESCALATION_WATCH: "on" }, log: () => {}, ...over,
+  };
+  return { posts, args };
+};
+
+test("off: nothing is read or posted", async () => {
+  let reads = 0;
+  const p = pass({ env: {}, hsTickets: { emails: async () => { reads++; return THREAD; }, closeTimes: async () => [] } });
+  assert.equal(await ticketPass(p.args), 0);
+  assert.equal(reads, 0);
+});
+
+test("on: a mapped owner's ticket at turn 3 gets the suggestion in its thread with the mention; the rest of the state is kept", async () => {
+  const p = pass();
+  assert.equal(await ticketPass(p.args), 1);
+  assert.equal(p.posts[0].thread_ts, "171.5");
+  assert.match(p.posts[0].text, /^🚨 \*Escalation suggested\* <@U_ERIKA>: \*Matt Client\*, 🔴 very high value\./);
+  const st = JSON.parse(p.args.store.getMeta("watch:42"));
+  assert.equal(st.sla, "");
+  assert.equal(st.escWarnedFor, "e1");
+  assert.equal(st.escCheckedAt, Date.parse("2026-11-02T18:00:00Z"));
+  assert.equal(await ticketPass(p.args), 0, "nothing new: not read again");
+});
+
+test("unassigned Support tickets are warned with no mention; other owners' tickets and other pipelines are skipped", async () => {
+  const p = pass({ open: [T({ ownerId: null, ownerEmail: null }), T({ id: "43", ownerEmail: "someone@membership.io" }), T({ id: "44", pipelineId: "0" })] });
+  p.args.store.setMeta("watch:43", JSON.stringify({ escCheckedAt: 0 }));
+  p.args.store.setMeta("watch:44", JSON.stringify({ escCheckedAt: 0 }));
+  assert.equal(await ticketPass(p.args), 1);
+  assert.match(p.posts[0].text, /^🚨 \*Escalation suggested\*: \*Matt Client\*/);
+});
+
+test("the first pass records where each ticket stands; dry mode logs and posts nothing", async () => {
+  const p = pass();
+  p.args.store.setMeta("watch:42", "{}");
+  assert.equal(await ticketPass(p.args), 0);
+  assert.equal(JSON.parse(p.args.store.getMeta("watch:42")).escCheckedAt, Date.parse("2026-11-02T18:00:00Z"));
+  const logs = [];
+  const d = pass({ env: { ESCALATION_WATCH: "dry" }, log: (s) => logs.push(s) });
+  assert.equal(await ticketPass(d.args), 0);
+  assert.equal(d.posts.length, 0);
+  assert.ok(logs.some((l) => /^\[dry\] escalation suggest on ticket 42 \(Matt Client\)/.test(l)), logs.join("\n"));
+});
+
+test("a failed AI read leaves the ticket due for the next pass", async () => {
+  const p = pass({ read: async () => null });
+  await ticketPass(p.args);
+  assert.equal(JSON.parse(p.args.store.getMeta("watch:42")).escCheckedAt, 0);
+});

@@ -182,6 +182,7 @@ async function runTicketWatch({
   hubspot, hsTickets, slack, store, mapping = {}, readThread = async () => [], searchSlack = null, ownChannel = "",
   escalationChannels = null, postCard = null, log = () => {}, now = new Date(), autoclose = process.env.TICKET_AUTOCLOSE || "shadow", canPost = canPostNow,
   isSpam = async () => false, secondOpinion = async (thankYou) => thankYou, replyPosts = process.env.TICKET_REPLY_POSTS !== "0",
+  escalation = null,
 }) {
   if (!canPost(now)) return { skipped: "outside hours", posts: 0 };
   const open = await hubspot.fetchOpenTickets({ cap: 500 });
@@ -251,6 +252,11 @@ async function runTicketWatch({
       log(`ticket watch: ${t.id} skipped (${e.message})`);
     }
   }
+  // Escalation watch (src/escalationWatch.js): mapped owners' and unassigned Support tickets.
+  if (escalation) {
+    posts += await require("./escalationWatch").ticketPass({ open, mapping, mentionFor, store, slack, readThread, postCard, log, ...escalation })
+      .catch((e) => { log(`escalation watch error: ${e.message}`); return 0; });
+  }
   return { posts };
 }
 
@@ -293,19 +299,21 @@ function depsFromEnv({ hubspot, slack, store, mapping, log }) {
   const { handleTicketEvent } = require("./ticket");
   const bot = new WebClient(process.env.SLACK_BOT_TOKEN);
   const ownChannel = process.env.SLACK_TICKET_CHANNEL;
-  const user = process.env.SLACK_USER_TOKEN && process.env.TICKET_ESCALATION_SEARCH !== "0" ? new WebClient(process.env.SLACK_USER_TOKEN) : null;
   const readThread = async (ts) => ((await bot.conversations.replies({ channel: ownChannel, ts, limit: 200 })).messages || []);
-  const searchSlack = user ? async (q) => {
-    const since = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
-    const r = await user.search.messages({ query: `${q} after:${since}`, count: 20 });
-    return (((r.messages || {}).matches) || []).map((m) => ({ channelId: m.channel && m.channel.id, permalink: m.permalink, text: m.text, ts: m.ts }));
-  } : null;
+  // User-token search, newest first (src/escalation.js); null without a user token.
+  const searchSlack = process.env.TICKET_ESCALATION_SEARCH !== "0" ? require("./escalation").createSlackSearch() : null;
   // Only the Escalate button's channels count as escalations (bot feeds that
   // auto-post every ticket, like #mio-hubspot-assist, would fake one).
   const escalationChannels = new Set(require("./escalate").escalateTargets().map((c) => c.id));
-  return { hubspot, hsTickets: createHubspotTickets(), slack, store, mapping, readThread, searchSlack, ownChannel,
+  const hsTickets = createHubspotTickets();
+  // Escalation watch: built only when ESCALATION_WATCH is on or dry, so off costs nothing.
+  const escalation = require("./escalationWatch").mode() === "off" ? null : {
+    hsTickets, read: require("./escalationRead").read,
+    findEscalation: (o) => findEscalation({ searchSlack, ownChannel, channels: escalationChannels, ...o }),
+  };
+  return { hubspot, hsTickets, slack, store, mapping, readThread, searchSlack, ownChannel,
     escalationChannels, postCard: (t) => handleTicketEvent(t, { slack, store }), log, isSpam: spamCheck(store),
-    secondOpinion: require("./jevTriage").secondOpinion };
+    secondOpinion: require("./jevTriage").secondOpinion, escalation };
 }
 
 module.exports = { decide, replyActions, messageFor, mentionFor, runTicketWatch, register, depsFromEnv, parseMapping };

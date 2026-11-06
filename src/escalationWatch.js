@@ -120,4 +120,69 @@ async function decide({ messages, state = {}, resets = [], deps, log = () => {} 
   return { action, state: s, why: action.kind };
 }
 
-module.exports = { mode, highValueOf, messageFor, decide, ESC_KEYS, REASONS };
+const pipelinesOf = (env) => new Set(String(env.ESCALATION_PIPELINES || "26983269").split(",").map((x) => x.trim()).filter(Boolean));
+const pickEsc = (s) => Object.fromEntries(ESC_KEYS.filter((k) => k in s).map((k) => [k, s[k]]));
+
+// The value check for one email (clientValue.assess, capped like the ticket card's).
+async function valueOfEmail(email, ticket, { timeoutMs = Number(process.env.ESCALATION_VALUE_TIMEOUT_MS || 45000) } = {}) {
+  let timer;
+  try {
+    return await Promise.race([
+      require("./clientValue").assess(email, { ticket }),
+      new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("value check timed out")), timeoutMs); }),
+    ]);
+  } finally { clearTimeout(timer); }
+}
+
+// The HubSpot half, called at the end of each ticket-watch pass (same hours: Mon-Fri 8-6 ET).
+// Mio - Support tickets of the six mapped owners (@-mentioned) and unassigned ones (no mention).
+// A ticket is read only when a customer email arrived since the last check; the first pass after
+// rollout only records where each ticket stands. Returns the number of posts.
+async function ticketPass({ open, mapping = {}, mentionFor, store, slack, readThread, postCard = null, hsTickets, valueOf = valueOfEmail, read, findEscalation, env = process.env, log = () => {} }) {
+  const m = mode(env);
+  if (m === "off") return 0;
+  const pipes = pipelinesOf(env);
+  let posts = 0;
+  for (const t of open) {
+    if (!pipes.has(String(t.pipelineId))) continue;
+    const mention = mentionFor(t, mapping);
+    if (!mention && t.ownerId) continue; // owned by someone outside the six mapped owners
+    const key = `watch:${t.id}`;
+    let st = {};
+    try { st = JSON.parse(store.getMeta(key) || "{}"); } catch {}
+    const lastAt = Date.parse(t.lastCustomerResponseAt) || 0;
+    if (st.escCheckedAt == null) { store.setMeta(key, JSON.stringify({ ...st, escCheckedAt: lastAt })); continue; } // rollout: record only
+    if (lastAt <= st.escCheckedAt) continue;
+    try {
+      const emails = await hsTickets.emails(t.id, 30);
+      const messages = emails.map((e) => ({ id: e.id, ts: e.ts, side: turns.sideOfEmail(e), text: e.text }));
+      const clientEmail = (emails.filter((e) => turns.sideOfEmail(e) === "client").pop() || {}).from || null;
+      const resets = await hsTickets.closeTimes(t.id).catch(() => []);
+      let thread_ts = store.get("ticket", t.id) || null;
+      let who = null;
+      const d = await decide({ messages, state: st, resets, log, deps: {
+        valueOf: async () => (who = clientEmail ? highValueOf(await valueOf(clientEmail, t)) : null),
+        read: (input) => read(input, { log }),
+        findEscalation: async (o) => findEscalation({ ticket: t, threadMessages: thread_ts ? await readThread(thread_ts) : [],
+          customer: { emails: clientEmail ? [clientEmail] : [], names: who && who.name ? [who.name] : [] }, ...o }),
+      } });
+      if (!d.retry) d.state.escCheckedAt = lastAt;
+      if (d.action && m === "dry") log(`[dry] escalation ${d.action.kind} on ticket ${t.id} (${who.label})`);
+      else if (d.action) {
+        if (!thread_ts && postCard) { await postCard(t); thread_ts = store.get("ticket", t.id) || null; }
+        if (!thread_ts) { log(`escalation watch: no thread for ${t.id}, skipped`); continue; }
+        await slack.post({ ...messageFor(d.action, { mention, threadTs: thread_ts, ref: `t:${t.id}` }), thread_ts, unfurl: false });
+        posts++;
+        log(`escalation watch: ${d.action.kind} on ticket ${t.id} (${who.label})`);
+      } else if (!/^(client turn|no client turn)/.test(d.why)) log(`escalation watch: ticket ${t.id} at turn 3, no warning (${d.why})`);
+      let cur = {};
+      try { cur = JSON.parse(store.getMeta(key) || "{}"); } catch {}
+      store.setMeta(key, JSON.stringify({ ...cur, ...pickEsc(d.state) })); // only after any post succeeded
+    } catch (e) {
+      log(`escalation watch: ${t.id} skipped (${e.message})`);
+    }
+  }
+  return posts;
+}
+
+module.exports = { mode, highValueOf, messageFor, decide, ticketPass, valueOfEmail, ESC_KEYS, REASONS };
