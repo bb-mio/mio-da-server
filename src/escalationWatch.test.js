@@ -171,3 +171,72 @@ test("a failed AI read leaves the ticket due for the next pass", async () => {
   await ticketPass(p.args);
   assert.equal(JSON.parse(p.args.store.getMeta("watch:42")).escCheckedAt, 0);
 });
+
+const { register } = require("./escalationWatch");
+const fakeApp = () => ({ actions: {}, views: {}, action(id, fn) { this.actions[id] = fn; }, view(id, fn) { this.views[id] = fn; } });
+const fakeClient = () => { const c = { posts: [], updates: [], opens: [] }; c.chat = { postMessage: async (p) => { c.posts.push(p); return { ts: "r1" }; }, update: async (p) => { c.updates.push(p); } }; c.views = { open: async (p) => { c.opens.push(p); } }; return c; };
+const DA = "C0BER0XHD2S";
+const pick = (value, channel = DA) => ({ ack: async () => {}, client: fakeClient(), body: {
+  channel: { id: channel }, user: { id: "U1" }, trigger_id: "trig",
+  message: { ts: "w1", thread_ts: "171.5", text: "🚨 *Escalation suggested*…", blocks: [{ type: "section", text: { type: "mrkdwn", text: "🚨 *Escalation suggested*…" } }, { type: "actions", elements: [] }] },
+  actions: [{ selected_option: { value } }] } });
+const setup = (st = {}, findLinked = async () => null) => {
+  const store = memStore({ "watch:42": JSON.stringify({ escWarnedFor: "e1", escLastTurn: { id: "e5", msgIds: ["e5", "e6"] }, ...st }) });
+  const app = fakeApp();
+  register(app, { store, daChannel: DA, findLinked });
+  return { store, app, state: () => JSON.parse(store.getMeta("watch:42")) };
+};
+
+test("Client satisfied: quiet for the episode, logged, the warning shows the pick without controls, a close nudge with the link", async () => {
+  const s = setup(); const a = pick("satisfied|t:42|e1");
+  await s.app.actions.esc_why(a);
+  assert.equal(s.state().escQuiet, "e1");
+  assert.deepEqual(JSON.parse(s.store.getMeta("escalation:feedback")).map((f) => [f.ref, f.reason, f.by]), [["t:42", "satisfied", "U1"]]);
+  const u = a.client.updates[0];
+  assert.equal(u.channel, DA); assert.equal(u.ts, "w1");
+  assert.ok(!u.blocks.some((b) => b.type === "actions"));
+  assert.match(JSON.stringify(u.blocks), /Marked \*Client satisfied\* by <@U1>/);
+  assert.match(a.client.posts[0].text, /^Noted\. If it's resolved, close the ticket in HubSpot \(<https:\/\/app\.hubspot\.com\/contacts\/\d+\/record\/0-5\/42\|open it>\)\.$/);
+  assert.equal(a.client.posts[0].thread_ts, "171.5");
+});
+
+test("New topic and Auto-reply change the count; a pick from another channel is ignored", async () => {
+  const s = setup();
+  await s.app.actions.esc_why(pick("new_topic|t:42|e1"));
+  assert.deepEqual(s.state().escRestart, ["e5"]);
+  await s.app.actions.esc_why(pick("auto_reply|t:42|e1"));
+  assert.deepEqual(s.state().escSkip, ["e5", "e6"]);
+  const o = setup(); const a = pick("satisfied|t:42|e1", "C080TT2SHJ4");
+  await o.app.actions.esc_why(a);
+  assert.equal(o.state().escQuiet, undefined);
+  assert.equal(a.client.posts.length + a.client.updates.length, 0);
+});
+
+test("Escalated already: found → linked and saved; not found → a pop-up asks for the link, and the link is saved", async () => {
+  const f = setup({}, async () => ({ where: "<#C069EHJBV8W>", link: "https://northresults.slack.com/archives/C069EHJBV8W/p1" }));
+  const a = pick("already|t:42|e1");
+  await f.app.actions.esc_why(a);
+  assert.deepEqual(f.state().escalation, { where: "<#C069EHJBV8W>", link: "https://northresults.slack.com/archives/C069EHJBV8W/p1", by: "U1" });
+  assert.match(a.client.posts[0].text, /^🔗 Linked to the escalation in <#C069EHJBV8W> \(<https:\/\/northresults\.slack\.com\/archives\/C069EHJBV8W\/p1\|view>\)\./);
+
+  const n = setup();
+  const b = pick("already|t:42|e1");
+  await n.app.actions.esc_why(b);
+  assert.equal(b.client.opens[0].view.callback_id, "esc_link_submit");
+  const meta = b.client.opens[0].view.private_metadata;
+  const client = fakeClient();
+  await n.app.views.esc_link_submit({ ack: async () => {}, client, body: { user: { id: "U1" } }, view: { private_metadata: meta,
+    state: { values: { esc_link: { url: { value: "https://northresults.slack.com/archives/C01HZ86F0D6/p1762300000000100" } } } } } });
+  assert.deepEqual(n.state().escalation, { where: "<#C01HZ86F0D6>", link: "https://northresults.slack.com/archives/C01HZ86F0D6/p1762300000000100", by: "U1" });
+  assert.ok(client.posts.every((p) => p.channel === DA) && client.updates.every((p) => p.channel === DA));
+  assert.match(JSON.stringify(client.updates[0].blocks), /Escalation suggested/, "the warning keeps its text after the pop-up");
+});
+
+test("Enterprise threads keep their state under ent:<channel>:<ts>", async () => {
+  const store = memStore({ "ent:C080TT2SHJ4:2100.000001": JSON.stringify({ escWarnedFor: "2100.000001" }) });
+  const app = fakeApp(); register(app, { store, daChannel: DA, findLinked: async () => null });
+  const a = pick("handled|s:C080TT2SHJ4:2100.000001|2100.000001");
+  await app.actions.esc_why(a);
+  assert.equal(JSON.parse(store.getMeta("ent:C080TT2SHJ4:2100.000001")).escQuiet, "2100.000001");
+  assert.equal(a.client.posts.length, 0, "no reply needed for Handled another way");
+});

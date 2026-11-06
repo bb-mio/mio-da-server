@@ -185,4 +185,99 @@ async function ticketPass({ open, mapping = {}, mentionFor, store, slack, readTh
   return posts;
 }
 
-module.exports = { mode, highValueOf, messageFor, decide, ticketPass, valueOfEmail, quoteOf, ESC_KEYS, REASONS };
+// ---- the "Why not needed?" dropdown ----
+// Every pick is logged (escalation:feedback, the last 500), the warning shows who picked what, and
+// the controls go. State: watch:<ticketId> for a ticket, ent:<channel>:<rootTs> for a Slack thread.
+const LABEL = Object.fromEntries(REASONS);
+const stateKey = (ref) => (ref.startsWith("t:") ? `watch:${ref.slice(2)}` : `ent:${ref.slice(2)}`);
+const loadSt = (store, ref) => { try { return JSON.parse(store.getMeta(stateKey(ref)) || "{}"); } catch { return {}; } };
+const saveSt = (store, ref, st) => store.setMeta(stateKey(ref), JSON.stringify(st));
+const hubspotUrl = (id) => `https://app.hubspot.com/contacts/${process.env.HUBSPOT_PORTAL_ID || "23365482"}/record/0-5/${id}`;
+function logFeedback(store, entry) {
+  let list = [];
+  try { list = JSON.parse(store.getMeta("escalation:feedback") || "[]"); } catch {}
+  list.push({ at: new Date().toISOString(), ...entry });
+  store.setMeta("escalation:feedback", JSON.stringify(list.slice(-500)));
+}
+// A Slack permalink's channel, for "Linked to the escalation in <#C…>".
+const whereOf = (url) => { const m = String(url).match(/slack\.com\/archives\/([A-Z0-9]+)\//); return m ? `<#${m[1]}>` : "the linked thread"; };
+function linkModal(meta) {
+  return { type: "modal", callback_id: "esc_link_submit", title: { type: "plain_text", text: "Link the escalation" },
+    submit: { type: "plain_text", text: "Save" }, close: { type: "plain_text", text: "Cancel" }, private_metadata: JSON.stringify(meta),
+    blocks: [{ type: "input", block_id: "esc_link", label: { type: "plain_text", text: "Link to the escalation (Slack message or Jira)" },
+      element: { type: "plain_text_input", action_id: "url", placeholder: { type: "plain_text", text: "https://northresults.slack.com/archives/…" } } }] };
+}
+function noteModal(meta) {
+  return { type: "modal", callback_id: "esc_note_submit", title: { type: "plain_text", text: "Why not needed?" },
+    submit: { type: "plain_text", text: "Save" }, close: { type: "plain_text", text: "Skip" }, private_metadata: JSON.stringify(meta),
+    blocks: [{ type: "input", block_id: "esc_note", optional: true, label: { type: "plain_text", text: "Note (optional)" },
+      element: { type: "plain_text_input", action_id: "note", multiline: true, max_length: 500 } }] };
+}
+
+// deps: store, daChannel, findLinked(ref, state) → { where, link } | null, log.
+function register(boltApp, { store, daChannel = process.env.SLACK_TICKET_CHANNEL, findLinked = async () => null, log = () => {} }) {
+  const markWarning = async (client, { ts, text, blocks }, reason, by) => {
+    const note = `Marked *${LABEL[reason]}* by <@${by}>`;
+    await client.chat.update({ channel: daChannel, ts, text: text || "", blocks: [...(blocks || []).filter((b) => b.type !== "actions"), { type: "context", elements: [{ type: "mrkdwn", text: note }] }] });
+  };
+  const linked = async (client, meta, found, by) => {
+    saveSt(store, meta.ref, { ...loadSt(store, meta.ref), escalation: { where: found.where, link: found.link, by } });
+    await client.chat.postMessage({ channel: daChannel, thread_ts: meta.thread, text: `🔗 Linked to the escalation in ${found.where}${found.link ? ` (<${found.link}|view>)` : ""}. Later replies get a reminder to check it.`, unfurl_links: false });
+    await markWarning(client, meta, "already", by);
+  };
+
+  boltApp.action("esc_why", async ({ ack, body, client }) => {
+    await ack();
+    const channel = body.channel && body.channel.id, by = body.user && body.user.id, msg = body.message || {};
+    if (!channel || channel !== daChannel) return; // only our own warnings, in the DA channel
+    const [reason, ref, episodeId] = String((((body.actions || [])[0] || {}).selected_option || {}).value || "").split("|");
+    if (!LABEL[reason] || !/^(t|s):/.test(ref || "")) return;
+    try {
+      logFeedback(store, { ref, reason, by, episodeId });
+      log(`escalation feedback: ${reason} on ${ref} by ${by}`);
+      const meta = { ref, episodeId, ts: msg.ts, thread: msg.thread_ts || msg.ts, text: msg.text, blocks: msg.blocks };
+      const st = loadSt(store, ref);
+      if (reason === "already") {
+        const found = await findLinked(ref, st).catch(() => null);
+        if (found) return linked(client, meta, found, by);
+        // The pop-up's submit doesn't carry the warning, so keep its text and blocks for markWarning.
+        store.setMeta(`esc:pending:${ref}`, JSON.stringify({ text: msg.text, blocks: msg.blocks }));
+        return client.views.open({ trigger_id: body.trigger_id, view: linkModal({ ref, ts: meta.ts, thread: meta.thread }) });
+      }
+      if (reason === "new_topic" && st.escLastTurn) st.escRestart = [...(st.escRestart || []), st.escLastTurn.id].slice(-20);
+      else if (reason === "auto_reply" && st.escLastTurn) { st.escSkip = [...(st.escSkip || []), ...st.escLastTurn.msgIds].slice(-50); st.escWarnedFor = null; }
+      else st.escQuiet = episodeId; // satisfied, handled, other
+      saveSt(store, ref, st);
+      if (reason === "satisfied") {
+        const text = ref.startsWith("t:") ? `Noted. If it's resolved, close the ticket in HubSpot (<${hubspotUrl(ref.slice(2))}|open it>).` : "Noted.";
+        await client.chat.postMessage({ channel: daChannel, thread_ts: meta.thread, text, unfurl_links: false });
+      }
+      if (reason === "other") await client.views.open({ trigger_id: body.trigger_id, view: noteModal({ ref, episodeId }) }).catch(() => {});
+      await markWarning(client, meta, reason, by);
+    } catch (e) { log(`esc_why error: ${e.message}`); }
+  });
+
+  boltApp.view("esc_link_submit", async ({ ack, body, view, client }) => {
+    const url = String(((((view.state || {}).values || {}).esc_link || {}).url || {}).value || "").trim();
+    if (!/^https?:\/\/\S+$/.test(url)) return ack({ response_action: "errors", errors: { esc_link: "Paste a link (https://…)" } });
+    await ack();
+    try {
+      const meta = JSON.parse(view.private_metadata || "{}");
+      let pend = {};
+      try { pend = JSON.parse(store.getMeta(`esc:pending:${meta.ref}`) || "{}"); } catch {}
+      await linked(client, { ts: meta.ts, thread: meta.thread, ref: meta.ref, text: pend.text, blocks: pend.blocks }, { where: whereOf(url), link: url }, body.user && body.user.id);
+      store.setMeta(`esc:pending:${meta.ref}`, "");
+    } catch (e) { log(`esc_link_submit error: ${e.message}`); }
+  });
+
+  boltApp.view("esc_note_submit", async ({ ack, body, view }) => {
+    await ack();
+    const note = String(((((view.state || {}).values || {}).esc_note || {}).note || {}).value || "").trim();
+    try {
+      const meta = JSON.parse(view.private_metadata || "{}");
+      if (note) logFeedback(store, { ref: meta.ref, reason: "other-note", by: body.user && body.user.id, episodeId: meta.episodeId, note: note.slice(0, 500) });
+    } catch (e) { log(`esc_note_submit error: ${e.message}`); }
+  });
+}
+
+module.exports = { mode, highValueOf, messageFor, decide, ticketPass, valueOfEmail, quoteOf, register, stateKey, ESC_KEYS, REASONS };
