@@ -50,3 +50,20 @@ test("refresh: a failed download keeps the last copy", async () => {
   assert.equal(bad.clients.length, 6);
   assert.match(bad.error, /not_authed/);
 });
+
+const { enterpriseChannels, clientChannelIds } = require("./clientRegistry");
+
+test("each row's Slack channel; Enterprise rows with a channel are watched; every listed channel is a client channel", () => {
+  const html = `<h1>Enterprise Customers</h1><table><tr><th>Customer</th><th>Emails</th><th>Slack channel</th></tr>
+<tr><td>CG Pro</td><td>a@becomecgpro.com</td><td>#C080TT2SHJ4</td></tr><tr><td>No Channel Co</td><td>b@nochan.com</td><td></td></tr></table>
+<h1>VIP Clients</h1><table><tr><th>Customer</th><th>Emails</th><th>Slack channel</th></tr><tr><td>Vip Person</td><td>v@vip.com</td><td>#C0AAAAAAAAA</td></tr></table>`;
+  const r = { clients: parseCanvasHtml(html) };
+  assert.equal(r.clients[0].slackChannel, "C080TT2SHJ4");
+  assert.deepEqual(enterpriseChannels(r).map((x) => [x.channel, x.client.name]), [["C080TT2SHJ4", "CG Pro"]]);
+  assert.deepEqual(clientChannelIds(r).sort(), ["C080TT2SHJ4", "C0AAAAAAAAA"]);
+});
+
+test("a registry copy saved before the column was parsed: the channel comes from the note", () => {
+  const old = { clients: [{ name: "Wayne Stiles", tier: "Enterprise", emails: [], note: "Nova user: 12642 · Slack channel: #C0ADLPJNGCC · Notes: Also Mastermind" }] };
+  assert.deepEqual(enterpriseChannels(old).map((x) => x.channel), ["C0ADLPJNGCC"]);
+});

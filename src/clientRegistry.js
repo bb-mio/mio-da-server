@@ -74,6 +74,7 @@ function parseCanvasHtml(html) {
       if (rows.length < 2) continue;
       const head = rows[0];
       const emailCol = head.findIndex((h) => /email/i.test(h));
+      const chanCol = head.findIndex((h) => /slack/i.test(h));
       for (const cells of rows.slice(1)) {
         const name = cells[0];
         if (!name) continue;
@@ -82,7 +83,8 @@ function parseCanvasHtml(html) {
         // An assistant's own domain ("shana@beengaging.com (VA)") is their agency's, not the client's.
         const domains = [...new Set(emails.filter((e) => !e.role || /owner/i.test(e.role)).map((e) => companyDomain(domainOf(e.email))).filter(Boolean))];
         const note = head.map((h, i) => (i && i !== emailCol && cells[i] ? `${h}: ${cells[i]}` : null)).filter(Boolean).join(" · ");
-        clients.push({ name, tier, aliases: aliasesOf(name), strictAliases: strictAliasesOf(name), emails, domains, note: note.slice(0, 400) });
+        const slackChannel = chanCol >= 0 ? (String(cells[chanCol] || "").match(/\bC[A-Z0-9]{8,}\b/) || [])[0] || null : null;
+        clients.push({ name, tier, aliases: aliasesOf(name), strictAliases: strictAliasesOf(name), emails, domains, slackChannel, note: note.slice(0, 400) });
       }
     }
   }
@@ -184,7 +186,19 @@ function mentions(text, reg = load()) {
   return out;
 }
 
-module.exports = { parseCanvasHtml, aliasesOf, ensureFresh, load, byEmail, byDomain, mentions, osa, tokens, companyDomain, domainOf, FREE_MAIL, CANVAS_ID };
+// A client's Slack Connect channel id (the canvas's "Slack channel" column; older saved copies only
+// have it in the note).
+const channelOf = (c) => c.slackChannel || (String(c.note || "").match(/Slack channel: #?(C[A-Z0-9]{8,})/) || [])[1] || null;
+// The Enterprise clients' channels, for src/enterpriseWatch.js.
+function enterpriseChannels(reg = load()) {
+  return reg.clients.filter((c) => c.tier === "Enterprise" && channelOf(c)).map((c) => ({ channel: channelOf(c), client: c }));
+}
+// Every client channel on the canvas, any tier: none of these may ever be written to.
+function clientChannelIds(reg = load()) {
+  return [...new Set(reg.clients.map(channelOf).filter(Boolean))];
+}
+
+module.exports = { parseCanvasHtml, aliasesOf, ensureFresh, load, byEmail, byDomain, mentions, osa, tokens, companyDomain, domainOf, enterpriseChannels, clientChannelIds, FREE_MAIL, CANVAS_ID };
 
 if (require.main === module) {
   const [cmd, ...rest] = process.argv.slice(2);
