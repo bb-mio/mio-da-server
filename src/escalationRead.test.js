@@ -24,3 +24,18 @@ test("a failed or unreadable run is null, never a guess", async () => {
   assert.equal(await read(input, { run: async () => "I think it's unresolved" }), null);
   assert.equal((await read(input, { run: async () => '{"label":"resolved"}' })).label, "resolved");
 });
+
+test("Slack threads: no auto_reply label (Brandon, 2026-11-06); a question we still have to answer counts as unresolved", () => {
+  const p = readPrompt({ first: "a", lastUs: "b", lastClient: "c", slack: true });
+  assert.doesNotMatch(p, /auto_reply/);
+  assert.match(readPrompt({ first: "a", lastUs: "b", lastClient: "c" }), /auto_reply/, "emails keep it: real out-of-office replies exist");
+  assert.equal(parseRead('{"label":"auto_reply"}', { slack: true }), null);
+  assert.equal(parseRead('{"label":"auto_reply"}').label, "auto_reply");
+  assert.match(p, /- unresolved: .*a follow-up or clarifying question counts/);
+});
+
+test("read passes the Slack flag through to the labels it accepts", async () => {
+  let prompt;
+  assert.equal(await read({ first: "a", lastUs: "b", lastClient: "c", slack: true }, { run: async (p) => { prompt = p; return '{"label":"auto_reply"}'; } }), null);
+  assert.doesNotMatch(prompt, /auto_reply/);
+});
