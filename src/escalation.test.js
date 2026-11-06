@@ -37,3 +37,50 @@ test("Slack search: only the Escalate button's channels count (bot feeds like #m
   assert.deepEqual(await findEscalation({ ticket: T, searchSlack: async () => hits, channels }), { source: "slack", where: "<#C069EHJBV8W>", link: "p-eng" });
   assert.equal(await findEscalation({ ticket: T, searchSlack: async () => [hits[0]], channels }), null);
 });
+
+const { createSlackSearch } = require("./escalation");
+
+test("customer search: their email or full name in an escalation channel, inside the episode", async () => {
+  const since = Date.parse("2026-10-20T00:00:00Z");
+  const queries = [];
+  const hits = {
+    '"matt@client.com"': [{ channelId: "C069EHJBV8W", permalink: "p-old", text: "matt@client.com again", ts: String(Date.parse("2026-09-01T00:00:00Z") / 1000) }],
+    '"Matthias Barker"': [
+      { channelId: "C0BE9TWUAFK", permalink: "p-feed", text: "Matthias Barker ticket", ts: String(since / 1000 + 60) },
+      { channelId: "C069EHJBV8W", permalink: "p-eng", text: "Escalating for *Matthias  Barker*: videos", ts: String(since / 1000 + 3600) },
+    ],
+  };
+  const searchSlack = async (q, o) => { queries.push([q, o.since]); return hits[q] || []; };
+  const r = await findEscalation({ customer: { emails: ["Matt@Client.com"], names: ["Matthias Barker", "Matt"] }, searchSlack, channels: new Set(["C069EHJBV8W"]), since });
+  assert.deepEqual(r, { source: "slack", where: "<#C069EHJBV8W>", link: "p-eng", via: "Matthias Barker" });
+  assert.deepEqual(queries.map((q) => q[0]), ['"matt@client.com"', '"Matthias Barker"'], "single-word names aren't searched");
+  assert.equal(queries[0][1], since);
+});
+
+test("a linked escalation wins; the DA's Escalate line from before the episode doesn't count; no ticket → no stage or id search", async () => {
+  assert.deepEqual(await findEscalation({ linked: { where: "<#C01HZ86F0D6>", link: "p-linked" } }), { source: "linked", where: "<#C01HZ86F0D6>", link: "p-linked" });
+  const old = { ts: "1700000000.000100", text: "🚨 Escalated to <#C069EHJBV8W> — <https://x/p1|view the escalation>." };
+  assert.equal(await findEscalation({ threadMessages: [old], since: Date.parse("2026-10-01T00:00:00Z") }), null);
+  assert.equal((await findEscalation({ threadMessages: [old] })).source, "da-escalate");
+  let searched = 0;
+  assert.equal(await findEscalation({ ticket: null, searchSlack: async () => { searched++; return []; }, customer: { emails: [], names: [] } }), null);
+  assert.equal(searched, 0);
+});
+
+test("before: an escalation after the moment being replayed doesn't count", async () => {
+  const hit = { channelId: "C069EHJBV8W", permalink: "p", text: "matt@client.com", ts: "1762300000.000000" };
+  const search = async () => [hit];
+  assert.equal(await findEscalation({ customer: { emails: ["matt@client.com"] }, searchSlack: search, before: 1762300000000 - 1 }), null);
+  assert.equal((await findEscalation({ customer: { emails: ["matt@client.com"] }, searchSlack: search, before: 1762300000000 })).link, "p");
+});
+
+test("createSlackSearch: newest first, from the day before the episode; null without a user token", async () => {
+  let args;
+  class FakeWeb { constructor() { this.search = { messages: async (a) => { args = a; return { messages: { matches: [{ channel: { id: "C1" }, permalink: "p", text: "t", ts: "1.2" }] } }; } }; } }
+  const s = createSlackSearch({ userToken: "user-token", WebClient: FakeWeb });
+  const r = await s('"a@b.com"', { since: Date.parse("2026-10-20T12:00:00Z") });
+  assert.equal(args.query, '"a@b.com" after:2026-10-19');
+  assert.deepEqual([args.sort, args.sort_dir], ["timestamp", "desc"]);
+  assert.deepEqual(r, [{ channelId: "C1", permalink: "p", text: "t", ts: "1.2" }]);
+  assert.equal(createSlackSearch({ userToken: "" }), null);
+});
