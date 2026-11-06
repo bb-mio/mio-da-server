@@ -75,13 +75,9 @@ function cardFor({ client, channel, kind, lastOurs, quote, link, valueLine }) {
   ] };
 }
 
-// One thread: cards for new client turns, then the escalation decision. Returns the posts made.
-async function scanThread({ call, post, people, channel, client, root, init, store, ourTeam, daChannel, read, findEscalation, valueLine, log }) {
-  const key = `ent:${channel}:${root.ts}`;
-  let st = {};
-  try { st = JSON.parse(store.getMeta(key) || "{}"); } catch {}
-  const seen = Number(st.seen || init);
-  const raw = root.reply_count ? ((await call("user", "conversations.replies", { channel, ts: root.ts, limit: 200 })).messages || [root]) : [root];
+// A thread's raw Slack messages → sided messages, the people in it, and ✅ resets from our staff
+// (shared with src/escalationReplay.js). Throws when a lookup fails.
+async function threadSides(raw, { people, ourTeam = OUR_TEAM }) {
   const ids = new Set();
   for (const m of raw) {
     if (m.user && !(m.user_team && m.user_team !== ourTeam)) ids.add(m.user);
@@ -92,6 +88,17 @@ async function scanThread({ call, post, people, channel, client, root, init, sto
   const staff = (u) => !!(who.get(u) || {}).staff;
   const msgs = raw.map((m) => ({ id: m.ts, ts: ms(m.ts), side: turns.sideOfSlack(m, { ourTeam, isStaff: staff }), text: m.text || "", user: m.user }));
   const resets = raw.filter((m) => (m.reactions || []).some((r) => RESOLVED.test(r.name) && (r.users || []).some(staff))).map((m) => ms(m.ts) + 1);
+  return { msgs, resets, who };
+}
+
+// One thread: cards for new client turns, then the escalation decision. Returns the posts made.
+async function scanThread({ call, post, people, channel, client, root, init, store, ourTeam, daChannel, read, findEscalation, valueLine, log }) {
+  const key = `ent:${channel}:${root.ts}`;
+  let st = {};
+  try { st = JSON.parse(store.getMeta(key) || "{}"); } catch {}
+  const seen = Number(st.seen || init);
+  const raw = root.reply_count ? ((await call("user", "conversations.replies", { channel, ts: root.ts, limit: 200 })).messages || [root]) : [root];
+  const { msgs, resets, who } = await threadSides(raw, { people, ourTeam });
   const all = turns.toTurns(msgs);
   let posts = 0;
   // A client turn is new when its first message is (compare Slack ts strings as numbers: exact, no ms rounding).
@@ -171,4 +178,4 @@ async function tick({ call, store, reg = require("./clientRegistry").load(), daC
   return { posts };
 }
 
-module.exports = { guard, slackCall, READS, tick, createPeople, cardFor };
+module.exports = { guard, slackCall, READS, tick, createPeople, cardFor, threadSides, linkTo, OUR_TEAM };
