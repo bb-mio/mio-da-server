@@ -448,7 +448,9 @@ When someone wants "all my members' answers" (often a "DFY Inquiry | Custom Expo
 - **We can make the file:** resolve their hub (email → team → hubs; a short name like "WEA" is usually one
   of their hub titles), then build the CSV from `audience/v2?filter[hub]={hub}` (CSV reports, below: each
   member's tags and onboarding/attribute answers), with one column per attribute from `hubs/{hub}/attributes`.
-  Offer it, or attach it when the agent asks.
+  **This is Done-For-You work (a paid Custom Export), so never offer it in the customer reply.** Tell the agent,
+  in Technical details, that it can be built this way; the agent decides and quotes it. Build it only when the
+  agent asks.
 - Self-serve workaround, multiple-choice attributes only: a segment per answer (Contacts → Filter and Segment
   → Personal Details → Attributes), exported one by one. Free-text answers can't be exported themselves; they
   show on each contact's profile.
