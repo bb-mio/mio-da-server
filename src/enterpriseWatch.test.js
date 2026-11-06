@@ -153,3 +153,24 @@ test("off: no Slack calls at all; a channel we can't read is noted once", async 
   assert.equal(posts.length, 2, "one note per unreadable channel, not one per pass");
   assert.match(posts[0].text, /can't read <#C080TT2SHJ4>/);
 });
+
+test("thank-yous with nothing to answer get no card or note; a thank-you with a question gets a note; the AI read knows it's Slack", async () => {
+  const s = fakeSlack(), store = memStore(), reads = [];
+  const opts = { read: async (input) => { reads.push(input); return { label: "will_try", why: "x" }; } };
+  await tick(base(s, store, 2000, opts));
+  s.say("C080TT2SHJ4", null, "2100.000001", "U_CG", "Thank you <@U252RG108123> Hello to you all!");
+  await tick(base(s, store, 2200, opts));
+  assert.equal(writes(s.calls).length, 0, "a thank-you top-level post isn't a new conversation");
+  s.say("C080TT2SHJ4", null, "2300.000001", "U_CG", "Videos won't load for members");
+  s.say("C080TT2SHJ4", "2300.000001", "2400.000001", "U_BRANDON", "Fixed, try now");
+  s.say("C080TT2SHJ4", "2300.000001", "2500.000001", "U_CG", "<@U_BRANDON> thank you!");
+  s.say("C080TT2SHJ4", "2300.000001", "2600.000001", "U_BRANDON", "Anytime");
+  s.say("C080TT2SHJ4", "2300.000001", "2700.000001", "U_CG", "Thanks! Will that also fix the mobile app?");
+  s.calls.length = 0;
+  await tick(base(s, store, 2800, opts));
+  const w = writes(s.calls);
+  assert.deepEqual(w.map((c) => (c.p.thread_ts ? "note" : "card")), ["card", "note"]);
+  assert.match(w[1].p.text, /mobile app/);
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].slack, true);
+});

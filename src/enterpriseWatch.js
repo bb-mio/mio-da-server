@@ -103,11 +103,12 @@ async function scanThread({ call, post, people, channel, client, root, init, sto
   let posts = 0;
   // A client turn is new when its first message is (compare Slack ts strings as numbers: exact, no ms rounding).
   for (const t of all.filter((x) => x.side === "client" && Number(x.id) > seen)) {
+    const quote = t.msgs.map((m) => m.text).join("\n");
+    if (esc.thanksOnly(quote)) continue; // a thank-you with nothing to answer: no card, no note (Brandon, 2026-11-06)
     const prev = all[all.indexOf(t) - 1];
     const kind = prev && prev.side === "us" ? "followup" : "new";
     const lastOurs = prev ? (who.get(prev.msgs[prev.msgs.length - 1].user) || {}).name : "";
     const link = linkTo(channel, t.id, root.ts);
-    const quote = t.msgs.map((m) => m.text).join("\n");
     if (!st.card) {
       const r = await post(cardFor({ client, channel, kind, lastOurs, quote, link, valueLine: await valueLine(client).catch(() => "") }), "enterprise card");
       st.card = r.ts;
@@ -119,7 +120,7 @@ async function scanThread({ call, post, people, channel, client, root, init, sto
   }
   const d = await esc.decide({ messages: msgs, state: st, resets, log, deps: {
     valueOf: async () => ({ high: true, label: `${client.name} (Enterprise)`, valueBit: "", name: client.name }),
-    read: (input) => read(input, { log }),
+    read: (input) => read({ ...input, slack: true }, { log }), // no auto-reply label on Slack
     findEscalation: async (o) => findEscalation({
       threadMessages: st.card && st.card !== "dry" ? ((await call("bot", "conversations.replies", { channel: daChannel, ts: st.card, limit: 200 })).messages || []) : [],
       customer: { emails: (client.emails || []).map((e) => e.email), names: client.aliases && client.aliases.length ? client.aliases : [client.name] }, ...o }),

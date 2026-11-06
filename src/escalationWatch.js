@@ -71,6 +71,9 @@ const MAX_TRIES = 3;
 const ESC_KEYS = ["escCheckedAt", "escEpisode", "escWarnedFor", "escQuiet", "escRead", "escRestart", "escSkip", "escLastTurn", "escalation"];
 const plain = (t) => stripReply(t) || String(t || "");
 const lastN = (obj, n) => Object.fromEntries(Object.entries(obj).slice(-n));
+// A thank-you with nothing to answer (no question or follow-up), Slack mentions and emoji codes
+// aside: no warning, and no Enterprise card or note (Brandon, 2026-11-06).
+const thanksOnly = (text) => isThankYouOnly(String(text || "").replace(/<[@#!][^>]*>/g, " ").replace(/:[a-z0-9_+-]+:/g, " ")).match;
 
 // One decision for one conversation (a ticket's emails or a Slack thread), at most one warning
 // per episode. messages: [{ id, ts (ms), side, text }] oldest first. resets: close / ✅ times (ms).
@@ -95,7 +98,7 @@ async function decide({ messages, state = {}, resets = [], deps, log = () => {} 
   };
   const note = (label, extra = {}) => { s.escRead = lastN({ ...s.escRead, [key]: { label, ...extra } }, 20); };
 
-  if (isThankYouOnly(latest.text).match) { note("thanks"); return { action: null, state: s, why: "thank-you" }; }
+  if (thanksOnly(latest.text)) { note("thanks"); return { action: null, state: s, why: "thank-you" }; }
   const who = await (async () => deps.valueOf())().catch(() => null);
   if (!who) return fail("value check failed");
   if (!who.high) { note("not high value"); return { action: null, state: s, why: "not high value" }; }
@@ -280,4 +283,4 @@ function register(boltApp, { store, daChannel = process.env.SLACK_TICKET_CHANNEL
   });
 }
 
-module.exports = { mode, highValueOf, messageFor, decide, ticketPass, valueOfEmail, quoteOf, register, stateKey, ESC_KEYS, REASONS };
+module.exports = { mode, highValueOf, messageFor, decide, ticketPass, valueOfEmail, quoteOf, thanksOnly, register, stateKey, ESC_KEYS, REASONS };

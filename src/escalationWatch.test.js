@@ -240,3 +240,11 @@ test("Enterprise threads keep their state under ent:<channel>:<ts>", async () =>
   assert.equal(JSON.parse(store.getMeta("ent:C080TT2SHJ4:2100.000001")).escQuiet, "2100.000001");
   assert.equal(a.client.posts.length, 0, "no reply needed for Handled another way");
 });
+
+const { thanksOnly } = require("./escalationWatch");
+test("thanksOnly: a thank-you with nothing to answer, Slack mentions and emoji aside", () => {
+  assert.equal(thanksOnly("<@U07AHJU4W7R123> thank you!"), true);
+  assert.equal(thanksOnly("You guys rock ! Thank you! :raised_hands:"), true);
+  assert.equal(thanksOnly("Thanks! Will that also fix the mobile app?"), false);
+  assert.equal(thanksOnly("Thanks, but it's still broken"), false);
+});

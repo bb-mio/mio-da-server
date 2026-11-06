@@ -211,15 +211,17 @@ async function main(argv) {
           const all = turns.toTurns(msgs);
           let carded = false;
           for (const t of all) {
-            if (t.side !== "client") continue;
+            if (t.side !== "client" || t.firstTs < from) continue;
+            const quote = t.msgs.map((x) => x.text).join(" ");
+            if (esc.thanksOnly(quote)) continue; // as enterpriseWatch: no card or note for a thank-you with nothing to answer
             const prev = all[all.indexOf(t) - 1];
-            if (t.firstTs >= from) cards.push({ at: t.firstTs, client: client.name, kind: prev && prev.side === "us" ? "followup" : "new", quote: t.msgs.map((x) => x.text).join(" "), note: carded });
-            if (t.firstTs >= from) carded = true;
+            cards.push({ at: t.firstTs, client: client.name, kind: prev && prev.side === "us" ? "followup" : "new", quote, note: carded });
+            carded = true;
           }
           const where = `<#${channel}> [thread](${ew.linkTo(channel, root.ts, root.ts)})`;
           const r = await replayConversation({ messages: msgs, resets, from, deps: (msg) => ({
             valueOf: async () => ({ high: true, label: `${client.name} (Enterprise)`, valueBit: "", name: client.name }),
-            read,
+            read: (input) => read({ ...input, slack: true }),
             findEscalation: (o) => findEscalation({ threadMessages: [], searchSlack, ownChannel: DA, channels,
               customer: { emails: (client.emails || []).map((e) => e.email), names: client.aliases && client.aliases.length ? client.aliases : [client.name] }, before: msg.ts, ...o }),
           }) });
