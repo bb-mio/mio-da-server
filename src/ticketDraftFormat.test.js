@@ -28,3 +28,31 @@ test("the cleaner keeps a Summary-led draft from its first label", () => {
   // "summary" in passing isn't a label.
   assert.equal(cleanDraft("In summary this is fine"), "In summary this is fine");
 });
+
+// Brandon, 2026-11-06: a draft told a customer "I've gone ahead and cancelled your Grow plan"
+// before anyone had cancelled it. Never say an action is done unless Chargebee shows it, and no
+// suggested reply where the reply depends on a cancellation decision.
+const { guardReply, NO_REPLY_CANCELLATION } = require("./mioVaRunner");
+
+test("the prompt keeps cancellation decisions with the agent and forbids claiming unverified actions", () => {
+  const p = buildPrompt({ type: "general", subject: "Cancel", body: "please cancel my plan" });
+  assert.match(p, /Never say an action is done/);
+  assert.match(p, /Chargebee/);
+  assert.match(p, /CANCELLATIONS:/);
+  assert.ok(p.includes(NO_REPLY_CANCELLATION));
+});
+
+test("a reply claiming the DA cancelled or refunded is removed; how-tos and drafts without a reply stay", () => {
+  const draft = "*Summary:* She wants to cancel.\n\n*Technical details:*\n• sub AzqOrvV2GHgmG2XRT active\n\n*Suggested reply:*\nThanks for confirming, Sheelagh. I've gone ahead and cancelled your Grow plan.\n\n1. No payment has gone through.";
+  const g = guardReply(draft);
+  assert.match(g, /^\*Summary:\* She wants to cancel\./);
+  assert.match(g, /sub AzqOrvV2GHgmG2XRT active/);
+  assert.ok(g.includes(NO_REPLY_CANCELLATION));
+  assert.doesNotMatch(g, /gone ahead and cancelled/);
+  for (const claim of ["We have refunded your last payment.", "I cancelled your subscription today.", "I've now processed your refund.", "We've issued a refund for the charge."]) {
+    assert.doesNotMatch(guardReply(`*Summary:* x\n\n*Suggested reply:*\n${claim}`), new RegExp(claim.slice(0, 12)), claim);
+  }
+  const howTo = "*Summary:* x\n\n*Suggested reply:*\nTo cancel a member's subscription, open Members, pick the member, then Cancel subscription.";
+  assert.equal(guardReply(howTo), howTo);
+  assert.equal(guardReply("*Root cause:* not yet confirmed"), "*Root cause:* not yet confirmed");
+});
