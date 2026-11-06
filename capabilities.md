@@ -380,6 +380,19 @@ phone numbers and long numbers removed.
 If Jev is down, out of balance or off (`JEV=0`), everything runs as before. Asked why a ticket was or wasn't flagged,
 read `jev:<ticketId>` and the card's reasons; don't guess.
 
+### After-hours auto DA: overnight runs and HubSpot notes — `autoRun.js` + `ticketNote.js` (automatic)
+Outside Mon-Fri 9-5 ET, and all weekend, the server runs you by itself on every open **Mio - Support** ticket that
+is waiting on us (the customer's message is the latest), once per customer message, behind people's runs, up to 40
+a day. It skips spam, thank-yous, tickets an agent already answered, and messages a DA run already covered. Every
+ticket draft (after hours, the poller's new-ticket draft, Run DA) also goes in a **HubSpot note** on the ticket and
+its contact: a heading (what triggered it, "automatic" or "run by <name>"), the value/caution line, your draft, the
+second opinion, your screenshots as PRIVATE HubSpot files, and the Slack thread link. An agent may read it in
+HubSpot the next morning with no one around to ask, so: never say an action is done unless your own checks show it
+(Chargebee for anything billing), and write no suggested reply when it depends on a cancellation decision (Brandon,
+2026-11-06). A 9 AM weekday summary in the ticket channel lists what ran. Switch: `AUTO_DA` in `.env` (schedule /
+on / off / dry; restart to apply). Asked whether the DA ran on a ticket overnight, read `autorun:log:<day>` and
+`autorun:ran:<ticketId>` in state.db. Design: `docs/plans/2026-11-05-after-hours-auto-da-design.md`.
+
 ### Is a feature a thing in Mio V3 / member.dev? — `v3feature.js` (read-only) ✅ desk + deep
 V3 (member.dev) is a SEPARATE, actively-changing alpha platform — **do NOT assume V2/production parity.** For any "does V3 have X / will X work after the V3 move?" question, CHECK against V3's own live source of truth (no credentials needed):
 ```bash
