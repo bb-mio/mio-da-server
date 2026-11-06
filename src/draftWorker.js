@@ -46,7 +46,17 @@ const log = (...a) => console.log(new Date().toISOString(), "[draft-worker]", ..
   // downloaded screenshots/attachments. The DA should almost never lack an id/URL.
   try {
     const os = require("os");
-    const x = await hubspot.fetchTicketExtras(ticketId, { downloadDir: os.tmpdir() });
+    let x = await hubspot.fetchTicketExtras(ticketId, { downloadDir: os.tmpdir() });
+    // HubSpot links a form ticket to its contact some minutes after it opens (Cynthia Maugard's
+    // Custom Export form, 2026-11-06: read 4 minutes in, sender=?, and the DA said "no customer
+    // email"). A ticket under 30 minutes old with no sender yet reads again, up to 4 times, 45 s apart.
+    const opened = Date.parse(ticket.createdAt || "") || 0;
+    for (let i = 0; i < 4 && !x.senderEmail && opened && Date.now() - opened < 30 * 60e3; i++) {
+      log(`ticket ${ticketId}: no contact linked yet, reading again in 45 s (${i + 1}/4)`);
+      await new Promise((r) => setTimeout(r, 45000));
+      x = await hubspot.fetchTicketExtras(ticketId, { downloadDir: os.tmpdir() });
+    }
+    if (!x.senderEmail) ticket.body = [ticket.body || "", "== CUSTOMER EMAIL ==\n(not linked on the ticket in HubSpot yet. Don't say the customer gave no email: say the contact isn't linked yet and to check the ticket's Contacts card.)"].join("\n\n");
     // The whole conversation, first email to latest, dated (src/ticketThread.js).
     const more = require("./ticketThread").block(ticketId, x);
     ticket.body = [ticket.body || "", more].filter(Boolean).join("\n\n");

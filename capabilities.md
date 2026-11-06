@@ -260,6 +260,10 @@ call new was already closed (and maybe regressed). **Reading is safe; do NOT cre
 that's the human's call (the `jira-audit` close flow is the one sanctioned write, human-driven). If the
 search returns nothing, say so — absence in Jira is a real signal, not a reason to stall.
 
+**Closed is not shipped.** A Closed story (e.g. SRCH-1997, "export every attribute") may have been dropped.
+Before saying a feature exists because of a ticket, check the code (`github-ro`) or the deploy line `jira.js`
+prints ("not in any production deploy since …"), and say which you checked.
+
 ### Is a fix live in production yet? — deploy notices + `deployWatch.js` ✅ desk + deep
 After every app.membership.io production push (Jenkins "searchie prod" in #8-searchie-jenkins), the DA posts a
 "🚀 Live in production" notice in #mio-digital-assistant: the SRCH keys that shipped (the Jenkins change list
@@ -432,6 +436,22 @@ yourself: tell the agent to ask me "export content analytics for <hub> from <dat
 Consumption Time); **Consumption Time is in seconds**: per viewing session, how far into the video the viewer
 got, summed (skipping ahead counts). Past exports for a hub are under its *Reports* in Nova
 (`/nova-api/hub-reports?viaResource=hubs&viaResourceId=<id>&viaRelationship=reports&relationshipType=hasMany`).
+
+### Members' attribute answers as a file: the Contacts export can't, you can (Cynthia Maugard, 2026-11-06)
+The Contacts **Export** (all contacts, a selection or a segment) offers exactly six fields: **Email, Full
+Name, First Name, Last Name, Registration Date, Phone** (code: `Audience/Export/Pages/Index.vue` fieldOptions;
+`GenerateAudienceExport` writes only those columns). **Attribute answers and tags are NOT in it**, and no
+"Attributes" field can be ticked. SRCH-1997 ("include every attribute in an export") is Closed and never
+shipped. SRCH-1546 is an internal Nova job built for one customer, not a customer feature.
+When someone wants "all my members' answers" (often a "DFY Inquiry | Custom Export" ticket):
+- Say plainly the built-in export doesn't include attribute answers.
+- **We can make the file:** resolve their hub (email → team → hubs; a short name like "WEA" is usually one
+  of their hub titles), then build the CSV from `audience/v2?filter[hub]={hub}` (CSV reports, below: each
+  member's tags and onboarding/attribute answers), with one column per attribute from `hubs/{hub}/attributes`.
+  Offer it, or attach it when the agent asks.
+- Self-serve workaround, multiple-choice attributes only: a segment per answer (Contacts → Filter and Segment
+  → Personal Details → Attributes), exported one by one. Free-text answers can't be exported themselves; they
+  show on each contact's profile.
 
 ### CSV reports: what you can export without the database ✅ desk + deep
 When an agent wants data as a file ("the members of X with their answers", "which pages get the most visits",
