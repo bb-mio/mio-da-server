@@ -1942,3 +1942,21 @@ the copy-and-patch rule if it has uncommitted edits).
 - With `ESCALATION_WATCH` unset, the ticket watch makes no extra reads and posts nothing new.
 - A test proves no client channel id can reach a Slack write call.
 - Brandon has the 60-day replay list: warnings, quiet turn 3s, possible misses and Enterprise card volume.
+
+---
+
+## Changes after Brandon's replay review (2026-11-06)
+
+The first 60-day replay (8 warnings, 33 quiet turn 3s, 15 possible misses, 91 Enterprise cards + 147
+notes) went to Brandon. His answers, now built:
+
+- **"Do NOT Auto-reply":** Slack threads never get the `auto_reply` label (the prompt doesn't offer
+  it; an answer using it is no answer). Emails keep it. (ManTalks, Oct 31: one message was skipped
+  as an "auto-reply", which shifted the count.)
+- **"Enterprise note on every turn (skip thank you's that dont include follow up questions)":**
+  every new client turn still gets a card or a note, except a thank-you with nothing to answer
+  (`escalationWatch.thanksOnly`: `thankYou.isThankYouOnly` after removing Slack mentions and emoji
+  codes). The same rule applies to cards, and to the replay.
+- **"for 7 it should invoke"** (ManTalks asking what Wisdom is): a question we still have to answer
+  counts as unresolved, and the AI prompt now says so.
+- Turn 4 and later: no answer yet, so the design stands (no warning past turn 3).
