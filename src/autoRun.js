@@ -68,6 +68,14 @@ function summaryText(entries, { label = "Overnight" } = {}) {
 // Spam is never auto-run: flagged by the poller (meta spam:<id>, "0" after Not spam) or marked by an agent.
 const isSpam = (store, id) => !!(store.getSpamMark && store.getSpamMark(String(id))) || store.getMeta(`spam:${id}`) === "1";
 
+// A DA run of any kind (Run DA, the poller's draft, an after-hours run) that started after the
+// customer's latest message already covered it: draftWorker records autorun:ran:<id> on success.
+function covered(store, t) {
+  const ran = Date.parse(store.getMeta(`autorun:ran:${t.id}`) || "") || 0;
+  const p = t.properties || {};
+  return !!ran && ran > (ms(p.hs_last_message_received_at) || ms(p.createdate));
+}
+
 const ET_WHEN = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 // One pass (every poll tick). deps: { hubspot, store, enqueue(ticket, trigger), dropQueued(), now, env, log }.
 async function tick({ hubspot, store, enqueue, dropQueued, now = new Date(), env = process.env, log = () => {} }) {
@@ -88,7 +96,7 @@ async function tick({ hubspot, store, enqueue, dropQueued, now = new Date(), env
   const { isThankYouOnly } = require("./thankYou");
   for (const t of open.filter(waitingOnUs).reverse()) { // oldest first
     const key = runKey(t);
-    if (store.getMeta(key) || isSpam(store, t.id)) continue;
+    if (store.getMeta(key) || isSpam(store, t.id) || covered(store, t)) continue;
     // No Slack card yet: the poller posts it first (next tick), or suppressed it as spam (never).
     if (store.get && !store.get("ticket", String(t.id))) continue;
     if (m === "dry" && store.getMeta(`${key}:dry`)) continue; // dry mode logs each message once
@@ -107,4 +115,4 @@ async function tick({ hubspot, store, enqueue, dropQueued, now = new Date(), env
   }
 }
 
-module.exports = { isOn, mode, onShift, SUPPORT, waitingOnUs, runKey, etDay, logOutcome, summaryText, isSpam, tick };
+module.exports = { isOn, mode, onShift, SUPPORT, waitingOnUs, runKey, etDay, logOutcome, summaryText, isSpam, covered, tick };

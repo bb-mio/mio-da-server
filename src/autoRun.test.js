@@ -126,3 +126,19 @@ test("a ticket without its Slack card yet waits for the next tick, unmarked", as
   await tick(deps);
   assert.deepEqual(queued, ["4", "1"]);
 });
+
+const { covered } = require("./autoRun");
+
+test("a message a DA run already covered (Run DA, the poller's draft) isn't run again", async () => {
+  const store = memStore(); const queued = [];
+  store.setMeta("autorun:ran:1", "2026-11-06T02:30:00Z"); // a run started after the customer's 02:00 message
+  store.setMeta("autorun:ran:4", "2026-11-06T01:30:00Z"); // a run before it: the new message still needs one
+  const waiting = { hs_last_message_received_at: "2026-11-06T02:00:00Z" };
+  await tick({ store, env: {}, now: new Date("2026-11-06T03:00:00Z"), log: () => {},
+    hubspot: { searchOpenSupport: async () => [ticket("1", waiting), ticket("4", waiting)], getTicketEmails: async () => [{ direction: "INCOMING_EMAIL", text: "help" }] },
+    enqueue: (t) => queued.push(t.id), dropQueued: () => 0 });
+  assert.deepEqual(queued, ["4"]);
+  assert.equal(covered(store, ticket("1", waiting)), true);
+  assert.equal(covered(store, ticket("1", {})), true, "no messages: a form ticket run after it was created");
+  assert.equal(covered(store, ticket("9", waiting)), false, "never run");
+});

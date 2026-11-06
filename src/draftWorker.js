@@ -27,6 +27,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[draft-worker]", ..
   if (!thread_ts) thread_ts = store.get("ticket", ticketId);
 
   const hubspot = createHubspotClient({});
+  const startedAt = new Date().toISOString(); // a finished run covers the messages it read (autoRun.covered)
   const ticket = await hubspot.fetchTicket(ticketId);
   // An automatic (after-hours) run checks again just before it starts: still off shift, still
   // open, still waiting on us (src/autoRun.js). Skips go in the day log for the 9 AM summary.
@@ -35,7 +36,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[draft-worker]", ..
     let open = null;
     try { open = await hubspot.searchOpenSupport(); } catch (e) { log(`auto run recheck failed for ${ticketId}: ${e.message}`); }
     const fresh = open && open.find((t) => String(t.id) === String(ticketId));
-    const why = !ar.isOn() ? "the shift started" : ar.isSpam(store, ticketId) ? "spam" : !open ? "HubSpot search failed" : !fresh ? "closed or moved" : !ar.waitingOnUs(fresh) ? "an agent answered" : null;
+    const why = !ar.isOn() ? "the shift started" : ar.isSpam(store, ticketId) ? "spam" : !open ? "HubSpot search failed" : !fresh ? "closed or moved" : !ar.waitingOnUs(fresh) ? "an agent answered" : ar.covered(store, fresh) ? "already run for this message" : null;
     if (why) {
       ar.logOutcome(store, { ticketId, subject: ticket.subject, status: open ? "skipped" : "failed", reason: why, url: ticket.url });
       log(`auto run skipped for ${ticketId}: ${why}`); store.close(); process.exit(0);
@@ -64,7 +65,8 @@ const log = (...a) => console.log(new Date().toISOString(), "[draft-worker]", ..
       const cv = require("./clientValue");
       const a = await Promise.race([
         cv.assess(ticket.senderEmail.trim(), { ticket, log }),
-        new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timed out")), Number(process.env.CLIENT_VALUE_TIMEOUT_MS || 20000)); }),
+        // A run takes minutes, so the note can wait longer than the card (20 s timed out twice on 2026-11-06).
+        new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timed out")), Number(process.env.CLIENT_VALUE_NOTE_TIMEOUT_MS || 60000)); }),
       ]);
       ticket._valueLine = String(cv.cardLine(a) || "").replace(/\*/g, "").replace(/<([^|>]+)\|([^>]+)>/g, "$2");
     } catch (e) { log(`value line failed: ${e.message}`); }
@@ -72,6 +74,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[draft-worker]", ..
   }
 
   const outcome = await runDraftAndPost({ ticket, slack, store, thread_ts, log, extraContext: context, statusTs });
+  if (outcome && outcome.status === "ok") store.setMeta(`autorun:ran:${ticketId}`, startedAt);
   if (process.env.MIODA_AUTO_RUN === "1") require("./autoRun").logOutcome(store, {
     ticketId, subject: ticket.subject, url: ticket.url,
     status: outcome && outcome.status === "failed" ? "failed" : outcome && outcome.status === "timeout" ? "timeout" : "ok",
