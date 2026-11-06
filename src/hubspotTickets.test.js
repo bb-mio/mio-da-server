@@ -93,3 +93,27 @@ test("ownerFirstName: from the owners list, fetched once", async () => {
   assert.equal(await hs.ownerFirstName("7"), null);
   assert.equal(http.calls.length, 1);
 });
+
+test("emails carry the subject (auto-reply detection)", async () => {
+  const http = fakeHttp([
+    [/GET .*tickets\/77\/associations\/emails/, () => ({ results: [{ toObjectId: 1 }] })],
+    [/POST .*emails\/batch\/read/, (u, body) => {
+      assert.ok(body.properties.includes("hs_email_subject"));
+      return { results: [{ id: "1", properties: { hs_email_direction: "INCOMING_EMAIL", hs_email_subject: "Automatic reply: hi", hs_timestamp: "2026-10-01T00:00:00Z" } }] };
+    }],
+  ]);
+  assert.equal((await createHubspotTickets({ token: "t", http }).emails("77"))[0].subject, "Automatic reply: hi");
+});
+
+test("closeTimes: every entry into a closed stage, from the stage history, oldest first", async () => {
+  const http = fakeHttp([
+    [/GET .*\/crm\/v3\/pipelines\/tickets$/, () => ({ results: [{ id: "26983269", stages: [{ id: "61795077", metadata: { ticketState: "OPEN" } }, { id: "61795078", metadata: { ticketState: "CLOSED" } }] }] })],
+    [/GET .*tickets\/9\?propertiesWithHistory=hs_pipeline_stage$/, () => ({ propertiesWithHistory: { hs_pipeline_stage: [
+      { value: "61795077", timestamp: "2026-10-05T10:00:00Z" }, { value: "61795078", timestamp: "2026-10-04T10:00:00Z" },
+      { value: "61795077", timestamp: "2026-10-03T10:00:00Z" }, { value: "61795078", timestamp: "2026-10-02T10:00:00Z" },
+      { value: "61795077", timestamp: "2026-10-01T10:00:00Z" } ] } })],
+  ]);
+  const hs = createHubspotTickets({ token: "t", http });
+  assert.deepEqual(await hs.closeTimes("9"), [Date.parse("2026-10-02T10:00:00Z"), Date.parse("2026-10-04T10:00:00Z")]);
+  assert.deepEqual((await hs.stageHistory("9")).map((x) => x.stageId), ["61795077", "61795078", "61795077", "61795078", "61795077"]);
+});

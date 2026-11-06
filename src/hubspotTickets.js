@@ -16,13 +16,13 @@ function createHubspotTickets({ token = process.env.HUBSPOT_TOKEN, http = requir
     const ids = ((a.data && a.data.results) || []).map((r) => String(r.toObjectId)).slice(-limit); // ids grow over time
     if (!ids.length) return [];
     const b = await http.post(`${API}/crm/v3/objects/emails/batch/read`, {
-      properties: ["hs_email_text", "hs_email_direction", "hs_timestamp", "hs_email_from_email", "hs_attachment_ids"],
+      properties: ["hs_email_text", "hs_email_direction", "hs_timestamp", "hs_email_from_email", "hs_attachment_ids", "hs_email_subject"],
       inputs: ids.map((id) => ({ id })),
     }, auth());
     return ((b.data && b.data.results) || []).map((e) => {
       const p = e.properties || {};
       return { id: String(e.id), direction: p.hs_email_direction || "", inbound: /INCOMING/i.test(p.hs_email_direction || ""),
-        text: p.hs_email_text || "", from: p.hs_email_from_email || "", ts: Date.parse(p.hs_timestamp) || 0,
+        text: p.hs_email_text || "", from: p.hs_email_from_email || "", subject: p.hs_email_subject || "", ts: Date.parse(p.hs_timestamp) || 0,
         attachments: String(p.hs_attachment_ids || "").split(";").filter((x) => x.trim()).length };
     }).sort((x, y) => x.ts - y.ts);
   }
@@ -48,6 +48,19 @@ function createHubspotTickets({ token = process.env.HUBSPOT_TOKEN, http = requir
       }
     }
     return closedByPipeline[String(pipelineId)] || null;
+  }
+
+  // Every stage the ticket has been in, oldest first: [{ stageId, at (ms) }] (HubSpot property history).
+  async function stageHistory(ticketId) {
+    const r = await http.get(`${API}/crm/v3/objects/tickets/${ticketId}?propertiesWithHistory=hs_pipeline_stage`, auth());
+    const h = (((r.data || {}).propertiesWithHistory) || {}).hs_pipeline_stage || [];
+    return h.map((x) => ({ stageId: String(x.value), at: Date.parse(x.timestamp) || 0 })).filter((x) => x.at).sort((a, b) => a.at - b.at);
+  }
+  // When the ticket was closed (entered a closed stage), oldest first. Each close restarts the
+  // escalation count (src/turns.js).
+  async function closeTimes(ticketId) {
+    const closed = new Set((await pipelines()).flatMap((p) => (p.stages || []).filter(isClosed).map((s) => String(s.id))));
+    return (await stageHistory(ticketId)).filter((x) => closed.has(x.stageId)).map((x) => x.at);
   }
 
   async function setStage(ticketId, stageId) {
@@ -142,7 +155,7 @@ function createHubspotTickets({ token = process.env.HUBSPOT_TOKEN, http = requir
       .map((t) => { const p = t.properties || {}; return { id: String(t.id), subject: p.subject || "", ownerId: p.hubspot_owner_id || null, closed: closed.has(String(p.hs_pipeline_stage)) }; });
   }
 
-  return { emails, stageEnteredAt, closedStageFor, setStage, openJiraTickets, customerEmail, contactSpend, ownerFirstName, owner, ticketsForJiraKey };
+  return { emails, stageEnteredAt, stageHistory, closeTimes, closedStageFor, setStage, openJiraTickets, customerEmail, contactSpend, ownerFirstName, owner, ticketsForJiraKey };
 }
 
 module.exports = { createHubspotTickets };
