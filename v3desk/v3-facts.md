@@ -16,7 +16,7 @@ Sources are written in brackets:
 ## 1. Where things are (and aren't) in the prod admin
 
 - **The admin was redesigned on 2026-10-27** (admin v1.33.0 and v1.34.0, Milan's design, MIO-5252). Every main screen got the new look: dashboard, Apps, Pages, Content, Library, Automations, Contacts, Members. Lists have a Cards/List switch, and most edits open in a side sheet. If a customer's screenshot looks different from older help, that's why [S 10-27 #8-mio-v3-admin; PL 1.33.0].
-- **Left rail:** Dashboard, Search, Library, Contacts, **Apps**, Notifications, Account. **Search** opens a Spotlight search panel; the same panel also opens anywhere with **⌘K** [MIO-6799, PL 1.43.0]. **API keys is not in the rail:** it's Account → **Developer tools** (/api-keys redirects there). There is no "All hubs" page; the Dashboard is the landing page, and you open a hub from it [MIO-5459, PL 68cc8162f]
+- **Left rail:** Dashboard, Search, Library, Contacts, **Apps**, Notifications, Account. **Search** is meant to open a Spotlight search panel, with the same panel opening anywhere with **⌘K**, but MIO-6799 is now In QA (2026-11-08), not Merged. Check admin-map before confirming this is live. **API keys is not in the rail:** it's Account → **Developer tools** (/api-keys redirects there). There is no "All hubs" page; the Dashboard is the landing page, and you open a hub from it [MIO-5459, PL 68cc8162f]
 - **Inside a hub:**
   - Hub group: Preview, Home, Content, Pages, Members, Community, Events
   - Business group: Email, Automations, Payments, Analytics (reordered 10-27)

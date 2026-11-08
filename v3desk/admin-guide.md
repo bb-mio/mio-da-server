@@ -15,7 +15,7 @@ Sequence delivery is held in prod: controls that start sequence emails are disab
 - **See every alert:** rail → **Notifications** (failed payments, reports and domain problems). The Dashboard's **Needs you** and **Team** sections were removed [MIO-6675, PL 1.42.1].
 - **Connect Claude, ChatGPT or Grok:** Dashboard → **Connect an AI assistant** → pick the assistant tab → **Copy URL** (or **Copy command** / **Copy message**) → follow its steps, then sign in and approve the consent screen.
 - **Switch team:** rail → **Account** (your avatar) → the team switcher → pick the team. Hubs, Library and Contacts belong to the active team.
-- **Search everything:** rail → **Search**, or **⌘K** anywhere in the admin, opens the Spotlight search panel [MIO-6799, PL 1.43.0].
+- **Search everything:** rail → **Search**, or **⌘K** anywhere in the admin, is meant to open the Spotlight search panel, but MIO-6799 is now In QA (2026-11-08), not Merged. Check admin-map before confirming this is live.
 
 ## Library (`/library`)
 - **What's here:** left column with **All files**, **Playlists**, **Folders** (+ **New folder**), **Connections** (+ **Connect a source**) and **Preferences**; the main area has search, **Source**, a **Cards**/**List** switch, **New folder** and **Upload**.
