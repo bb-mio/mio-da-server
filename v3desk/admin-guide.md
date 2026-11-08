@@ -1,6 +1,6 @@
 # V3 admin guide (app.member.dev)
 
-Built from the production admin source (Searchie-Inc/mio-platform @ 82e19edae, Admin v1.42.1) on 2026-11-05.
+Built from the production admin source (Searchie-Inc/mio-platform @ 82e19edae, Admin v1.43.0) on 2026-11-08.
 Bold text is the exact on-screen label; → separates clicks; `{hubId}` paths are inside a hub (Dashboard → a hub card).
 If generated/admin-map.md or generated/releases.md is newer and disagrees with a line here, they win.
 "Owner only" marks controls only the team owner can use. Team admins can open the hub, edit pages and customize.
@@ -15,6 +15,7 @@ Sequence delivery is held in prod: controls that start sequence emails are disab
 - **See every alert:** rail → **Notifications** (failed payments, reports and domain problems). The Dashboard's **Needs you** and **Team** sections were removed [MIO-6675, PL 1.42.1].
 - **Connect Claude, ChatGPT or Grok:** Dashboard → **Connect an AI assistant** → pick the assistant tab → **Copy URL** (or **Copy command** / **Copy message**) → follow its steps, then sign in and approve the consent screen.
 - **Switch team:** rail → **Account** (your avatar) → the team switcher → pick the team. Hubs, Library and Contacts belong to the active team.
+- **Search everything:** rail → **Search**, or **⌘K** anywhere in the admin, opens the Spotlight search panel [MIO-6799, PL 1.43.0].
 
 ## Library (`/library`)
 - **What's here:** left column with **All files**, **Playlists**, **Folders** (+ **New folder**), **Connections** (+ **Connect a source**) and **Preferences**; the main area has search, **Source**, a **Cards**/**List** switch, **New folder** and **Upload**.
@@ -146,7 +147,7 @@ Sequence delivery is held in prod: controls that start sequence emails are disab
 - **Add a playlist:** Content → **Playlists** → **New playlist** → **Create a playlist**, or **From your Library** for a Library playlist.
 - **Add content to the hub:** Content → **Content** → **Add content** → **Upload a file**, **Add from the Library** or **Start from scratch**.
 - **Add files to a playlist:** open the playlist → **Content** tab → **Add content** → **Upload a file** or **Add from the Library**.
-- **Publish, unpublish, schedule:** row **•••** → **Publish**, **Unpublish** or **Schedule…** (once scheduled: **Change schedule**, **Publish now**).
+- **Publish, unpublish, schedule:** row **•••** → **Publish**, **Unpublish** or **Schedule…** (once scheduled: **Change schedule**, **Publish now**). Unpublishing now shows an **Undo** [MIO-5626, PL 1.43.0].
 - **Who can see a piece:** the **Visible to** column → **Everyone**, **Members** or **Hidden from the hub**.
 - **Lock a playlist:** playlist **•••** → **Who can access** → add conditions: saved segments, a product they bought, named people, an unlock date or days after buying.
 - **Downloads for members:** open the playlist or piece → **Attachments** → **Add attachment**.
@@ -204,7 +205,7 @@ Sequence delivery is held in prod: controls that start sequence emails are disab
 - **Turn a sequence on:** **Turn on** (and **Add someone**) are disabled in prod: "Sequence delivery is temporarily unavailable. You can keep managing drafts." **Pause** still works.
 - **Sequence menu:** row **•••** → **Open**, **Pause** / **Turn on**, **Rename**, **Duplicate** (owner only), **Delete drip campaign**.
 - **Templates:** Email → **Templates** → **New template** → **Name**, **Subject**, **Message** → save.
-- **Sender name and reply-to:** Email → **Sending** → **Sender** → **From name**, **Reply-to email**. The from address is Membership.io's and can't be changed.
+- **Sender name and reply-to:** Email → **Sending** → **Sender** → **From name**, **Reply-to email**. The **From name** field now notes that member emails come from it [MIO-6385, PL 1.43.0]. The from address is Membership.io's and can't be changed.
 - **Own SMTP server:** Email → **Sending** → **Your mail server** → server details and sender → **Test and turn on** (owner only). Sequences pause while it's on.
 - **Delivery stats and blocks:** **Deliverability** shows the last 24 hours; **Blocked addresses** → **Block address** or **Remove block** (owner only).
 
