@@ -31,7 +31,7 @@ test("Slack threads: no auto_reply label (Brandon, 2026-11-06); a question we st
   assert.match(readPrompt({ first: "a", lastUs: "b", lastClient: "c" }), /auto_reply/, "emails keep it: real out-of-office replies exist");
   assert.equal(parseRead('{"label":"auto_reply"}', { slack: true }), null);
   assert.equal(parseRead('{"label":"auto_reply"}').label, "auto_reply");
-  assert.match(p, /- unresolved: .*a follow-up or clarifying question counts/);
+  assert.match(p, /\d\. unresolved: .*a follow-up or clarifying question counts/);
 });
 
 test("read passes the Slack flag through to the labels it accepts", async () => {
@@ -42,9 +42,18 @@ test("read passes the Slack flag through to the labels it accepts", async () => 
 
 test("progress (they answered our question or sent what we asked for) is its own label; the prompt names the turn", () => {
   const p = readPrompt({ first: "a", lastUs: "b", lastClient: "c", turn: 4 });
-  assert.match(p, /- progress: they answer a question we asked or send what we asked for/);
+  assert.match(p, /\d\. progress: there is no unfixed problem.*they answer a question we asked, send what we asked for/);
   assert.match(p, /written a fourth time after 3 replies from support/);
   assert.equal(parseRead('{"label":"progress"}').label, "progress");
   assert.equal(parseRead('{"label":"progress"}', { slack: true }).label, "progress");
   assert.match(readPrompt({ first: "a", lastUs: "b", lastClient: "c" }), /written a third time after 2 replies from support/);
+});
+
+test("an ordered list, first fit wins: unclear, then unresolved (an unfixed problem beats answering our question), then the rest; only unresolved warns", () => {
+  const p = readPrompt({ first: "a", lastUs: "b", lastClient: "c", slack: true });
+  assert.match(p, /pick the FIRST label that fits/);
+  const at = (l) => p.indexOf(`. ${l}: `);
+  assert.ok(at("unclear") > 0 && at("unclear") < at("unresolved") && at("unresolved") < at("resolved") && at("resolved") < at("progress"));
+  assert.match(p, /\(a\) holds even while they're only answering our questions about that problem/);
+  assert.equal(parseRead('{"label":"unclear"}', { slack: true }).label, "unclear");
 });
