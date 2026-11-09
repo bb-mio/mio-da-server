@@ -25,6 +25,10 @@ const WIRED = [
   { name: "creatorlab (read-only Creator Lab / member.dev lookups)", file: "src/creatorlab.js", token: "creatorlab.js" },
   { name: "loki-ro (read-only Grafana Loki logs)", file: "../nova-tools/loki-ro.mjs", token: "loki-ro" },
   { name: "github-ro (read-only searchie-inc source)", file: "../nova-tools/github-ro.mjs", token: "github-ro" },
+  { name: "test-member (30-minute test member on a client hub, Brandon only)", file: "../nova-tools/test-member.mjs", token: "test-member.mjs" },
+  { name: "test inbox (read the test member's emails: magic links, resets)", file: "../nova-tools/inbox.py", token: "inbox.py" },
+  { name: "test phone (member flows in client apps: screenshots + recording)", file: "../nova-tools/phone.py", token: "phone.py" },
+  { name: "Firefox (Gecko) page check on the test phone", file: "../nova-tools/firefox-check.js", token: "firefox-check.js" },
   { name: "hub-template (any hub's Template URL + a copy in the testing account)", file: "../nova-tools/hub-template.mjs", token: "hub-template.mjs" },
   { name: "unsubscribe worker", file: "src/unsubscribe.js", token: "8790" },
   { name: "community scraper", file: "src/communityScraper.js", token: "communityScraper" },
@@ -39,6 +43,8 @@ const WIRED = [
   { name: "customer success precedent (Karleigh's and Paulina's Slack messages)", file: "src/successPrecedent.js", token: "successPrecedent.js" },
   { name: "client value + who they work for (caution check, canvas, team members, tickets)", file: "src/clientValue.js", token: "clientValue.js" },
   { name: "client list from the VIP/Enterprise canvas", file: "src/clientRegistry.js", token: "clientRegistry.js" },
+  { name: "Stripe dispute evidence, one PDF per evidence type", file: "src/dispute.js", token: "dispute.js" },
+  { name: "workshop sales pages kept as dated screenshots (a workshop's own terms)", file: "src/workshopPages.js", token: "workshopPages.js" },
 ];
 
 // Contexts that must each be able to SEE the registry (they are separate loads).
