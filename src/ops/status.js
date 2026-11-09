@@ -158,6 +158,21 @@ function heartbeatLine(hb, part, label, now) {
   return { level: "up", fresh: true, line: `▫️ ${label} Slack connection not tracked` };
 }
 
+// The Android test phone (Brandon plugs it in when he wants phone flows; it is NOT always on the Air).
+// State comes from ~/nova-tools/.phone-state.json, written by com.mioda.phone-watch on every plug/unplug
+// (adb track-devices) and refreshed every minute. Unplugged is normal, so it is never yellow by itself.
+const PHONE_STALE_MS = 5 * 60 * 1000;
+function phoneLine(ph, now) {
+  if (!isObj(ph)) return { level: "degraded", line: "🟡 phone watcher has no state yet (com.mioda.phone-watch)" };
+  if (!Number.isFinite(ph.updatedAt) || now - ph.updatedAt > PHONE_STALE_MS)
+    return { level: "degraded", line: `🟡 phone watcher stale${Number.isFinite(ph.updatedAt) ? ` (${dur(now - ph.updatedAt)})` : ""}: is com.mioda.phone-watch running?` };
+  const since = Number.isFinite(ph.since) ? ` since ${hhmm(ph.since)}` : "";
+  if (ph.status === "available") return { level: "up", line: `📱 *ANDROID PHONE AVAILABLE* (${esc(ph.name || "Android phone")}${ph.android ? `, Android ${esc(ph.android)}` : ""})${since}` };
+  if (ph.status === "unauthorized") return { level: "degraded", line: "🟡 Android phone plugged in, but USB debugging isn't allowed (tap Allow on the phone)" };
+  if (ph.status === "connecting") return { level: "up", line: "▫️ Android phone connecting…" };
+  return { level: "up", line: `▫️ Android phone not connected${since}` };
+}
+
 // The Air's own health, shown under a "🖥️ Air" sub-header in the DA's message.
 // Never down: a full disk or a stale backup job is yellow.
 function airLines(input, now) {
@@ -179,6 +194,7 @@ function airLines(input, now) {
   if (!isObj(input.repos)) add("degraded", "🟡 backup job state missing or unreadable (repos-state.json)");
   else if (!Number.isFinite(last)) add("degraded", "🟡 backup job hasn't checked any repo yet");
   else if (now - last > BACKUP_STALE_MS) add("degraded", `🟡 backup job last ran ${dur(now - last)} ago`);
+  if ("phone" in input) { const pl = phoneLine(input.phone, now); add(pl.level, pl.line); }
   return out;
 }
 
@@ -370,6 +386,7 @@ function gather(key, { lc = lcReal, disabled } = {}) {
     // The Air's host lines go in the DA's message.
     host: key === "da" ? hostInfo() : null,
     offsite: key === "da" ? readJson(paths().OFFSITE, null) : null,
+    ...(key === "da" ? { phone: readJson(path.join(home, "nova-tools", ".phone-state.json"), null) } : {}),
     deploy: (readJson(paths().DEPLOYS, null) || {})[key] || null,
   };
 }
@@ -386,7 +403,7 @@ function gatherAll({ lc = lcReal, onError = null } = {}) {
   return out;
 }
 
-module.exports = { esc, dur, hhmm, cut, fitSection, SECTION_MAX, SECTION_UNITS, serviceLine, scheduledLine, repoLine, airLines, snapshotAgent, renderAgent, renderHash, buttonsFor, gather, gatherAll };
+module.exports = { phoneLine, esc, dur, hhmm, cut, fitSection, SECTION_MAX, SECTION_UNITS, serviceLine, scheduledLine, repoLine, airLines, snapshotAgent, renderAgent, renderHash, buttonsFor, gather, gatherAll };
 
 // node src/ops/status.js   -> prints every status message as text (no Slack)
 if (require.main === module) {

@@ -9,7 +9,7 @@ const fs = require("fs");
 const path = require("path");
 
 const ROOT = () => process.env.MIODA_FILES_ROOT || "/tmp/mioda-files";
-const KINDS = /\.(csv|tsv|xlsx|txt|md|json|pdf)$/i;
+const KINDS = /\.(csv|tsv|xlsx|txt|md|json|pdf|mp4)$/i; // mp4: phone-flow screen recordings (2026-11-02)
 const FILE_LINE = /^\s*FILE:\s*(\S+)\s*(?:\|\s*(.+?))?\s*$/gim;
 const MAX_BYTES = 50e6, MAX_FILES = 10;
 const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };

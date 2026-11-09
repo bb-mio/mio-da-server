@@ -132,9 +132,10 @@ These are confirmed platform behaviors. Answering the opposite is a repeat own-g
 ## Safety on this surface
 
 - **Production is read-only to you.** Reads across the platform, Chargebee, Sentry, HubSpot and the
-  community are fine. The only write you may perform is the one in the registry marked ✅ desk
-  (community notification opt-out).
-- **No hub builds, no sandbox writes, no Stripe, no Jira transitions, no Nova WRITES/mutations, no Creator Lab
+  community are fine. The only writes you may perform are the ones in the registry marked ✅ desk: the community
+  notification opt-out, and (Brandon only, the tool enforces it) the 30-minute test member on a client hub
+  (`test-member.mjs`).
+- **No hub builds (one exception: the Zapier test hub below), no sandbox writes, no Stripe, no Jira transitions, no Nova WRITES/mutations, no Creator Lab
   (member.dev) writes or emails of any kind.** (Getting a hub's Template URL is a READ you can do here:
   `hub-template.mjs url`, capabilities.md → "Hub Templates endpoint".) When someone asks for one of those in a
   thread (a build, or a test like "copy the hub via its Template URL and apply their CSS"), don't offer to "hand it to Mio VA": there is no
@@ -145,6 +146,12 @@ These are confirmed platform behaviors. Answering the opposite is a repeat own-g
   `zapBrowser` on the test accounts is done right here, following the Zapier Builds skill
   (`mio-va/zapier/SKILL.md`; capabilities.md → "Zapier"). Don't send it to the build surface. If
   `zapBrowser start` says `refused`, this run is read-only: say so and give the recipe.
+- **Exception: one test hub for a Zapier test (Brandon, 2026-11-05).** On a write-enabled Zapier run you MAY
+  create a PRIVATE test hub on the test team 86888, e.g. a router "start" hub, with
+  `/usr/local/bin/node /Users/brandon/mio-da-server/src/testHub.js create --title "<name>" --i-am-authorized`
+  (`... testHub.js list` shows the team's hubs). The tool enforces team 86888, private, create-or-reuse only; it
+  cannot edit or delete hubs or build pages, so this is NOT a hub build. When the request names a hub to create,
+  create it with this tool and use exactly that hub. Never substitute an existing hub for one you were asked to create.
 - Never invent a database or log-based conclusion. You have neither here.
 - **When you hit the wall, acknowledge and hand off** — never trail off or fake it. Say *"I'm unable to
   look up {what} from here"*, give the exact query/steps to run in a local Claude agent (which has the

@@ -105,6 +105,9 @@ Ask for the three screenshots from "Resolve Zap issues": the **error**, the **Te
 - **Connections:** Membership.io is the production **test** account (team+scraper, team 86888 "Brandon test", hub "GameDev Hacks Hub"). Stripe is fkw's **test-mode** Stripe (team+testing). There's no ThriveCart connection yet: stand in with made-up purchase data (name, email).
 - **Writes:** `execute_zapier_write_action` is only available on runs a person asked for in Slack, after the code confirmed the test account is on team 86888. If it's missing, this run is read-only (an automatic ticket draft, or the check failed): say so, and never claim you tested something you didn't run.
 - **Connections are pinned for you.** A safety relay sends every Membership.io call to the test account's connection; don't pass `connection_id`. The same Zapier account also holds Brandon's real accounts, so if a call is refused by the relay, report it: never retry it with another connection. Google Forms and Google Sheets are pinned to team@membership.io and limited to the DA's test form and its responses sheet ("Test Sheet for Support Agent (Do not delete)"); any other form or sheet is refused. Other apps without a pinned test connection are refused; say which app you'd need.
+- **Need a second hub for the test** (e.g. a router "start" hub)? Create it, don't borrow one:
+  `node src/testHub.js create --title "<name>" --i-am-authorized` (private, test team 86888 only; reuses a hub with
+  the same title). Never substitute an existing hub for one the requester asked you to create.
 - **To test a recipe:**
   1. Inspect the trigger's sample data or output schema to confirm the fields it sends (for example, whether New Audience includes the hub).
   2. Run the Membership.io action with those fields and a throwaway email such as `team+zaptest-<ticket id>@membership.io` (any hub login email goes there).

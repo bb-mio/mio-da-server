@@ -345,7 +345,7 @@ These govern every customer-facing draft, in every mode. They are here rather th
 5. **Resolve the customer's plan + entitlements BEFORE recommending anything** (standing rule, 2026-07-27) — see PLAN ENTITLEMENTS above. "Paid customer" ≠ "entitled"; sending steps for a feature their tier locks reads as not knowing our own product.
 6. **Never tell a customer their file is corrupt** on the strength of a missing thumbnail or a failed import — verify first (see the Drive/upload patterns in `agent.md`).
 
-**Dev/QA environments** are `fkw`, `2point0`, `deveu`; builds and destructive probes default to **fkw**, production writes land only in the Test sandbox, and customer hubs are read-only. ⚠️ The **dev Chargebee catalog diverges from prod** — never quote a dev entitlement count as a customer answer.
+**Dev/QA environments** are `fkw`, `2point0`, `deveu`; builds and destructive probes default to **fkw**, production writes land only in the Test sandbox, and customer hubs are read-only (one exception: the 30-minute test member, `test-member.mjs`, Brandon only; see `capabilities.md`). ⚠️ The **dev Chargebee catalog diverges from prod** — never quote a dev entitlement count as a customer answer.
 
 ---
 
