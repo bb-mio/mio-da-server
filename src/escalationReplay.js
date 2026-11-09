@@ -13,27 +13,22 @@ const clip = (s, n) => { const t = String(s || "").replace(/\s+/g, " ").trim(); 
 // Pure loop: replay one conversation. deps(message) → the decide deps as of that message.
 async function replayConversation({ messages, resets = [], from = 0, deps }) {
   let state = {};
-  const events = [], turn4 = new Set();
+  const events = [];
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i];
     if (msg.side !== "client" || msg.ts < from) continue;
     const d = await esc.decide({ messages: messages.slice(0, i + 1), state, resets: resets.filter((r) => r <= msg.ts), deps: deps(msg) });
     state = d.state;
     const episode = state.escEpisode;
-    if (d.action) events.push({ type: "warning", at: msg.ts, action: d.action, episode });
-    else if (d.why === "client turn 4" && state.escWarnedFor !== episode && !turn4.has(episode)) {
-      turn4.add(episode); events.push({ type: "turn4", at: msg.ts, episode });
-    } else if (!/^(client turn|no client turn|already handled|already read)/.test(d.why)) {
-      // A burst re-reads turn 3 with the new message: keep only the latest verdict per episode.
-      const old = events.findIndex((e) => e.type === "quiet" && e.episode === episode);
-      if (old >= 0) events.splice(old, 1);
-      events.push({ type: "quiet", at: msg.ts, why: d.why, episode });
-    }
+    // One line per episode: a warning, or the latest no-warning verdict (bursts and later turns are re-read).
+    const drop = () => { const old = events.findIndex((e) => e.type === "quiet" && e.episode === episode); if (old >= 0) events.splice(old, 1); };
+    if (d.action) { drop(); events.push({ type: "warning", at: msg.ts, action: d.action, episode }); }
+    else if (!/^(client turn|no client turn|already handled|already read)/.test(d.why)) { drop(); events.push({ type: "quiet", at: msg.ts, why: d.why, episode }); }
   }
   return { events, state };
 }
 
-function renderReport({ days, from, to, warnings, quiet, misses, cards, stats }) {
+function renderReport({ days, from, to, warnings, quiet, cards, stats }) {
   const L = [`# Escalation watch: ${days}-day dry replay`, "",
     `${new Date(from).toISOString().slice(0, 10)} to ${new Date(to).toISOString().slice(0, 10)}. Nothing was posted. Value levels are today's, not as of each message.`, ""];
   L.push(`## Warnings it would have raised (${warnings.length})`, "");
@@ -42,15 +37,13 @@ function renderReport({ days, from, to, warnings, quiet, misses, cards, stats })
     const head = a.kind === "reminder"
       ? `📌 Already escalated in ${a.escalation.where}${a.escalation.link ? ` (${a.escalation.link})` : ""}: reminder to check it`
       : `🚨 Escalation suggested${a.unchecked ? " (escalation search failed)" : ""}`;
-    L.push(`${i + 1}. **${when(w.at)}** · ${w.where} · owner ${w.owner || "unassigned"} · ${a.who.label}${a.who.valueBit ? `, ${a.who.valueBit}` : ""}`);
+    L.push(`${i + 1}. **${when(w.at)}** · ${w.where} · owner ${w.owner || "unassigned"} · ${a.who.label}${a.who.valueBit ? `, ${a.who.valueBit}` : ""}${a.clientTurn > 3 ? ` · their ${require("./turns").ordinal(a.clientTurn)} turn` : ""}`);
     L.push(`   ${head}${a.read ? ` · AI: ${a.read.label}${a.read.why ? ` ("${a.read.why}")` : ""}` : ""}`);
     if (a.quote) L.push(`   > ${clip(a.quote, 240)}`);
     L.push("");
   });
-  L.push(`## Turn 3 reached, high-value client, no warning (${quiet.length})`, "", "| When | Where | Client | Why not |", "|---|---|---|---|");
+  L.push(`## Turn 3 or later, high-value client, no warning (${quiet.length})`, "", "| When | Where | Client | Why not |", "|---|---|---|---|");
   for (const q of [...quiet].sort((a, b) => a.at - b.at)) L.push(`| ${when(q.at)} | ${q.where} | ${q.who || ""} | ${q.why} |`);
-  L.push("", `## Possible misses: a 4th turn after a turn 3 that didn't warn (${misses.length})`, "");
-  for (const x of [...misses].sort((a, b) => a.at - b.at)) L.push(`- ${when(x.at)} · ${x.where} · ${x.who || ""} (turn 3 was: ${x.turn3 || "?"})`);
   const byClient = {};
   for (const c of cards) (byClient[c.client] = byClient[c.client] || []).push(c);
   const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
@@ -126,7 +119,7 @@ async function main(argv) {
     if (!valueCache.has(email)) { stats["value checks"]++; valueCache.set(email, valueCheck(email).catch(() => null)); }
     return valueCache.get(email);
   };
-  const warnings = [], quiet = [], misses = [], cards = [];
+  const warnings = [], quiet = [], cards = [];
   const collect = (events, { where, owner, whoOf }) => {
     const quietBy = new Map();
     for (const e of events) {
@@ -139,10 +132,6 @@ async function main(argv) {
         const who = await whoOf();
         if (!who || !who.high) { stats["turn 3, not high value"]++; continue; } // a thank-you from someone who isn't high value
         quiet.push({ at: e.at, where, who: who.label, why: e.why });
-      }
-      for (const e of events.filter((x) => x.type === "turn4")) {
-        const q = quietBy.get(e.episode);
-        if (q && ["resolved", "will_try", "thank-you"].includes(q.why) && ((await whoOf()) || {}).high) misses.push({ at: e.at, where, who: ((await whoOf()) || {}).label, turn3: q.why });
       }
     } };
   };
@@ -232,11 +221,11 @@ async function main(argv) {
   }
 
   if (errors.length) stats["first errors"] = errors.slice(0, 5).join(" | ");
-  stats.mode = noAi ? "rules only (--no-ai: every turn 3 treated as unresolved)" : "full (Haiku read at each high-value turn 3)";
+  stats.mode = noAi ? "rules only (--no-ai: every turn 3 treated as unresolved)" : "full (Haiku read at each high-value turn from 3 on, until one warns)";
   fs.mkdirSync(path.dirname(out), { recursive: true });
-  fs.writeFileSync(out, renderReport({ days, from, to: now, warnings, quiet, misses, cards, stats }));
+  fs.writeFileSync(out, renderReport({ days, from, to: now, warnings, quiet, cards, stats }));
   store.close();
-  console.log(`${warnings.length} warnings, ${quiet.length} quiet turn 3s, ${misses.length} possible misses, ${cards.filter((c) => !c.note).length} Enterprise cards + ${cards.filter((c) => c.note).length} notes. Report: ${out}`);
+  console.log(`${warnings.length} warnings, ${quiet.length} quiet episodes, ${cards.filter((c) => !c.note).length} Enterprise cards + ${cards.filter((c) => c.note).length} notes. Report: ${out}`);
   console.log(JSON.stringify(stats));
 }
 

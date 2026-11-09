@@ -63,5 +63,11 @@ function currentEpisode(turns, { resets = [], restartIds = [], quietDays = 14 } 
 
 // The escalation moment: the client's 3rd turn after two of ours, with nothing from us since.
 const atTurnThree = (ep) => !!ep && ep.last.side === "client" && ep.clientTurns === 3;
+// From there on (Brandon, 2026-11-09: "Unresolved turns should warn once"): their 3rd turn or any
+// later one, while nothing from us has come since.
+const fromTurnThree = (ep) => !!ep && ep.last.side === "client" && ep.clientTurns >= 3;
 
-module.exports = { sideOfEmail, sideOfSlack, toTurns, currentEpisode, atTurnThree };
+const ORD = ["zeroth", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
+const ordinal = (n) => ORD[n] || `${n}${[11, 12, 13].includes(n % 100) ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th"}`;
+
+module.exports = { sideOfEmail, sideOfSlack, toTurns, currentEpisode, atTurnThree, fromTurnThree, ordinal };

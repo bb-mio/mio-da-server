@@ -248,3 +248,18 @@ test("thanksOnly: a thank-you with nothing to answer, Slack mentions and emoji a
   assert.equal(thanksOnly("Thanks! Will that also fix the mobile app?"), false);
   assert.equal(thanksOnly("Thanks, but it's still broken"), false);
 });
+
+test("unresolved turns warn once (Brandon, 2026-11-09): a 4th turn warns after a quiet turn 3, and nothing after that", async () => {
+  const c4 = [...conv, { id: "m5", ts: 6 * H, side: "us", text: "Try this setting" }, { id: "m6", ts: 7 * H, side: "client", text: "Still broken, nothing works" }];
+  const t3 = await decide({ messages: conv, deps: deps({ read: async () => ({ label: "progress" }) }) });
+  assert.deepEqual([t3.action, t3.why], [null, "progress"]);
+  let input;
+  const t4 = await decide({ messages: c4, state: t3.state, deps: deps({ read: async (i) => { input = i; return { label: "unresolved" }; } }) });
+  assert.equal(t4.action.kind, "suggest");
+  assert.equal(t4.action.clientTurn, 4);
+  assert.equal(input.turn, 4);
+  assert.match(messageFor(t4.action, { threadTs: "1", ref: "t:1" }).text, /We've replied 3 times and they've written a fourth time without saying it's resolved/);
+  assert.match(messageFor({ ...t4.action, kind: "reminder", escalation: { where: "<#C1>" } }, {}).text, /wrote a fourth time on a ticket/);
+  const c6 = [...c4, { id: "m7", ts: 8 * H, side: "us", text: "x" }, { id: "m8", ts: 9 * H, side: "client", text: "Still broken" }];
+  assert.equal((await decide({ messages: c6, state: t4.state, deps: deps() })).why, "already handled this episode");
+});

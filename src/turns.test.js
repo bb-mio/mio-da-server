@@ -69,3 +69,15 @@ test("no client turn → no episode", () => {
   assert.equal(currentEpisode(seq("uu")), null);
   assert.equal(atTurnThree(null), false);
 });
+
+const { fromTurnThree, ordinal } = require("./turns");
+test("from turn 3 on: the client's latest turn is their 3rd or later, with nothing from us since", () => {
+  assert.equal(fromTurnThree(currentEpisode(seq("cuc"))), false);
+  assert.equal(fromTurnThree(currentEpisode(seq("cucuc"))), true);
+  assert.equal(fromTurnThree(currentEpisode(seq("cucucuc"))), true);
+  assert.equal(fromTurnThree(currentEpisode(seq("cucucu"))), false);
+});
+
+test("ordinal: third, fourth, 11th, 21st, 22nd", () => {
+  assert.deepEqual([3, 4, 10, 11, 12, 21, 22, 23].map(ordinal), ["third", "fourth", "tenth", "11th", "12th", "21st", "22nd", "23rd"]);
+});

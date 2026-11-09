@@ -39,3 +39,12 @@ test("read passes the Slack flag through to the labels it accepts", async () => 
   assert.equal(await read({ first: "a", lastUs: "b", lastClient: "c", slack: true }, { run: async (p) => { prompt = p; return '{"label":"auto_reply"}'; } }), null);
   assert.doesNotMatch(prompt, /auto_reply/);
 });
+
+test("progress (they answered our question or sent what we asked for) is its own label; the prompt names the turn", () => {
+  const p = readPrompt({ first: "a", lastUs: "b", lastClient: "c", turn: 4 });
+  assert.match(p, /- progress: they answer a question we asked or send what we asked for/);
+  assert.match(p, /written a fourth time after 3 replies from support/);
+  assert.equal(parseRead('{"label":"progress"}').label, "progress");
+  assert.equal(parseRead('{"label":"progress"}', { slack: true }).label, "progress");
+  assert.match(readPrompt({ first: "a", lastUs: "b", lastClient: "c" }), /written a third time after 2 replies from support/);
+});

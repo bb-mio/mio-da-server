@@ -49,15 +49,17 @@ function whyNotNeeded(ref, episodeId) {
 // The post for a decision. ticket=false words it for a Slack conversation (no ticket to close).
 function messageFor(action, { mention = "", threadTs = "", ref = "", ticket = true } = {}) {
   const who = `*${action.who.label}*`;
+  const n = action.clientTurn || 3; // their turn: 3, or later when turn 3 didn't warn
+  const nth = require("./turns").ordinal(n);
   if (action.kind === "reminder") {
     const e = action.escalation;
     const where = `${e.where}${e.link ? ` (<${e.link}|view>)` : ""}`;
     const after = ticket ? "Check that thread for updates, or close the ticket if it's resolved." : "Check that thread for updates.";
-    return { text: `📌 ${mention ? `${mention}: ` : ""}${who} wrote a third time on a ${ticket ? "ticket" : "conversation"} that's already escalated in ${where}. ${after}` };
+    return { text: `📌 ${mention ? `${mention}: ` : ""}${who} wrote a ${nth} time on a ${ticket ? "ticket" : "conversation"} that's already escalated in ${where}. ${after}` };
   }
   const value = action.who.valueBit ? `, ${action.who.valueBit}` : "";
   const caveat = action.unchecked ? " _(couldn't check for an existing escalation)_" : "";
-  const text = `🚨 *Escalation suggested*${mention ? ` ${mention}` : ""}: ${who}${value}. We've replied twice and they've written a third time without saying it's resolved:${caveat}\n${quoteOf(action.quote)}`.slice(0, 2900);
+  const text = `🚨 *Escalation suggested*${mention ? ` ${mention}` : ""}: ${who}${value}. We've replied ${n === 3 ? "twice" : `${n - 1} times`} and they've written a ${nth} time without saying it's resolved:${caveat}\n${quoteOf(action.quote)}`.slice(0, 2900);
   return { text, blocks: [
     { type: "section", text: { type: "mrkdwn", text } },
     { type: "actions", elements: [escalateButton(threadTs), whyNotNeeded(ref, action.episodeId)] },
@@ -76,7 +78,8 @@ const lastN = (obj, n) => Object.fromEntries(Object.entries(obj).slice(-n));
 const thanksOnly = (text) => isThankYouOnly(String(text || "").replace(/<[@#!][^>]*>/g, " ").replace(/:[a-z0-9_+-]+:/g, " ")).match;
 
 // One decision for one conversation (a ticket's emails or a Slack thread), at most one warning
-// per episode. messages: [{ id, ts (ms), side, text }] oldest first. resets: close / ✅ times (ms).
+// per episode: on the client's 3rd turn, or a later one when turn 3 wasn't unresolved (Brandon,
+// 2026-11-09). messages: [{ id, ts (ms), side, text }] oldest first. resets: close / ✅ times (ms).
 // deps: valueOf() → highValueOf(...) or null; read(input) → { label } or null;
 // findEscalation({ since, linked }) → { where, link } | null, throws when the search failed.
 // Returns { action | null, state, why, retry }.
@@ -85,7 +88,7 @@ async function decide({ messages, state = {}, resets = [], deps, log = () => {} 
   const skip = new Set(s.escSkip || []);
   const ep = turns.currentEpisode(turns.toTurns(messages.filter((m) => !skip.has(m.id))), { resets, restartIds: s.escRestart || [] });
   s.escEpisode = ep ? ep.id : null;
-  if (!turns.atTurnThree(ep)) return { action: null, state: s, why: ep ? `client turn ${ep.clientTurns}${ep.last.side === "us" ? ", answered" : ""}` : "no client turn" };
+  if (!turns.fromTurnThree(ep)) return { action: null, state: s, why: ep ? `client turn ${ep.clientTurns}${ep.last.side === "us" ? ", answered" : ""}` : "no client turn" };
   if (s.escWarnedFor === ep.id || s.escQuiet === ep.id) return { action: null, state: s, why: "already handled this episode" };
 
   const last = ep.last, latest = last.msgs[last.msgs.length - 1], key = latest.id;
@@ -105,7 +108,7 @@ async function decide({ messages, state = {}, resets = [], deps, log = () => {} 
 
   const clientText = last.msgs.map((m) => plain(m.text)).join("\n\n");
   const ours = ep.turns[ep.turns.length - 2];
-  const r = await deps.read({ first: plain(ep.turns[0].msgs[0].text), lastUs: plain(ours.msgs[ours.msgs.length - 1].text), lastClient: clientText });
+  const r = await deps.read({ first: plain(ep.turns[0].msgs[0].text), lastUs: plain(ours.msgs[ours.msgs.length - 1].text), lastClient: clientText, turn: ep.clientTurns });
   if (!r) return fail("AI read failed");
   note(r.label, { why: r.why });
   if (r.label === "new_topic") { s.escRestart = [...(s.escRestart || []), last.id].slice(-20); return { action: null, state: s, why: "new topic: the count restarts here" }; }
@@ -118,8 +121,8 @@ async function decide({ messages, state = {}, resets = [], deps, log = () => {} 
   s.escWarnedFor = ep.id;
   s.escLastTurn = { id: last.id, msgIds: last.msgs.map((m) => m.id) };
   const action = escalation
-    ? { kind: "reminder", who, escalation, episodeId: ep.id, read: r }
-    : { kind: "suggest", who, quote: clientText, episodeId: ep.id, unchecked, read: r };
+    ? { kind: "reminder", who, escalation, episodeId: ep.id, clientTurn: ep.clientTurns, read: r }
+    : { kind: "suggest", who, quote: clientText, episodeId: ep.id, clientTurn: ep.clientTurns, unchecked, read: r };
   return { action, state: s, why: action.kind };
 }
 
