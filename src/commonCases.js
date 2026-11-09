@@ -32,6 +32,7 @@ const CASES = [
       "Chargebee and Stripe for a charge matching their name and email; for an unrecognised charge get amount, date and card last 4 (we can't search by full card number)",
       "Their other email threads: a cancellation often lives on another thread; a coaching program and the membership.io subscription are separate",
       "Old Kajabi-connected Stripe gateway: charges there are outside our system",
+      "Already disputed with their bank (a chargeback): the evidence for Stripe comes from dispute.js (capabilities.md)",
     ],
     answer: [
       "Refunds are a human decision; gather the facts, don't promise one.",

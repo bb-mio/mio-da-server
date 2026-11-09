@@ -22,9 +22,12 @@ const owners = (name, tag) => ({ id: name, attributes: { name, is_active: true, 
 const SEGMENTS = [owners("Owners of Voice Cloner", TAG.voice), owners("Carousel Lab buyers", TAG.carousel),
   { id: "non", attributes: { name: "Carousel Lab non-buyers", is_active: true, conditions: { version: 1, groups: [{ logic: "AND", conditions: [
     { type: "has_tag", operator: "has_not", value: { tag_id: TAG.carousel } }, { type: "has_tag", operator: "has_not", value: { tag_id: TAG.bundle } }] }] } } }];
-const contact = (id, email, extra = {}) => ({ type: "team_contacts", id, attributes: { email, first_name: "Kay", last_name: "Korsh", phone: "+15550100", city: "Austin", email_verified_at: "2026-07-01T00:00:00Z", created_at: "2026-07-01T00:00:00Z", deleted_at: null, source: "checkout", ...extra } });
+// The platform-wide person id is a different uuid from the team contact id (hub stats use it).
+const personOf = (id) => id.replace(/^019f/, "01a0");
+const contact = (id, email, extra = {}) => ({ type: "team_contacts", id, attributes: { contact_id: personOf(id), email, first_name: "Kay", last_name: "Korsh", phone: "+15550100", city: "Austin", email_verified_at: "2026-07-01T00:00:00Z", created_at: "2026-07-01T00:00:00Z", deleted_at: null, source: "checkout", ...extra } });
 
-function fakeApi({ contacts = {}, tags = {}, search = [], status = {} } = {}) {
+const H = "019f18e0-0000-7000-8000-0000000000cb"; // the creator-lab hub
+function fakeApi({ contacts = {}, tags = {}, search = [], status = {}, activity = {} } = {}) {
   const calls = [];
   const fetchImpl = async (url, opts) => {
     const u = new URL(url);
@@ -36,7 +39,10 @@ function fakeApi({ contacts = {}, tags = {}, search = [], status = {} } = {}) {
     if (p === `/teams/${T}/segments`) return reply(200, { data: SEGMENTS, meta: { has_more: false } });
     if (p === `/teams/${T}/segments/search`) return reply(200, { data: search.map((id) => ({ type: "team_contact_ref", id })), meta: { has_more: false } });
     if (p === `/teams/${T}/contacts/`) return reply(200, { data: contacts[u.searchParams.get("filter[email]")] || [] });
-    let m = p.match(/\/contacts\/([^/]+)\/tags$/);
+    if (p === `/teams/${T}/hubs/`) return reply(200, { data: [{ id: "019f18e0-0000-7000-8000-0000000000aa", attributes: { slug: "other" } }, { id: H, attributes: { slug: "creator-lab" } }] });
+    let m = p.match(new RegExp(`/hubs/${H}/activity/contacts/([^/]+)$`));
+    if (m) return activity[m[1]] ? reply(200, { data: { type: "contact_hub_stats", id: "s", attributes: activity[m[1]] } }) : reply(404, { errors: [{ detail: "not found" }] });
+    m = p.match(/\/contacts\/([^/]+)\/tags$/);
     if (m) return reply(200, { data: (tags[m[1]] || []).map((id) => ({ type: "tags", id })) });
     m = p.match(/\/contacts\/([^/]+)$/);
     if (m) return reply(200, { data: Object.values(contacts).flat().find((c) => c.id === m[1]) || contact(m[1], `${m[1].slice(-4)}@example.com`) });
@@ -74,6 +80,33 @@ test("every write verb and unlisted path is refused before anything is sent", as
   ];
   for (const [m, p, o] of attempts) await assert.rejects(c.request(m, p, o), (e) => e.blocked, `${m} ${p}`);
   assert.equal(api.calls.length, 0);
+});
+
+test("activity: one person's stats in the creator-lab hub, by contact_id; writes and the hub-wide listing are refused", async () => {
+  const api = fakeApi({
+    contacts: { "kay@x.co": [contact(C1, "kay@x.co")], "new@x.co": [contact(C2, "new@x.co", { email_verified_at: null, source: "admin_added" })] },
+    tags: { [C1]: [TAG.voice], [C2]: [] },
+    // Keyed by the platform-wide contact_id, as member.dev does: asking by the team contact id finds nothing.
+    activity: { [personOf(C1)]: { contact_id: personOf(C1), hub_id: H, login_count: 7, last_login_at: "2026-06-12T10:00:00Z", search_count: 2, last_search_at: "2026-06-12T10:05:00Z", created_at: "2026-06-11T16:00:00Z" } },
+  });
+  const c = client(api);
+  const used = await c.commands.activity("kay@x.co");
+  assert.deepStrictEqual(used.contacts[0].activity, { logins: 7, last_login_at: "2026-06-12T10:00:00Z", searches: 2, last_search_at: "2026-06-12T10:05:00Z", first_seen_at: "2026-06-11T16:00:00Z" });
+  assert.match(render("activity", used), /7 logins, last 2026-06-12/);
+  const never = await c.commands.activity("new@x.co");
+  assert.strictEqual(never.contacts[0].activity.none, true);
+  assert.match(render("activity", never), /NEVER LOGGED IN/);
+  assert.ok(onlyReads(api.calls));
+  const refused = [
+    ["GET", `/teams/${T}/hubs/${H}/activity`],
+    ["GET", `/teams/${T}/hubs/${H}/activity/top-engaged`],
+    ["POST", `/teams/${T}/hubs/`, { body: {} }],
+    ["DELETE", `/teams/${T}/hubs/${H}/activity/contacts/${C1}`],
+    ["GET", `/teams/${T}/hubs/${H}/activity/contacts/${C1}`, { query: { "page[size]": "100" } }],
+  ];
+  const before = api.calls.length;
+  for (const [m, p, o] of refused) await assert.rejects(c.request(m, p, o), (e) => e.blocked, `${m} ${p}`);
+  assert.equal(api.calls.length, before);
 });
 
 test("contact listing requires the exact-email filter; unknown params and GET bodies are refused", async () => {

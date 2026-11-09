@@ -57,6 +57,12 @@ function routes(teamId) {
     { cls: "contacts:tags", method: "GET", re: new RegExp(`^/teams/${T}/contacts/${UUID}/tags$`), query: ["page[size]", "page[after]"] },
     { cls: "segments:list", method: "GET", re: new RegExp(`^/teams/${T}/segments$`), query: ["page[size]", "page[after]"] },
     { cls: "segments:search", method: "POST", re: new RegExp(`^/teams/${T}/segments/search$`), query: [], body: validateSearch },
+    // Added 2026-10-28 (Brandon: prove a person has used Creator Lab, for disputes). Both read-only:
+    // the team's hubs (to find the creator-lab hub's id by slug) and ONE contact's login/search stats
+    // in one hub (ContactHubStats: login_count, last_login_at, search_count, last_search_at). The
+    // hub-wide activity list stays out (that would be a bulk export).
+    { cls: "hubs:list", method: "GET", re: new RegExp(`^/teams/${T}/hubs/$`), query: [] },
+    { cls: "activity:contact", method: "GET", re: new RegExp(`^/teams/${T}/hubs/${UUID}/activity/contacts/${UUID}$`), query: [] },
   ];
 }
 
@@ -113,6 +119,9 @@ function trimContact(c) {
   const a = (c && c.attributes) || {};
   return {
     team_contact_id: c && c.id,
+    // The platform-wide person id. Hub login stats are keyed by THIS, not the team contact id
+    // (checked 2026-10-28: the team contact id 404s for everyone, this one returns the stats).
+    contact_id: a.contact_id || null,
     email: a.email || null,
     name: [a.first_name, a.last_name].filter(Boolean).join(" ") || null,
     first_name: a.first_name || null,
@@ -311,7 +320,37 @@ function createClient({ creds, fetchImpl = globalThis.fetch, hubspotFetch = glob
     }
   }
 
+  // The Creator Lab hub's id, found by slug (CREATORLAB_HUB_SLUG, default "creator-lab"). Cached a day.
+  const hubId = () => cached("hub", async () => {
+    const slug = process.env.CREATORLAB_HUB_SLUG || "creator-lab";
+    const j = await request("GET", `/teams/${T}/hubs/`);
+    const h = ((j && j.data) || []).find((x) => x.attributes && x.attributes.slug === slug);
+    if (!h) throw new Error(`no hub with slug "${slug}" on the Creator Lab team`);
+    return h.id;
+  }, 24 * HOUR);
+
+  // One person's use of the Creator Lab hub, by their platform-wide contact_id (NOT team_contact_id).
+  // A 404 for a real contact_id means no stats row: they have never logged in to the hub.
+  async function contactActivity(contactId) {
+    if (!contactId) throw new Error("no contact_id on this contact, so its hub activity can't be read");
+    const hub = await hubId();
+    try {
+      const j = await request("GET", `/teams/${T}/hubs/${hub}/activity/contacts/${contactId}`);
+      const a = (j && j.data && j.data.attributes) || {};
+      return { logins: a.login_count || 0, last_login_at: a.last_login_at || null, searches: a.search_count || 0, last_search_at: a.last_search_at || null, first_seen_at: a.created_at || null };
+    } catch (e) {
+      if (e.status === 404) return { logins: 0, last_login_at: null, searches: 0, last_search_at: null, first_seen_at: null, none: true };
+      throw e;
+    }
+  }
+
   // ---- commands ----
+
+  async function cmdActivity(email) {
+    const contacts = await withTags(await lookup(email));
+    for (const c of contacts) c.activity = await contactActivity(c.contact_id);
+    return { email, contacts };
+  }
 
   async function cmdLookup(email) {
     return { email, contacts: await lookup(email) };
@@ -388,8 +427,8 @@ function createClient({ creds, fetchImpl = globalThis.fetch, hubspotFetch = glob
   }
 
   return {
-    request, tagCatalog, segmentRules, lookup,
-    commands: { lookup: cmdLookup, tags: cmdTags, "has-tag": cmdHasTag, dupes: cmdDupes, access: cmdAccess,
+    request, tagCatalog, segmentRules, lookup, contactActivity,
+    commands: { lookup: cmdLookup, tags: cmdTags, "has-tag": cmdHasTag, dupes: cmdDupes, access: cmdAccess, activity: cmdActivity,
       "tag-list": async () => ({ tags: await tagCatalog() }),
       "segment-list": async () => {
         const [rules, cat] = [await segmentRules(), await tagCatalog()];
@@ -441,6 +480,16 @@ function render(cmd, r) {
       }
     });
     L.push(PAY_NOTE);
+  } else if (cmd === "activity") {
+    if (!r.contacts.length) return NO_ACCOUNT(r.email);
+    r.contacts.forEach((c) => {
+      const a = c.activity || {};
+      L.push(fmtContact(c));
+      L.push(`  tags: ${c.tags.join("; ") || "(none)"}`);
+      L.push(a.none || !a.logins ? "  activity: NEVER LOGGED IN to the Creator Lab hub (no login record)"
+        : `  activity: ${a.logins} login${a.logins === 1 ? "" : "s"}, last ${String(a.last_login_at).slice(0, 10)}; ${a.searches} search${a.searches === 1 ? "" : "es"}${a.last_search_at ? `, last ${String(a.last_search_at).slice(0, 10)}` : ""}; first seen ${String(a.first_seen_at || "?").slice(0, 10)}`);
+    });
+    L.push("Logins and searches in the Creator Lab hub (member.dev). Watching a replay through a direct link may not count as a login.");
   } else if (cmd === "tag-list") {
     r.tags.forEach((t) => L.push(`${t.name}  (${t.slug})`));
   } else if (cmd === "segment-list") {
@@ -462,7 +511,7 @@ if (require.main === module) {
   const name = nameIdx >= 0 ? argv[nameIdx + 1] : null;
   const args = argv.filter((a, i) => !a.startsWith("--") && !(nameIdx >= 0 && i === nameIdx + 1));
   const [cmd, ...rest] = args;
-  const usage = "usage: creatorlab.js lookup <email> | tags <email> | has-tag <email> <tag words> | dupes <email> [more emails] [--name \"First Last\"] [--no-hubspot] | access <email> [workshop] | tag-list | segment-list  [--json]";
+  const usage = "usage: creatorlab.js lookup <email> | tags <email> | has-tag <email> <tag words> | dupes <email> [more emails] [--name \"First Last\"] [--no-hubspot] | access <email> [workshop] | activity <email> | tag-list | segment-list  [--json]";
   (async () => {
     const client = createClient();
     const fn = client.commands[cmd];

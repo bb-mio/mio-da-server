@@ -343,7 +343,8 @@ function createHubspotClient({ token } = {}) {
   const writeHeaders = () => ({ Authorization: `Bearer ${token}`, "Content-Type": "application/json" });
 
   // A contact's emails across all threads, oldest first (the last `limit`), minus `exclude`.
-  async function contactEmails(cid, { exclude = new Set(), limit = 30 } = {}) {
+  // maxChars: 900 keeps prompts small; dispute evidence (dispute.js) needs whole emails.
+  async function contactEmails(cid, { exclude = new Set(), limit = 30, maxChars = 900 } = {}) {
     const axios = require("axios");
     const auth = { headers: { Authorization: `Bearer ${token}` }, timeout: 20000 };
     const ca = await axios.get(`https://api.hubapi.com/crm/v4/objects/contacts/${cid}/associations/emails`, auth);
@@ -355,14 +356,14 @@ function createHubspotClient({ token } = {}) {
     // hs_timestamp is an ISO string (e.g. "2026-03-18T…Z"), NOT epoch — Date.parse it.
     const parseTs = (v) => (/^\d+$/.test(v) ? Number(v) : Date.parse(v)) || 0;
     return (cb.data.results || [])
-      .map((e) => { const p = e.properties || {}; return { from: p.hs_email_from_email || "", direction: p.hs_email_direction || "", subject: p.hs_email_subject || "", text: (p.hs_email_text || "").replace(/\s+\n/g, "\n").slice(0, 900), ts: parseTs(p.hs_timestamp) }; })
+      .map((e) => { const p = e.properties || {}; return { from: p.hs_email_from_email || "", direction: p.hs_email_direction || "", subject: p.hs_email_subject || "", text: (p.hs_email_text || "").replace(/\s+\n/g, "\n").slice(0, maxChars), ts: parseTs(p.hs_timestamp) }; })
       .sort((a, b) => a.ts - b.ts);
   }
   // The same history starting from an email address (prefetch.js, when Jev says a request
   // needs the customer's earlier conversations and no ticket carried them in).
-  async function contactHistoryByEmail(email, { limit = 12 } = {}) {
+  async function contactHistoryByEmail(email, { limit = 12, maxChars } = {}) {
     const cid = await findContactIdByEmail(email);
-    return cid ? { found: true, contactId: cid, emails: await contactEmails(cid, { limit }) } : { found: false, emails: [] };
+    return cid ? { found: true, contactId: cid, emails: await contactEmails(cid, { limit, maxChars }) } : { found: false, emails: [] };
   }
   // One contact's properties by email (null when there's no such contact).
   async function contactByEmail(email, properties = []) {
