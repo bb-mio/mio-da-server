@@ -74,6 +74,17 @@ const proxy = http.createServer((req, res) => {
   req.pipe(up);
 });
 
+// Tie two sockets together: when either closes, errors or sits idle, close both. Without this the
+// proxy leaked one socket per finished tunnel (pipe() doesn't close the other side on an error or a
+// half-close): by 2026-10-28 it held 10,241 open files after 15 days and refused EVERY tunnel at once
+// ("Proxy CONNECT aborted"), so DA runs lost Chargebee, HubSpot and every other curl/axios read.
+const IDLE_MS = Number(process.env.EGRESS_IDLE_MS || 5 * 60 * 1000);
+function link(a, b) {
+  const end = () => { try { a.destroy(); } catch {} try { b.destroy(); } catch {} };
+  for (const s of [a, b]) { s.on("close", end); s.on("error", end); s.setTimeout(IDLE_MS, end); }
+}
+let tunnelErrors = 0;
+
 // HTTPS via CONNECT: MITM the inspected hosts (pipe into their local inspector), blind-tunnel the rest.
 proxy.on("connect", (req, clientSocket, head) => {
   const [rawHost, portStr] = req.url.split(":");
@@ -87,15 +98,20 @@ proxy.on("connect", (req, clientSocket, head) => {
       if (head && head.length) toIns.write(head);
       clientSocket.pipe(toIns); toIns.pipe(clientSocket);
     });
-    toIns.on("error", () => { try { clientSocket.destroy(); } catch {} });
+    link(clientSocket, toIns);
   } else {
     const up = net.connect(port, rawHost, () => {
       clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (head && head.length) up.write(head);
       up.pipe(clientSocket); clientSocket.pipe(up);
     });
-    up.on("error", () => { try { clientSocket.destroy(); } catch {} });
+    // Say why a tunnel failed (the first few, then every 100th), so the next outage shows in the log.
+    up.on("error", (e) => { tunnelErrors++; if (tunnelErrors <= 5 || tunnelErrors % 100 === 0) log(`TUNNEL ERROR ${rawHost}:${port} ${e.code || e.message} (#${tunnelErrors})`); });
+    link(clientSocket, up);
   }
 });
+
+// Hourly health line: open sockets. A steady climb is a leak; the file limit refuses every tunnel.
+setInterval(() => proxy.getConnections((e, n) => { if (!e) log(`health: ${n} open client connections, ${tunnelErrors} tunnel errors so far`); }), 3600 * 1000).unref();
 
 proxy.listen(PORT, "127.0.0.1", () => log(`egress-guard on 127.0.0.1:${PORT} — MITM ${Object.keys(HOSTS).join(" + ")} (Nova writes + member.dev writes blocked), tunnel everything else`));
