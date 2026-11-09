@@ -1959,4 +1959,14 @@ notes) went to Brandon. His answers, now built:
   codes). The same rule applies to cards, and to the replay.
 - **"for 7 it should invoke"** (ManTalks asking what Wisdom is): a question we still have to answer
   counts as unresolved, and the AI prompt now says so.
-- Turn 4 and later: no answer yet, so the design stands (no warning past turn 3).
+- Replay #2 after those: 13 warnings. Two were normal back-and-forth (Tired Dad sending the app
+  assets we asked for; Team Johnson answering our question about launch dates).
+
+**Brandon, 2026-11-09: "5 and 13, no warning. Unresolved turns should warn once."** Built:
+
+- A `progress` label: they answer a question we asked or send what we asked for, at most asking us
+  to confirm it. Only `unresolved` warns, so normal back-and-forth doesn't.
+- Warn once per episode on the client's 3rd turn **or any later one** (`turns.fromTurnThree`):
+  when turn 3 was will_try / progress / resolved and a later turn is unresolved, that turn warns.
+  The messages and the AI prompt name the turn ("a fourth time after 3 replies"). The replay's
+  "possible misses" section is gone: those turns are now read.
