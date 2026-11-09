@@ -33,3 +33,6 @@ v3desk/generated/
 v3desk/generated.*
 v3desk/.attachments/
 v3desk/live/
+
+# debug output from desk runs
+desk/.dbg_*
