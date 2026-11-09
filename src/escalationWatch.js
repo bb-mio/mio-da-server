@@ -5,10 +5,21 @@
 // Design: docs/plans/2026-11-05-escalation-watch-design.md.
 const { escalateButton } = require("./escalate");
 
-// ESCALATION_WATCH = off (default) | dry (log what it would post) | on.
+// ESCALATION_WATCH = off (default) | dry (log what it would post) | test (post everything to the
+// DM of ESCALATION_TEST_USER instead; Brandon, 2026-11-09: "For testing, send all pings to my DMs")
+// | on.
 function mode(env = process.env) {
   const m = String(env.ESCALATION_WATCH || "off").toLowerCase();
-  return ["off", "dry", "on"].includes(m) ? m : "off";
+  return ["off", "dry", "test", "on"].includes(m) ? m : "off";
+}
+
+// Test mode: a post as it would look, for the DM. A first line says where it would have gone; no
+// @-mention reaches anyone (the owner is named instead), and the Escalate button is left off because
+// it would escalate for real.
+const deMention = (t, names = {}) => String(t || "").replace(/<@([UW][A-Z0-9_]+)(?:\|[^>]*)?>/g, (_, id) => `@${names[id] || "someone"}`);
+function testCopy({ text, blocks }, where) {
+  const t = `🧪 _Test: would post in ${where}_\n${deMention(text)}`.slice(0, 2900);
+  return { text: t, blocks: blocks ? [{ type: "section", text: { type: "mrkdwn", text: t } }, ...blocks.slice(1)] : undefined };
 }
 
 // Pure: is this client in the ticket card's "check first" set (clientValue.assess)? Their value or
@@ -47,7 +58,7 @@ function whyNotNeeded(ref, episodeId) {
 }
 
 // The post for a decision. ticket=false words it for a Slack conversation (no ticket to close).
-function messageFor(action, { mention = "", threadTs = "", ref = "", ticket = true } = {}) {
+function messageFor(action, { mention = "", threadTs = "", ref = "", ticket = true, escalate = true } = {}) {
   const who = `*${action.who.label}*`;
   const n = action.clientTurn || 3; // their turn: 3, or later when turn 3 didn't warn
   const nth = require("./turns").ordinal(n);
@@ -62,7 +73,7 @@ function messageFor(action, { mention = "", threadTs = "", ref = "", ticket = tr
   const text = `🚨 *Escalation suggested*${mention ? ` ${mention}` : ""}: ${who}${value}. We've replied ${n === 3 ? "twice" : `${n - 1} times`} and they've written a ${nth} time without saying it's resolved:${caveat}\n${quoteOf(action.quote)}`.slice(0, 2900);
   return { text, blocks: [
     { type: "section", text: { type: "mrkdwn", text } },
-    { type: "actions", elements: [escalateButton(threadTs), whyNotNeeded(ref, action.episodeId)] },
+    { type: "actions", elements: [...(escalate ? [escalateButton(threadTs)] : []), whyNotNeeded(ref, action.episodeId)] },
   ] };
 }
 
@@ -144,7 +155,7 @@ async function valueOfEmail(email, ticket, { timeoutMs = Number(process.env.ESCA
 // Mio - Support tickets of the six mapped owners (@-mentioned) and unassigned ones (no mention).
 // A ticket is read only when a customer email arrived since the last check; the first pass after
 // rollout only records where each ticket stands. Returns the number of posts.
-async function ticketPass({ open, mapping = {}, mentionFor, store, slack, readThread, postCard = null, hsTickets, valueOf = valueOfEmail, read, findEscalation, env = process.env, log = () => {} }) {
+async function ticketPass({ open, mapping = {}, mentionFor, store, slack, readThread, postCard = null, hsTickets, valueOf = valueOfEmail, read, findEscalation, dm = null, env = process.env, log = () => {} }) {
   const m = mode(env);
   if (m === "off") return 0;
   const pipes = pipelinesOf(env);
@@ -153,7 +164,7 @@ async function ticketPass({ open, mapping = {}, mentionFor, store, slack, readTh
     if (!pipes.has(String(t.pipelineId))) continue;
     const mention = mentionFor(t, mapping);
     if (!mention && t.ownerId) continue; // owned by someone outside the six mapped owners
-    const key = `watch:${t.id}`;
+    const key = `${m === "test" ? "esctest" : "watch"}:${t.id}`; // test mode keeps its own state
     let st = {};
     try { st = JSON.parse(store.getMeta(key) || "{}"); } catch {}
     const lastAt = Date.parse(t.lastCustomerResponseAt) || 0;
@@ -174,7 +185,13 @@ async function ticketPass({ open, mapping = {}, mentionFor, store, slack, readTh
       } });
       if (!d.retry) d.state.escCheckedAt = lastAt;
       if (d.action && m === "dry") log(`[dry] escalation ${d.action.kind} on ticket ${t.id} (${who.label})`);
-      else if (d.action) {
+      else if (d.action && m === "test") {
+        const owner = mention && t.ownerEmail ? `@${String(t.ownerEmail).split("@")[0]}` : "";
+        const daThread = thread_ts ? ` (<https://northresults.slack.com/archives/${process.env.SLACK_TICKET_CHANNEL || "C0BER0XHD2S"}/p${String(thread_ts).replace(".", "")}|DA thread>)` : "";
+        await dm.post(testCopy(messageFor(d.action, { mention: owner, threadTs: thread_ts, ref: `tt:${t.id}`, escalate: false }), `the DA thread of <${t.url}|ticket ${t.id}>${daThread}`));
+        posts++;
+        log(`escalation watch [test → DM]: ${d.action.kind} on ticket ${t.id} (${who.label})`);
+      } else if (d.action) {
         if (!thread_ts && postCard) { await postCard(t); thread_ts = store.get("ticket", t.id) || null; }
         if (!thread_ts) { log(`escalation watch: no thread for ${t.id}, skipped`); continue; }
         await slack.post({ ...messageFor(d.action, { mention, threadTs: thread_ts, ref: `t:${t.id}` }), thread_ts, unfurl: false });
@@ -195,7 +212,10 @@ async function ticketPass({ open, mapping = {}, mentionFor, store, slack, readTh
 // Every pick is logged (escalation:feedback, the last 500), the warning shows who picked what, and
 // the controls go. State: watch:<ticketId> for a ticket, ent:<channel>:<rootTs> for a Slack thread.
 const LABEL = Object.fromEntries(REASONS);
-const stateKey = (ref) => (ref.startsWith("t:") ? `watch:${ref.slice(2)}` : `ent:${ref.slice(2)}`);
+// ref: t:<ticket> / s:<channel>:<ts>, or tt: / st: for test mode (its own state).
+const REF = /^(tt|st|t|s):(.+)$/;
+const stateKey = (ref) => { const [, k, rest] = String(ref).match(REF) || []; return `${{ t: "watch", tt: "esctest", s: "ent", st: "enttest" }[k]}:${rest}`; };
+const ticketOf = (ref) => { const [, k, rest] = String(ref).match(REF) || []; return k === "t" || k === "tt" ? rest : null; };
 const loadSt = (store, ref) => { try { return JSON.parse(store.getMeta(stateKey(ref)) || "{}"); } catch { return {}; } };
 const saveSt = (store, ref, st) => store.setMeta(stateKey(ref), JSON.stringify(st));
 const hubspotUrl = (id) => `https://app.hubspot.com/contacts/${process.env.HUBSPOT_PORTAL_ID || "23365482"}/record/0-5/${id}`;
@@ -220,43 +240,45 @@ function noteModal(meta) {
       element: { type: "plain_text_input", action_id: "note", multiline: true, max_length: 500 } }] };
 }
 
-// deps: store, daChannel, findLinked(ref, state) → { where, link } | null, log.
-function register(boltApp, { store, daChannel = process.env.SLACK_TICKET_CHANNEL, findLinked = async () => null, log = () => {} }) {
-  const markWarning = async (client, { ts, text, blocks }, reason, by) => {
+// deps: store, daChannel, channels (where warnings can be: the DA channel, plus the test DM),
+// findLinked(ref, state) → { where, link } | null, log. Replies go back to the warning's own channel.
+function register(boltApp, { store, daChannel = process.env.SLACK_TICKET_CHANNEL, channels = null, findLinked = async () => null, log = () => {} }) {
+  const allowed = new Set(channels || [daChannel]);
+  const markWarning = async (client, { channel, ts, text, blocks }, reason, by) => {
     const note = `Marked *${LABEL[reason]}* by <@${by}>`;
-    await client.chat.update({ channel: daChannel, ts, text: text || "", blocks: [...(blocks || []).filter((b) => b.type !== "actions"), { type: "context", elements: [{ type: "mrkdwn", text: note }] }] });
+    await client.chat.update({ channel, ts, text: text || "", blocks: [...(blocks || []).filter((b) => b.type !== "actions"), { type: "context", elements: [{ type: "mrkdwn", text: note }] }] });
   };
   const linked = async (client, meta, found, by) => {
     saveSt(store, meta.ref, { ...loadSt(store, meta.ref), escalation: { where: found.where, link: found.link, by } });
-    await client.chat.postMessage({ channel: daChannel, thread_ts: meta.thread, text: `🔗 Linked to the escalation in ${found.where}${found.link ? ` (<${found.link}|view>)` : ""}. Later replies get a reminder to check it.`, unfurl_links: false });
+    await client.chat.postMessage({ channel: meta.channel, thread_ts: meta.thread, text: `🔗 Linked to the escalation in ${found.where}${found.link ? ` (<${found.link}|view>)` : ""}. Later replies get a reminder to check it.`, unfurl_links: false });
     await markWarning(client, meta, "already", by);
   };
 
   boltApp.action("esc_why", async ({ ack, body, client }) => {
     await ack();
     const channel = body.channel && body.channel.id, by = body.user && body.user.id, msg = body.message || {};
-    if (!channel || channel !== daChannel) return; // only our own warnings, in the DA channel
+    if (!channel || !allowed.has(channel)) return; // only our own warnings: the DA channel (or the test DM)
     const [reason, ref, episodeId] = String((((body.actions || [])[0] || {}).selected_option || {}).value || "").split("|");
-    if (!LABEL[reason] || !/^(t|s):/.test(ref || "")) return;
+    if (!LABEL[reason] || !REF.test(ref || "")) return;
     try {
       logFeedback(store, { ref, reason, by, episodeId });
       log(`escalation feedback: ${reason} on ${ref} by ${by}`);
-      const meta = { ref, episodeId, ts: msg.ts, thread: msg.thread_ts || msg.ts, text: msg.text, blocks: msg.blocks };
+      const meta = { ref, episodeId, channel, ts: msg.ts, thread: msg.thread_ts || msg.ts, text: msg.text, blocks: msg.blocks };
       const st = loadSt(store, ref);
       if (reason === "already") {
         const found = await findLinked(ref, st).catch(() => null);
         if (found) return linked(client, meta, found, by);
         // The pop-up's submit doesn't carry the warning, so keep its text and blocks for markWarning.
         store.setMeta(`esc:pending:${ref}`, JSON.stringify({ text: msg.text, blocks: msg.blocks }));
-        return client.views.open({ trigger_id: body.trigger_id, view: linkModal({ ref, ts: meta.ts, thread: meta.thread }) });
+        return client.views.open({ trigger_id: body.trigger_id, view: linkModal({ ref, channel, ts: meta.ts, thread: meta.thread }) });
       }
       if (reason === "new_topic" && st.escLastTurn) st.escRestart = [...(st.escRestart || []), st.escLastTurn.id].slice(-20);
       else if (reason === "auto_reply" && st.escLastTurn) { st.escSkip = [...(st.escSkip || []), ...st.escLastTurn.msgIds].slice(-50); st.escWarnedFor = null; }
       else st.escQuiet = episodeId; // satisfied, handled, other
       saveSt(store, ref, st);
       if (reason === "satisfied") {
-        const text = ref.startsWith("t:") ? `Noted. If it's resolved, close the ticket in HubSpot (<${hubspotUrl(ref.slice(2))}|open it>).` : "Noted.";
-        await client.chat.postMessage({ channel: daChannel, thread_ts: meta.thread, text, unfurl_links: false });
+        const text = ticketOf(ref) ? `Noted. If it's resolved, close the ticket in HubSpot (<${hubspotUrl(ticketOf(ref))}|open it>).` : "Noted.";
+        await client.chat.postMessage({ channel, thread_ts: meta.thread, text, unfurl_links: false });
       }
       if (reason === "other") await client.views.open({ trigger_id: body.trigger_id, view: noteModal({ ref, episodeId }) }).catch(() => {});
       await markWarning(client, meta, reason, by);
@@ -271,7 +293,8 @@ function register(boltApp, { store, daChannel = process.env.SLACK_TICKET_CHANNEL
       const meta = JSON.parse(view.private_metadata || "{}");
       let pend = {};
       try { pend = JSON.parse(store.getMeta(`esc:pending:${meta.ref}`) || "{}"); } catch {}
-      await linked(client, { ts: meta.ts, thread: meta.thread, ref: meta.ref, text: pend.text, blocks: pend.blocks }, { where: whereOf(url), link: url }, body.user && body.user.id);
+      if (!allowed.has(meta.channel)) return;
+      await linked(client, { channel: meta.channel, ts: meta.ts, thread: meta.thread, ref: meta.ref, text: pend.text, blocks: pend.blocks }, { where: whereOf(url), link: url }, body.user && body.user.id);
       store.setMeta(`esc:pending:${meta.ref}`, "");
     } catch (e) { log(`esc_link_submit error: ${e.message}`); }
   });
@@ -286,4 +309,32 @@ function register(boltApp, { store, daChannel = process.env.SLACK_TICKET_CHANNEL
   });
 }
 
-module.exports = { mode, highValueOf, messageFor, decide, ticketPass, valueOfEmail, quoteOf, thanksOnly, register, stateKey, ESC_KEYS, REASONS };
+// Test mode's DM (ESCALATION_TEST_DM, the bot's DM with Brandon). Every post goes there, whatever
+// channel the message names.
+function createTestDm({ channel = process.env.ESCALATION_TEST_DM, token = process.env.SLACK_BOT_TOKEN, WebClient = require("@slack/web-api").WebClient } = {}) {
+  const web = new WebClient(token);
+  return {
+    channel,
+    async post(msg) {
+      if (!channel) throw new Error("ESCALATION_TEST_DM is not set");
+      if (!/^D[A-Z0-9]+$/.test(channel)) throw new Error(`ESCALATION_TEST_DM ${channel} is not a DM`);
+      const r = await web.chat.postMessage(require("./slackClient").wellFormed({ ...msg, channel, unfurl_links: false, unfurl_media: false }));
+      return { ts: r.ts };
+    },
+  };
+}
+
+// "Escalated already": search again for the escalation behind a warning. deps: search(o) (the
+// escalation search with its Slack deps), fetchTicket, customerEmail, readDaThread(ticketId), reg.
+async function findForRef(ref, st, { search, fetchTicket, customerEmail, readDaThread = async () => [], reg } = {}) {
+  const id = ticketOf(ref);
+  if (id) {
+    const [ticket, email, threadMessages] = await Promise.all([fetchTicket(id), customerEmail(id).catch(() => null), readDaThread(id).catch(() => [])]);
+    return search({ ticket, threadMessages, customer: { emails: email ? [email] : [], names: [] } });
+  }
+  const channel = (String(ref).match(REF) || [])[2].split(":")[0];
+  const c = require("./clientRegistry").enterpriseChannels(reg || require("./clientRegistry").load()).find((x) => x.channel === channel);
+  return c ? search({ customer: { emails: (c.client.emails || []).map((e) => e.email), names: c.client.aliases && c.client.aliases.length ? c.client.aliases : [c.client.name] } }) : null;
+}
+
+module.exports = { mode, highValueOf, messageFor, decide, ticketPass, valueOfEmail, quoteOf, thanksOnly, deMention, testCopy, register, stateKey, createTestDm, findForRef, ESC_KEYS, REASONS };

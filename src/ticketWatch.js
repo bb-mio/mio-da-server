@@ -307,9 +307,11 @@ function depsFromEnv({ hubspot, slack, store, mapping, log }) {
   const escalationChannels = new Set(require("./escalate").escalateTargets().map((c) => c.id));
   const hsTickets = createHubspotTickets();
   // Escalation watch: built only when ESCALATION_WATCH is on or dry, so off costs nothing.
-  const escalation = require("./escalationWatch").mode() === "off" ? null : {
+  const esc = require("./escalationWatch");
+  const escalation = esc.mode() === "off" ? null : {
     hsTickets, read: require("./escalationRead").read,
     findEscalation: (o) => findEscalation({ searchSlack, ownChannel, channels: escalationChannels, ...o }),
+    dm: esc.mode() === "test" ? esc.createTestDm() : null, // test mode: every post to Brandon's DM
   };
   return { hubspot, hsTickets, slack, store, mapping, readThread, searchSlack, ownChannel,
     escalationChannels, postCard: (t) => handleTicketEvent(t, { slack, store }), log, isSpam: spamCheck(store),

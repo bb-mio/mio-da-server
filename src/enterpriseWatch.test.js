@@ -174,3 +174,26 @@ test("thank-yous with nothing to answer get no card or note; a thank-you with a 
   assert.equal(reads.length, 1);
   assert.equal(reads[0].slack, true);
 });
+
+test("test mode: cards and warnings go to the DM (own state, a test line, no Escalate button); quotes never @-mention anyone", async () => {
+  const DM = "D0TESTDM01";
+  const s = fakeSlack(), store = memStore();
+  const t = (now) => base(s, store, now, { env: { ESCALATION_WATCH: "test" }, daChannel: DM });
+  await tick(t(2000));
+  assert.ok(store.getMeta("enttest:init:C080TT2SHJ4") && !store.getMeta("ent:init:C080TT2SHJ4"));
+  s.say("C080TT2SHJ4", null, "2100.000001", "U_CG", "<@U_BRANDON> our videos are buffering");
+  s.say("C080TT2SHJ4", "2100.000001", "2200.000001", "U_BRANDON", "Looking");
+  s.say("C080TT2SHJ4", "2100.000001", "2300.000001", "U_CG", "Still buffering");
+  s.say("C080TT2SHJ4", "2100.000001", "2400.000001", "U_BRANDON", "Try now");
+  s.say("C080TT2SHJ4", "2100.000001", "2500.000001", "U_CG", "<@U_BRANDON> still broken, third time");
+  await tick(t(2600));
+  const w = writes(s.calls);
+  assert.ok(w.length >= 2 && w.every((c) => c.channel === DM));
+  assert.match(w[0].p.text, /^🧪 _Test: would post in the DA channel_\n🏢 \*CG Pro\*/);
+  assert.ok(w.every((c) => !/<@/.test(c.p.text)), "mentions shown as plain names");
+  assert.match(w[0].p.text, /@Brandon our videos are buffering/);
+  const warn = w.find((c) => /Escalation suggested/.test(c.p.text));
+  assert.deepEqual(warn.p.blocks.find((b) => b.type === "actions").elements.map((e) => e.action_id), ["esc_why"]);
+  assert.match(JSON.stringify(warn.p.blocks), /already\|st:C080TT2SHJ4:2100\.000001/);
+  assert.ok(store.getMeta("enttest:C080TT2SHJ4:2100.000001") && !store.getMeta("ent:C080TT2SHJ4:2100.000001"));
+});

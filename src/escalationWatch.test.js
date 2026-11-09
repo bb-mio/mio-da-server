@@ -263,3 +263,74 @@ test("unresolved turns warn once (Brandon, 2026-11-09): a 4th turn warns after a
   const c6 = [...c4, { id: "m7", ts: 8 * H, side: "us", text: "x" }, { id: "m8", ts: 9 * H, side: "client", text: "Still broken" }];
   assert.equal((await decide({ messages: c6, state: t4.state, deps: deps() })).why, "already handled this episode");
 });
+
+test("test mode (Brandon, 2026-11-09: 'send all pings to my DMs'): the ticket warning goes to the DM, no @-mention, no Escalate button, own state", async () => {
+  const dmPosts = [];
+  let cards = 0;
+  const p = pass({ env: { ESCALATION_WATCH: "test" }, dm: { post: async (m) => { dmPosts.push(m); return { ts: "d1" }; } }, postCard: async () => { cards++; } });
+  p.args.store.setMeta("esctest:42", JSON.stringify({ escCheckedAt: 0 }));
+  assert.equal(await ticketPass(p.args), 1);
+  assert.equal(p.posts.length, 0, "nothing in the DA channel");
+  assert.equal(cards, 0, "no ticket card posted for a test");
+  const m = dmPosts[0];
+  assert.match(m.text, /^🧪 _Test: would post in the DA thread of <https:\/\/hs\/42\|ticket 42>/);
+  assert.doesNotMatch(m.text, /<@/);
+  assert.match(m.text, /🚨 \*Escalation suggested\* @erika: /);
+  const els = m.blocks.find((b) => b.type === "actions").elements;
+  assert.deepEqual(els.map((e) => e.action_id), ["esc_why"]);
+  assert.equal(els[0].options[0].value, "already|tt:42|e1");
+  assert.equal(JSON.parse(p.args.store.getMeta("esctest:42")).escWarnedFor, "e1");
+  assert.equal(JSON.parse(p.args.store.getMeta("watch:42")).escWarnedFor, undefined, "the real state is untouched");
+});
+
+test("test mode, first pass: records under esctest without reading", async () => {
+  let reads = 0;
+  const p = pass({ env: { ESCALATION_WATCH: "test" }, dm: { post: async () => ({ ts: "d" }) }, hsTickets: { emails: async () => { reads++; return THREAD; }, closeTimes: async () => [] } });
+  assert.equal(await ticketPass(p.args), 0);
+  assert.equal(reads, 0);
+  assert.equal(JSON.parse(p.args.store.getMeta("esctest:42")).escCheckedAt, Date.parse("2026-11-02T18:00:00Z"));
+});
+
+test("dropdown in the test DM: honored, state under esctest/enttest, replies stay in that DM", async () => {
+  const DM = "D0TESTDM01";
+  const store = memStore({ "esctest:42": JSON.stringify({ escWarnedFor: "e1" }), "enttest:C080TT2SHJ4:2100.000001": JSON.stringify({ escWarnedFor: "2100.000001" }) });
+  const app = fakeApp(); register(app, { store, daChannel: DA, channels: [DA, DM], findLinked: async () => null });
+  const a = pick("satisfied|tt:42|e1", DM);
+  await app.actions.esc_why(a);
+  assert.equal(JSON.parse(store.getMeta("esctest:42")).escQuiet, "e1");
+  assert.ok([...a.client.posts, ...a.client.updates].every((x) => x.channel === DM));
+  assert.match(a.client.posts[0].text, /record\/0-5\/42/);
+  const b = pick("handled|st:C080TT2SHJ4:2100.000001|2100.000001", DM);
+  await app.actions.esc_why(b);
+  assert.equal(JSON.parse(store.getMeta("enttest:C080TT2SHJ4:2100.000001")).escQuiet, "2100.000001");
+  const c = pick("satisfied|tt:42|e1", "C0SOMEWHERE");
+  await app.actions.esc_why(c);
+  assert.equal(c.client.posts.length + c.client.updates.length, 0, "any other channel is ignored");
+});
+
+test("ESCALATION_WATCH accepts test", () => {
+  assert.equal(mode({ ESCALATION_WATCH: "test" }), "test");
+});
+
+const { createTestDm, findForRef } = require("./escalationWatch");
+test("the test DM poster: posts only to the DM channel it was given, links unfurled off", async () => {
+  const calls = [];
+  class FakeWeb { constructor() { this.chat = { postMessage: async (p) => { calls.push(p); return { ts: "9.9" }; } }; } }
+  const dm = createTestDm({ channel: "D0TESTDM01", WebClient: FakeWeb });
+  assert.deepEqual(await dm.post({ text: "hi", channel: "C080TT2SHJ4", thread_ts: "1.1" }), { ts: "9.9" });
+  assert.deepEqual([calls[0].channel, calls[0].thread_ts, calls[0].unfurl_links], ["D0TESTDM01", "1.1", false], "a channel in the message can't redirect it");
+  await assert.rejects(createTestDm({ channel: "", WebClient: FakeWeb }).post({ text: "x" }), /ESCALATION_TEST_DM/);
+  await assert.rejects(createTestDm({ channel: "C0BER0XHD2S", WebClient: FakeWeb }).post({ text: "x" }), /not a DM/);
+});
+
+test("findForRef: a ticket searches by its id, DA thread and customer email; an Enterprise thread by the client's emails and names", async () => {
+  const got = [];
+  const search = async (o) => { got.push(o); return { where: "<#C1>", link: "p" }; };
+  const r = await findForRef("tt:42", {}, { search, fetchTicket: async (id) => ({ id, stageName: "Waiting on us" }), customerEmail: async () => "matt@client.com", readDaThread: async () => [{ text: "x" }] });
+  assert.deepEqual(r, { where: "<#C1>", link: "p" });
+  assert.deepEqual([got[0].ticket.id, got[0].customer.emails, got[0].threadMessages.length], ["42", ["matt@client.com"], 1]);
+  const reg = { clients: [{ name: "CG Pro", tier: "Enterprise", slackChannel: "C080TT2SHJ4", emails: [{ email: "a@becomecgpro.com" }], aliases: ["CG Pro"] }] };
+  await findForRef("s:C080TT2SHJ4:2100.000001", {}, { search, reg });
+  assert.deepEqual(got[1].customer, { emails: ["a@becomecgpro.com"], names: ["CG Pro"] });
+  assert.equal(await findForRef("st:C0UNKNOWN1:1.1", {}, { search, reg }), null);
+});
