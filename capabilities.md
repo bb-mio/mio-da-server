@@ -113,6 +113,16 @@ couldn't view it, say "not verified" and keep it out of the customer reply.
   "hub_id":…,"price_id":…}`. An owner testing their paywall that way will "get in free". The real test is
   the register page in a private window.
 
+### Community reactions and emojis on V2: Like only (Marion Dutton, 2026-11-09)
+From the code (`Components/Discussions/DiscussionActions.vue`, `Comments/CommentItem.vue`): posts and comments
+have **one reaction, Like** (thumbs-up), which members toggle, with a tooltip showing who liked it. There are
+**no emoji reactions**, **no emoji picker** in the post or comment box, and **no setting** to turn either on.
+The emoji picker in the owner's admin is only for choosing icons (achievement art, buttons, editor elements).
+The membership.io community (community.membership.io) is a V2 hub too, so it has the same Like only.
+**When your search finds no setting, the answer is that it isn't available.** Never answer with a guessed
+menu path ("Customize → X, or check Hub Settings → Y"). Here the DA found nothing in its notes or the help
+centre and still described an "Emoji Reactions" toggle. Brandon: "Hallucinated. It's not possible on V2."
+
 ### Member Directory: what members see and how they find each other (Rebecca Timmins, 2026-11-04)
 Read from the code (searchie: Pages/MemberDirectory.vue, Components/Member/Item.vue + Filters.vue,
 Pages/MemberProfile.vue, SearchService::searchHubAudiences, Data/Components/Attributes/Visibility.vue)
