@@ -1970,3 +1970,20 @@ notes) went to Brandon. His answers, now built:
   when turn 3 was will_try / progress / resolved and a later turn is unresolved, that turn warns.
   The messages and the AI prompt name the turn ("a fourth time after 3 replies"). The replay's
   "possible misses" section is gone: those turns are now read.
+
+**Brandon, 2026-11-09 (later): "14, no warn. 21, warn. For testing, send all pings to my DMs."** Built:
+
+- **The AI read is now yes/no questions, decided in code** (5f5863d): `problem_open`, `asks_us`,
+  `only_check` ("let me know if this is ok"), `new_topic`, `auto_reply` (emails only), and an
+  `otherwise` verdict. Unresolved = an open problem, or something asked of us beyond checking what
+  they sent. Picking one label from a list was unstable on Haiku. A message with no words (only ids,
+  mentions, links, emoji) is unclear without asking the model. Eval: 15 real cases, 6 reads each,
+  all right (`data/escalation-eval.js` on the Air, out of git).
+- **Test mode** (e619a41, wiring 4d5199e): `ESCALATION_WATCH=test` posts every warning and
+  Enterprise card to `ESCALATION_TEST_DM` (the bot's DM with Brandon) with a "would post in …" line,
+  no @-mentions and no Escalate button. It keeps its own state (`esctest:`, `enttest:`), so "on"
+  starts clean. Quoted client messages never @-mention anyone, in any mode.
+- **Live in test mode since 2026-11-09 4:41 PM ET** (`.env`: `ESCALATION_WATCH=test`,
+  `ESCALATION_TEST_USER=U07EHN238HZ`, `ESCALATION_TEST_DM=D0BK3HJ3JAE`). First pass recorded 40
+  tickets and 11 channels; no backfill. Next: Brandon reviews the DMs, then `ESCALATION_WATCH=on`
+  (Task 15). The cards' value line (`valueLine`) isn't wired yet.
