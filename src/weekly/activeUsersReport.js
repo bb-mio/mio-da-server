@@ -251,15 +251,17 @@ function summaryComment({ weeks, tme, csvError, hubs }) {
 // team (teammates show the same number; the image's total counts each team once).
 const CSV_HEADER = ["email", "name", "plan", "plan_group", "team_id", "hubs", "first_active", "last_active", "active_days", "events", "pageviews"];
 const CSV_SOURCE = { team_id: "mio_team_id" };
-function usersCsv(users, hubsByTeam = new Map()) {
+// The per-user rows behind the CSV and the dashboard table: { columns: CSV_HEADER, rows }.
+function usersTable(users, hubsByTeam = new Map()) {
   const idx = Object.fromEntries(users.columns.map((c, i) => [c, i]));
   const cell = (r, h) => {
     if (h === "plan_group") return planGroup(r[idx.plan]);
     if (h === "hubs") return hubsByTeam.get(String(r[idx.mio_team_id] ?? "")) ?? "";
     return r[idx[CSV_SOURCE[h] || h]];
   };
-  return toCsv(CSV_HEADER, users.rows.map((r) => CSV_HEADER.map((h) => cell(r, h))));
+  return { columns: CSV_HEADER, rows: users.rows.map((r) => CSV_HEADER.map((h) => cell(r, h))) };
 }
+const usersCsv = (users, hubsByTeam) => toCsv(CSV_HEADER, usersTable(users, hubsByTeam).rows);
 
 async function main() {
   const anchorSec = Math.floor(weekAnchorMs() / 1000);
@@ -353,4 +355,4 @@ if (require.main === module) {
   main().catch((e) => { console.error(`${new Date().toISOString()} activity report failed:`, e.message); process.exitCode = 1; });
 }
 
-module.exports = { buildReport, summaryComment, planGroup, groupPlans, PLAN_GROUPS, tmeQueries, usersCsv, weekAnchorMs, weekLabel, resolveTarget, msUntilPostAt };
+module.exports = { buildReport, summaryComment, planGroup, groupPlans, PLAN_GROUPS, tmeQueries, usersCsv, usersTable, weekAnchorMs, weekLabel, resolveTarget, msUntilPostAt, posthog, MIO_PROJECT };

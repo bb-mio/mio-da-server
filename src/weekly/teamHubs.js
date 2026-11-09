@@ -9,13 +9,15 @@ const path = require("path");
 const { execFile } = require("child_process");
 
 const NOVA_HUB_COUNTS = path.join(os.userInfo().homedir, "nova-tools", "nova-hub-counts.mjs");
+const NOVA_RO = path.join(os.userInfo().homedir, "nova-tools", "nova-ro.mjs");
 const isTeamId = (t) => /^\d{1,9}$/.test(String(t ?? ""));
 
 // ids → { counts: {id: n}, failed: [id], lastError } from nova-hub-counts (rejects on a lapsed session).
-function runNova(ids) {
+// what = "hubs" (default) or "audiences" (each team's member count).
+function runNova(ids, what = "hubs") {
   const concurrency = String(Number(process.env.ACTIVE_USERS_HUB_CONCURRENCY) || 8);
   return new Promise((resolve, reject) => {
-    const child = execFile(process.execPath, [NOVA_HUB_COUNTS, "--concurrency", concurrency], { timeout: 15 * 60000, maxBuffer: 16 << 20 }, (err, stdout, stderr) => {
+    const child = execFile(process.execPath, [NOVA_HUB_COUNTS, "--concurrency", concurrency, "--what", what], { timeout: 15 * 60000, maxBuffer: 16 << 20 }, (err, stdout, stderr) => {
       if (err) return reject(new Error(String(stderr || err.message).trim().split("\n").pop().slice(0, 160)));
       try { resolve(JSON.parse(String(stdout).trim().split("\n").pop())); } catch { reject(new Error(`unreadable reply from nova-hub-counts: ${String(stdout).slice(0, 80)}`)); }
     });
@@ -39,4 +41,42 @@ async function hubCounts(teamIds, { maxFailRate = 0.02, run = runNova } = {}) {
 
 const totalHubs = (counts) => [...counts.values()].reduce((a, b) => a + b, 0);
 
-module.exports = { hubCounts, totalHubs };
+// Members per team (the TV's Largest Communities): the same tool and rules, counting audiences.
+const memberCounts = (teamIds, opts = {}) => hubCounts(teamIds, { ...opts, run: opts.run || ((ids) => runNova(ids, "audiences")) });
+
+// One read-only Nova GET through nova-ro (its guardrails, session and audit log), parsed as JSON.
+function novaGet(p) {
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, [NOVA_RO, p], { timeout: 60000, maxBuffer: 16 << 20 }, (err, stdout, stderr) => {
+      if (err) return reject(new Error(String(stderr || err.message).trim().split("\n").pop().slice(0, 160)));
+      try { resolve(JSON.parse(stdout)); } catch { reject(new Error("unreadable reply from nova-ro")); }
+    });
+  });
+}
+
+const fieldValue = (resource, attr) => (resource?.fields || []).find((f) => f.attribute === attr)?.value;
+
+// [{id, hubs}] → { id: { name, hubTitle } }: the team's name, and its hub's title when it has exactly
+// one (then the hub is the community). Only for the handful of teams on the slide, so a few calls.
+async function teamLabels(teams, get = novaGet) {
+  const out = {};
+  for (const { id, hubs } of teams) {
+    if (!isTeamId(id)) continue;
+    try {
+      const t = await get(`/nova-api/teams/${id}`);
+      const name = fieldValue(t.resource, "name") ?? t.resource?.title ?? null;
+      let hubTitle = null;
+      if (hubs === 1) {
+        const h = await get(`/nova-api/hubs?viaResource=teams&viaResourceId=${id}&viaRelationship=hubs&relationshipType=hasMany`);
+        const first = (h.resources || [])[0];
+        hubTitle = fieldValue(first, "title") ?? first?.title ?? null;
+      }
+      out[id] = { name, hubTitle };
+    } catch (e) {
+      out[id] = { name: null, hubTitle: null, error: e.message };
+    }
+  }
+  return out;
+}
+
+module.exports = { hubCounts, totalHubs, memberCounts, teamLabels };

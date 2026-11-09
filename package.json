@@ -12,6 +12,7 @@
   "dependencies": {
     "@slack/bolt": "^4.7.3",
     "@slack/web-api": "^7.9.1",
+    "@vercel/blob": "^2.8.2",
     "axios": "^1.7.9",
     "better-sqlite3": "^11.8.1",
     "hashids": "^2.3.0",

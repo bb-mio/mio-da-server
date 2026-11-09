@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.mioda.active-users-snapshot</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/brandon/.local/node/bin/node</string>
+    <string>/Users/brandon/mio-da-server/src/weekly/activeUsersSnapshot.js</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/Users/brandon/.local/node/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+  <key>WorkingDirectory</key><string>/Users/brandon/mio-da-server</string>
+  <key>StartInterval</key><integer>1800</integer>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Standard</string>
+  <key>StandardOutPath</key><string>/Users/brandon/mio-da-server/data/active-users-snapshot.log</string>
+  <key>StandardErrorPath</key><string>/Users/brandon/mio-da-server/data/active-users-snapshot.log</string>
+</dict>
+</plist>
