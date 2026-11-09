@@ -1968,6 +1968,41 @@ async function main() {
       require("./spamActions").register(boltApp, { store, log, usage });
       // ↩️ Reopen on ticket-watch auto-closes (src/ticketWatch.js).
       require("./ticketWatch").register(boltApp, { hsTickets: require("./hubspotTickets").createHubspotTickets(), log });
+      // Escalation watch (src/escalationWatch.js, src/enterpriseWatch.js): the "Why not needed?"
+      // dropdown on warnings, in the DA channel or (ESCALATION_WATCH=test) Brandon's DM, and the
+      // Enterprise cards' Run DA. Inert until a warning or card exists.
+      {
+        const escw = require("./escalationWatch");
+        const DA = process.env.SLACK_TICKET_CHANNEL;
+        const testDm = process.env.ESCALATION_TEST_DM || null;
+        const { findEscalation, createSlackSearch } = require("./escalation");
+        const searchSlack = createSlackSearch();
+        const escChannels = new Set(require("./escalate").escalateTargets().map((c) => c.id));
+        const hsT = require("./hubspotTickets").createHubspotTickets();
+        escw.register(boltApp, { store, log, daChannel: DA, channels: [DA, testDm].filter(Boolean),
+          findLinked: (ref, st) => escw.findForRef(ref, st, {
+            search: (o) => findEscalation({ searchSlack, ownChannel: DA, channels: escChannels, ...o }),
+            fetchTicket: (id) => hubspot.fetchTicket(id), customerEmail: (id) => hsT.customerEmail(id),
+            readDaThread: async (id) => { const ts = store.get("ticket", id); return ts ? ((await boltApp.client.conversations.replies({ channel: DA, ts, limit: 200 })).messages || []) : []; },
+          }) });
+        boltApp.action("ent_open", async ({ ack }) => { await ack(); }); // a link button: nothing to do
+        boltApp.action("ent_run_da", async ({ ack, body }) => {
+          await ack();
+          try {
+            const channel = body.channel && body.channel.id;
+            if (channel !== DA && channel !== testDm) return;
+            const link = body.actions[0].value, thread_ts = body.message.thread_ts || body.message.ts;
+            let statusTs = null;
+            try { statusTs = (await boltApp.client.chat.postMessage({ channel, thread_ts, text: "⏳ Requesting Mio DA…" })).ts; } catch {}
+            // The client's whole Slack thread, read with the user token (the way a forwarded thread is).
+            const linked = await fetchLinkedSlackThreads(link, slackReader, log);
+            const prompt = ["An Enterprise client wrote in their Slack Connect channel. Read the whole thread below, investigate their account and the issue, and draft a reply for the team to post.", linked].join("\n");
+            const usageId = usage.record({ source: "enterprise", action: "ent_run_da", user_id: body.user.id, channel, mode: "answer", prompt: link, thread_ts });
+            log(`ent_run_da by ${body.user.id} on ${link}`);
+            enqueueAsk({ prompt, channel, thread_ts, mode: "answer", log, statusTs, usageId });
+          } catch (e) { log("ent_run_da error: " + e.message); }
+        });
+      }
       // 📝 Weekly update draft: feeling picker, Approve (opens the prefilled form), feedback (src/weekly/slackActions.js).
       require("./weekly/slackActions").register(boltApp, { store, log });
 
@@ -2741,6 +2776,26 @@ async function main() {
       if (process.env.WAITLIST_REPLIES !== "0" && process.env.WAITLIST_CHANNEL) {
         const wl = require("./waitlistReplies");
         wl.pollWaitlistOnce(wl.depsFromEnv({ store, log })).catch((e) => log("waitlist poll error:", e.message));
+      }
+    }
+    // Enterprise channels (src/enterpriseWatch.js): a card per conversation and the escalation
+    // warnings, every pass, all hours. Off unless ESCALATION_WATCH is set; in test mode everything
+    // goes to ESCALATION_TEST_DM instead of the DA channel.
+    {
+      const m = require("./escalationWatch").mode();
+      const out = m === "test" ? process.env.ESCALATION_TEST_DM : process.env.SLACK_TICKET_CHANNEL;
+      if (m !== "off" && out) {
+        try {
+          const { createSlackSearch, findEscalation } = require("./escalation");
+          const searchSlack = createSlackSearch();
+          const escChannels = new Set(require("./escalate").escalateTargets().map((c) => c.id));
+          const ew = require("./enterpriseWatch");
+          const r = await ew.tick({ call: ew.slackCall(), store, log, daChannel: out, read: require("./escalationRead").read,
+            findEscalation: (o) => findEscalation({ searchSlack, ownChannel: process.env.SLACK_TICKET_CHANNEL, channels: escChannels, ...o }) });
+          if (r.posts) log(`enterprise watch: ${r.posts} post(s)${m === "test" ? " to the test DM" : ""}`);
+        } catch (e) {
+          log("enterprise watch error:", e.message);
+        }
       }
     }
   };
