@@ -226,7 +226,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
         store.close();
       } catch (e) { log("draft store failed: " + e.message); }
       const reply = humanizeReply(md).trim() || "(no reply)";
-      await slack.post({ text: "Mio DA draft", thread_ts, blocks: [
+      await slack.post({ text: "Mio DA draft", thread_ts, unfurl: false, blocks: [
         { type: "section", text: { type: "mrkdwn", text: "✍️ *Draft customer reply* — review, then Copy:" } },
         ...quoteSections(reply), // several sections if long: never cut off
         { type: "actions", elements: [
@@ -238,7 +238,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
     } else if (mode === "replicate" && thread_ts) {
       // Reproduction steps → post as a skimmable list with an Add-context refine.
       await slack.update({ ts: statusTs, text: doneLine() }).catch(() => {});
-      await slack.post({ text: "Mio DA replication steps", thread_ts, blocks: [
+      await slack.post({ text: "Mio DA replication steps", thread_ts, unfurl: false, blocks: [
         { type: "section", text: { type: "mrkdwn", text: "🔁 *Steps to reproduce*" } },
         { type: "markdown", text: md },
         { type: "actions", elements: [
@@ -308,7 +308,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
         // but Escalate is on every DA thread reply.
         blocks.push({ type: "actions", elements: [escalateButton(thread_ts)] });
       }
-      await slack.post({ text: "Mio DA", thread_ts, blocks });
+      await slack.post({ text: "Mio DA", thread_ts, blocks, unfurl: false });
       if (reviewBlock) {
         await slack.post({ text: reviewBlock, thread_ts, blocks: [{ type: "section", text: { type: "mrkdwn", text: reviewBlock.slice(0, 2900) } }] })
           .catch((e) => log("review post failed: " + (e.data ? e.data.error : e.message)));

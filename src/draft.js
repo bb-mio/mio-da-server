@@ -102,7 +102,7 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
     if (timedOut) {
       // Partial findings are never offered as a copyable customer reply: no Suggested reply
       // quote. "Add context & re-run" is how to finish it.
-      await slack.post({ text: "Mio DA partial findings (timed out)", thread_ts, blocks: [
+      await slack.post({ text: "Mio DA partial findings (timed out)", thread_ts, unfurl: false, blocks: [
         { type: "markdown", text: slackifyLinks(draft).slice(0, 8000) },
         draftActions(ticket.id),
       ] });
@@ -110,7 +110,7 @@ async function runDraftAndPost({ ticket, slack, store, thread_ts, log, extraCont
       // Save the draft so the Copy button can retrieve it; post with action buttons.
       if (store.setMeta) store.setMeta(`draft:${ticket.id}`, draft.slice(0, 11000));
       await slack.post({
-        text: "Mio DA draft", thread_ts,
+        text: "Mio DA draft", thread_ts, unfurl: false,
         blocks: [
           { type: "markdown", text: slackifyLinks(analysisPart(draft)).slice(0, 8000) },
           { type: "context", elements: [{ type: "mrkdwn", text: "✍️ *Suggested reply* — copy from the quote below:" }] },
