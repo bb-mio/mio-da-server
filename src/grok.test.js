@@ -47,3 +47,16 @@ test("the sign-in is renewed outside the sandbox before each run; a real sign-ou
   assert.equal(await refreshSignIn({ runImpl: async () => ({ code: 0, out: "You are not authenticated.\n" }) }), "not signed in");
   assert.equal(await refreshSignIn({ runImpl: async () => ({ timedOut: true }) }), "the sign-in check timed out");
 });
+
+// 2026-11-10: near expiry, `grok models` prints "Not authenticated." and THEN renews the token (it
+// succeeds a moment later). Every renewal from 11-06 to 11-10 (12 of 12) cost that review its Grok half.
+test("a 'not authenticated' while the token renews is checked once more before it's believed", async () => {
+  const { refreshSignIn } = require("./grok");
+  const outs = ["Not authenticated.\n\nDefault model: grok-4.7", "You are logged in with grok.com.\n"];
+  let n = 0;
+  assert.equal(await refreshSignIn({ runImpl: async () => ({ code: 0, out: outs[n++] }) }), null);
+  assert.equal(n, 2, "checked twice: the first renewed the token");
+  let m = 0;
+  assert.equal(await refreshSignIn({ runImpl: async () => { m++; return { code: 0, out: "You are logged in with grok.com." }; } }), null);
+  assert.equal(m, 1, "signed in: one check, as before");
+});

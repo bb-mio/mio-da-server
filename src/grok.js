@@ -109,13 +109,19 @@ function run(args, { timeoutMs, cwd } = {}) {
 // 2026-10-27 18:34 every run 401'd, retried silently for 3 minutes and timed out (152 runs, no
 // alert; Brandon: "Grok is still timing out after 3 minutes"). `grok models` makes no model call
 // and runs no tools; it only refreshes the token. → null when signed in, else the reason.
-function refreshSignIn({ runImpl = run } = {}) {
-  return runImpl(["models"], { timeoutMs: 30000, cwd: os.tmpdir() }).then((r) => {
+// Near expiry it prints "Not authenticated." and THEN renews the token, which succeeds a moment later:
+// every renewal from 2026-11-06 to 11-10 (12 of 12) cost that review its Grok half. So "not signed in"
+// is checked once more, against the renewed token, before it's believed.
+async function refreshSignIn({ runImpl = run } = {}) {
+  const check = async () => {
+    const r = await runImpl(["models"], { timeoutMs: 30000, cwd: os.tmpdir() });
     const out = `${r.out || ""}\n${r.err || ""}`;
     if (r.timedOut) return "the sign-in check timed out";
     if (/not authenticated|log ?in required|please log ?in/i.test(out) && !/logged in with/i.test(out)) return "not signed in";
     return null;
-  });
+  };
+  const first = await check();
+  return first === "not signed in" ? check() : first;
 }
 // Did this run fail on the sign-in? Grok's own log says so even when stdout is silent.
 function signInFailedRecently(sinceMs) {
