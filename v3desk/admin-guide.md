@@ -81,7 +81,7 @@ Sequence delivery is held in prod: controls that start sequence emails are disab
 ## Account (`/account`)
 - **What's here:** the rail's **Account** row (your avatar) opens the account menu: team switcher, **Theme**, **Settings**, **API keys**, **What's New?**, **Getting started**, **Help** → **Docs**, **Sign Out**.
 - **Open Account:** account menu → **Settings**. It lands on **Profile & security**.
-- **Account sections:** **Team**, **Profile & security**, **Payment accounts**, **Developer tools**, **Billing** (a left column on desktop, pill tabs on a phone).
+- **Account sections:** **Team**, **Profile & security**, **Payment accounts**, **Developer tools**, **Billing**, and **Text the agent** when the deployment turns it on (a left column on desktop, pill tabs on a phone).
 - **Switch team:** account menu → the team switcher (**Teams**) → pick a team.
 - **Light or dark admin:** account menu → **Theme** → **Light**, **Dark** or **System**.
 - **Sign out:** account menu → **Sign Out**.
@@ -298,6 +298,8 @@ Sequence delivery is held in prod: controls that start sequence emails are disab
 - **Sequence delivery:** held (MIO-5018). Disabled: a sequence's **Turn on** and Resume, **Add someone**, a contact's **Add to a sequence**, and the **Start sequence** automation step.
 - **Payments → Checkouts:** tab hidden; the backend doesn't serve checkouts yet.
 - **Notifications → Preferences:** hidden; no API.
+- **Ask:** a rail item with no page of its own yet; off in prod.
+- **Account → Text the agent:** only shown when the deployment sets `VITE_TEXT_AGENT_URL`; not verified for any prod team.
 - **Account → Billing details:** placeholder only ("Billing isn't in the API yet").
 - **Content pieces mode (featured files):** only on hubs where the backend sets `content_pieces_enabled`; not verified for any prod hub.
 - **No admin control at all:** contact CSV import, webhook event picking and test sends, disconnecting Stripe, warning or banning members.
