@@ -110,7 +110,8 @@ function parseAreas(src) {
   const hold = s.match(/HOLD_SEQUENCE_DELIVERY_IN_PRODUCTION\s*(?::\s*\w+\s*)?=\s*(true|false)\b/);
   if (!hold) throw new Error(`admin map: ${f}: HOLD_SEQUENCE_DELIVERY_IN_PRODUCTION not found`);
   return {
-    platform: objects(sliceAfter(s, "platformAreas", "[", "]", f), f, "platformAreas").map((o) => build(o, f, "platform area", ["id", "label", "path"], ["enabled"])),
+    // path is optional: a rail item can open something in place instead of a page ("Ask", 2026-11-11).
+    platform: objects(sliceAfter(s, "platformAreas", "[", "]", f), f, "platformAreas").map((o) => build(o, f, "platform area", ["id", "label", "path"], ["enabled"], ["path"])),
     hub: objects(sliceAfter(s, "hubAreas", "[", "]", f), f, "hubAreas").map((o) => build(o, f, "hub area", ["id", "label", "segment", "group"], ["enabled"])),
     subFlags: needFlags(flags(sliceAfter(s, "areaSubFlags", "{", "}", f)), ["settingsV2"], f, "areaSubFlags"),
     platformSubFlags: needFlags(flags(sliceAfter(s, "platformSubFlags", "{", "}", f)), ["accountV2", "libraryV2"], f, "platformSubFlags"),
@@ -121,13 +122,21 @@ function parseAreas(src) {
 function parseAccount(src) {
   const f = FILES.account;
   const s = stripComments(src);
-  const body = sliceAfter(s, "ACCOUNT_SECTIONS", "[", "]", f);
+  // Since MIO-6394 (2026-11-10): ACCOUNT_SECTIONS = accountSectionsFor(env.X), the literal list is
+  // ALL_ACCOUNT_SECTIONS, and a section dropped by a .filter(… .id !== '…') shows only when X is set.
+  const gate = s.match(/const\s+ACCOUNT_SECTIONS(?![\w$])[^=]*=\s*(\w+)\(\s*env\.(\w+)\s*\)/);
+  const onlyIf = {};
+  if (gate) {
+    for (const x of s.matchAll(/\.filter\(\s*\(?\s*(\w+)\s*\)?\s*=>\s*\1\.id\s*!==\s*['"]([\w-]+)['"]\s*\)/g)) onlyIf[x[2]] = gate[2];
+    if (!Object.keys(onlyIf).length) throw new Error(`admin map: ${f}: ACCOUNT_SECTIONS = ${gate[1]}(env.${gate[2]}) but I can't read which sections its filter drops`);
+  }
+  const body = sliceAfter(s, gate ? "ALL_ACCOUNT_SECTIONS" : "ACCOUNT_SECTIONS", "[", "]", f);
   const objs = elements(body).map((e) => {
     if (e[0] === "{") return e;
     if (/^[A-Z][A-Z0-9_]*$/.test(e)) return `{${sliceAfter(s, e, "{", "}", f)}}`;
     throw new Error(`admin map: ${f}: ACCOUNT_SECTIONS has an element I cannot resolve: ${e.slice(0, 40)}`);
   });
-  const out = objs.map((o) => build(o, f, "account section", ["id", "label", "to", "sub"], [], ["sub"]));
+  const out = objs.map((o) => { const r = build(o, f, "account section", ["id", "label", "to", "sub"], [], ["sub"]); return onlyIf[r.id] ? { ...r, onlyIf: onlyIf[r.id] } : r; });
   if (!out.length) throw new Error(`admin map: ${f}: no account sections parsed`);
   return out;
 }
@@ -147,11 +156,11 @@ function renderAdminMap({ areas, account, settingsPages, sha, generatedAt }) {
     "## Left rail", "", "| Menu | Path | In prod |", "|---|---|---|",
     // areas.ts isOn(): with accountV2 on, the API keys rail item is hidden and /api-keys redirects
     // to Account → Developer tools.
-    ...areas.platform.map((a) => `| ${a.label} | \`${a.path}\` | ${a.id === "apiKeys" && areas.platformSubFlags.accountV2 ? "↪ not in the rail: it's Account → Developer tools" : on(a.enabled)} |`),
+    ...areas.platform.map((a) => `| ${a.label} | ${a.path == null ? "no page of its own" : `\`${a.path}\``} | ${a.id === "apiKeys" && areas.platformSubFlags.accountV2 ? "↪ not in the rail: it's Account → Developer tools" : on(a.enabled)} |`),
     "", "## Account sections", "",
   ];
   if (areas.platformSubFlags.accountV2 === false) L.push("⛔ The sectioned Account area (accountV2) is OFF in prod; Account is one page.", "");
-  L.push("| Section | Path | What it's for |", "|---|---|---|", ...account.map((a) => `| Account → ${a.label} | \`${a.to}\` | ${a.sub || ""} |`));
+  L.push("| Section | Path | What it's for |", "|---|---|---|", ...account.map((a) => `| Account → ${a.label} | \`${a.to}\` | ${a.sub || ""}${a.onlyIf ? ` (shown only when the deployment sets ${a.onlyIf})` : ""} |`));
   L.push("", "## Inside a hub (open a hub from the Dashboard → …)", "", "| Group | Menu | Path | In prod |", "|---|---|---|---|",
     ...areas.hub.map((a) => `| ${a.group || ""} | ${a.label} | \`/hubs/{hubId}${a.segment ? "/" + a.segment : ""}\` | ${on(a.enabled)} |`));
   L.push("", "## Hub Settings", "");

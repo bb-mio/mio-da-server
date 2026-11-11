@@ -125,9 +125,48 @@ test("scanner keeps // and } inside strings, accepts all quote styles", () => {
   assert.equal(am.parseAccount(ACCOUNT.replace("'Team'", "'T\\'s'"))[0].label, "T's");
 });
 
+// 2026-11-11: mio-platform added { id: 'ask', label: 'Ask', icon: 'chat-prompt', placement: 'bottom',
+// enabled: false } with no path: it isn't a page. Every V3 knowledge refresh failed on it ("platform
+// area is missing string field "path""), so the DA kept an old pack. A rail item without a page parses.
+test("a rail item with no path parses and renders as having no page of its own", () => {
+  const src = AREAS.replace("  { id: 'account',", "  { id: 'ask', label: 'Ask', icon: 'chat-prompt', placement: 'bottom', enabled: false },\n  { id: 'account',");
+  const a = am.parseAreas(src);
+  assert.deepStrictEqual(a.platform.find((x) => x.id === "ask"), { id: "ask", label: "Ask", path: null, enabled: false });
+  const md = am.renderAdminMap({ areas: a, account: [], settingsPages: am.parseSettingsPages(HUBNAV), sha: "x", generatedAt: "t" });
+  assert.match(md, /\| Ask \| no page of its own \| ⛔ off in prod \|/);
+});
+
+// 2026-11-11 (mio-platform MIO-6394): the literal list moved to ALL_ACCOUNT_SECTIONS and
+// ACCOUNT_SECTIONS = accountSectionsFor(env.VITE_TEXT_AGENT_URL), which drops "Text the agent" when
+// that value isn't set. The refresh failed on it ("ACCOUNT_SECTIONS" has no [).
+const ACCOUNT_GATED = `
+const TEAM_SECTION: AccountSection = { id: 'team', label: 'Team', icon: 'user-multiple', to: '/account/team', title: 'Team', sub: 'People who run the account. Not hub members.' }
+const ALL_ACCOUNT_SECTIONS: readonly AccountSection[] = [
+  TEAM_SECTION,
+  { id: 'text-agent', label: 'Text the agent', icon: 'chat', to: '/account/text-agent', title: 'Text the agent', sub: 'Chat with the agent from your phone by text message' },
+  { id: 'billing', label: 'Billing', icon: 'credit-card-single', to: '/account/billing', title: 'Billing', sub: 'Your Membership.io plan.' },
+]
+export function accountSectionsFor(textAgentUrl: string | undefined): readonly AccountSection[] {
+  return textAgentUrl
+    ? ALL_ACCOUNT_SECTIONS
+    : ALL_ACCOUNT_SECTIONS.filter((section) => section.id !== 'text-agent')
+}
+export const ACCOUNT_SECTIONS: readonly AccountSection[] = accountSectionsFor(
+  env.VITE_TEXT_AGENT_URL
+)
+`;
+test("account sections behind an env value: every section is listed, the gated one says so", () => {
+  const acc = am.parseAccount(ACCOUNT_GATED);
+  assert.deepStrictEqual(acc.map((x) => [x.label, x.to, x.onlyIf || null]), [["Team", "/account/team", null], ["Text the agent", "/account/text-agent", "VITE_TEXT_AGENT_URL"], ["Billing", "/account/billing", null]]);
+  const md = am.renderAdminMap({ areas: am.parseAreas(AREAS), account: acc, settingsPages: am.parseSettingsPages(HUBNAV), sha: "x", generatedAt: "t" });
+  assert.match(md, /\| Account → Text the agent \| `\/account\/text-agent` \| Chat with the agent from your phone by text message \(shown only when the deployment sets VITE_TEXT_AGENT_URL\) \|/);
+  assert.match(md, /\| Account → Billing \| `\/account\/billing` \| Your Membership\.io plan\. \|/);
+  assert.throws(() => am.parseAccount(ACCOUNT_GATED.replace(".filter((section) => section.id !== 'text-agent')", "")), /accountSectionsFor.*filter/);
+});
+
 test("parsers throw loudly on missing or odd fields", () => {
   assert.throws(() => am.parseAreas(AREAS.replace("enabled: true }", "enabled: SOME_CONST }")), /areas\.ts.*enabled/);
-  assert.throws(() => am.parseAreas(AREAS.replace("path: '/api-keys',", "")), /areas\.ts.*"path"/);
+  assert.throws(() => am.parseAreas(AREAS.replace("label: 'API keys',", "")), /areas\.ts.*"label"/);
   assert.throws(() => am.parseAreas(AREAS.replace("group: 'Hub', ", "")), /"group"/);
   assert.throws(() => am.parseAreas(AREAS.replace("settingsV2: false", "")), /settingsV2/);
   assert.throws(() => am.parseAreas(AREAS.replace("libraryV2: true", "")), /libraryV2/);
