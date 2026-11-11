@@ -434,6 +434,14 @@ Second opinions (Codex + Grok) now run on their own only for feasibility and imp
 ("is it possible / is there a way / how do I set up"); Investigate deeper is always reviewed; anything
 else only through the 🧪 Second opinion button.
 
+### Black Friday tickets (Rashid and Karleigh, 2026-11-11)
+- **Sneak peek replies:** Stu's nurture email asked readers to reply SNEAKPEEK for the Black Friday
+  preview. Never suggest closing one until it's verified whether they're a **paying** membership.io
+  customer (the CLIENT VALUE section: an active, paid plan, including linked accounts). Paying
+  customers: assign to **Karleigh (Success)**. The ticket card shows a 🖤 line with the result.
+- **Anyone on a plan asking anything Black Friday related:** pass to Success (Karleigh); don't answer
+  the offer details yourself.
+
 ### Who is this, what are they worth, who do they work for? — `clientValue.js` ✅ desk + deep
 Every account lookup (lookup.js) now has a **CLIENT VALUE AND WHO THEY WORK FOR** section, and new ticket
 cards carry a ⚠️ Caution line (Brandon, 2026-10-27: Shana is Matthias Barker's community manager, so her
