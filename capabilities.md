@@ -438,9 +438,19 @@ else only through the 🧪 Second opinion button.
 Every account lookup (lookup.js) now has a **CLIENT VALUE AND WHO THEY WORK FOR** section, and new ticket
 cards carry a ⚠️ Caution line (Brandon, 2026-10-27: Shana is Matthias Barker's community manager, so her
 ticket is "with caution, high spend"). It's the customer-caution check (check.py) in code:
-- **Their value** (Brandon's levels, 2026-10-27): spend = Chargebee paid invoices + what they bought
-  outside Chargebee (HubSpot deals: TME, TME Plus, Connect, Accelerator, DFY; Mastermind from the TME
-  Mastermind Tracker, the source of truth for Mastermind members). Tenure = since the first paid invoice.
+- **Their value** (Brandon's levels, 2026-10-27; Stripe added 2026-11-11): spend = Chargebee paid
+  invoices + what they paid on the **TME and North Results Stripe accounts** (net of refunds), or the
+  HubSpot deals (TME, TME Plus, Connect, Accelerator, DFY; Mastermind from the TME Mastermind Tracker,
+  still the source of truth for who is a Mastermind member) when those are larger. Never both: Stripe
+  holds the money the deals record. Tenure = since the first payment anywhere.
+- **Money paid from other emails counts** (Brandon: clients sometimes pay "from a totally different
+  email"): their HubSpot contact's other emails and Stripe customer, every Stripe customer charged on the
+  same card, an email they paid as at checkout, and the Chargebee account behind a Nova team they own.
+  A card used by 4+ emails is a shared VA or agency card: listed, never counted. A same-name account on
+  another email counts only when a card or phone confirms it; otherwise the section lists it as
+  **POSSIBLE**. Tell the agent about a possible account ("a second membership.io account on x@… may be
+  where this charge came from"); never assert it's theirs. Check one email's Stripe side:
+  `/usr/local/bin/node /Users/brandon/mio-da-server/src/stripeSpend.js <email> [--name "First Last"]`
   VERY HIGH $11k+ (or $5k+ a year), HIGH $7.5k+, MEDIUM $4k+ (or $2k+ with 2+ years or add-ons), LOW below.
   Cancelled or non-renewing isn't counted. A legacy plan doesn't lower it (true legacy = unmetered hours;
   May 2023 legacy = metered). Very high, high, a current Mastermind member and done-for-you = check first.

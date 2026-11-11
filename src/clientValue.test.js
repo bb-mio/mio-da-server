@@ -210,3 +210,94 @@ test("HubSpot down: no crash, the error is shown, the canvas still flags them", 
   assert.match(promptBlock(a), /⚠️ (HubSpot properties|HubSpot deal pipelines|value): HubSpot 503/);
   assert.match(cardLine(a), /works for \*Matthias Barker \(VIP\)\* \(the canvas lists them as VA\)/);
 });
+
+// 2026-11-11: the TME and North Results Stripe accounts, and money paid from other emails (Brandon:
+// clients sometimes turn out to be "paying from a totally different email").
+const { mergeCb } = require("./clientValue");
+const stripeOf = (over = {}) => ({
+  paid: 6000, firstAt: Date.parse("2022-03-01T00:00:00Z"),
+  accounts: [{ key: "tme", label: "TME", paid: 4000, charges: 12 }, { key: "nr", label: "North Results", paid: 2000, charges: 3 }],
+  linked: [{ account: "TME", email: "ann.billing@other.com", reason: "same card ••4242", paid: 1500 }],
+  shared: [{ account: "TME", last4: "1111", emails: 5 }],
+  possible: [{ account: "North Results", email: "different.ann@z.com", name: "Ann Lee", paid: 70, reason: "same name only" }],
+  emails: ["ann@x.com", "ann.billing@other.com"], errors: [], ...over,
+});
+
+test("worth: Stripe replaces the HubSpot deals it already holds; the deals win only when they're larger", () => {
+  const h = valueFrom({ email: "ann@x.com" }, META);
+  const cb = { customers: ["c1"], paid: 1000, firstPaidAt: yearsAgo(1), status: "active", planId: "grow-USD-Monthly", mrr: 99, addons: [], url: "https://cb/c1" };
+  const tmeDeal = dealsFrom([{ dealname: "TME 2024", amount: "2497", pipeline: "tme", dealstage: "w", closedate: "2024-03-01" }], PIPES);
+  const w = worth(h, tmeDeal, cb, { now: NOW, stripe: stripeOf() });
+  assert.equal(w.spend, 7000); // 1000 Chargebee + 6000 Stripe; the $2,497 deal is inside the Stripe money
+  assert.equal(w.stripeUsed, true);
+  assert.deepStrictEqual(w.parts.map((p) => [p.label, p.amount]), [["membership.io", 1000], ["TME", 4000], ["North Results", 2000]]);
+  assert.equal(new Date(w.since).toISOString().slice(0, 7), "2022-03"); // the first Stripe payment is older
+  assert.ok(w.indicators.includes("TME buyer"));
+  // A $16,200 Mastermind deal paid outside Stripe: the deals are larger, so they count, not both.
+  const mm = dealsFrom([{ dealname: "Monthly", amount: "16200", pipeline: "mm", dealstage: "act", closedate: "2026-06-25" }], PIPES);
+  const w2 = worth(h, mm, cb, { now: NOW, stripe: stripeOf({ paid: 300, accounts: [{ key: "tme", label: "TME", paid: 300, charges: 1 }] }) });
+  assert.equal(w2.spend, 17200);
+  assert.equal(w2.stripeUsed, false);
+  assert.deepStrictEqual(w2.parts.map((p) => p.label), ["membership.io", "Mastermind"]);
+});
+
+test("mergeCb: two Chargebee accounts add up; the live one's plan and status win", () => {
+  const cancelled = { customers: ["a"], emails: ["s@aol.com"], paid: 238, firstPaidAt: 1600000000, status: "cancelled", planId: "start-USD-Monthly", mrr: 0, addons: [], url: "https://cb/a" };
+  const live = { customers: ["b"], emails: ["s@icloud.com"], paid: 1190, firstPaidAt: 1500000000, status: "active", planId: "grow-USD-Monthly", mrr: 119, addons: ["x"], why: ["Chargebee account on s@icloud.com (their HubSpot contact's other email)"] };
+  const m = mergeCb(cancelled, live);
+  assert.deepStrictEqual([m.customers, m.paid, m.firstPaidAt, m.status, m.planId, m.url], [["a", "b"], 1428, 1500000000, "active", "grow-USD-Monthly", "https://cb/a"]);
+  assert.deepStrictEqual(m.extra, live.why);
+  assert.equal(mergeCb(null, live).paid, 1190);
+  assert.equal(mergeCb(cancelled, null), cancelled);
+});
+
+test("assess: Stripe, a team they own and a HubSpot other email all count; shared cards and name-only matches are shown, not counted", async () => {
+  const hs = fakeHs({ contacts: { "ann@x.com": { id: "41", props: { email: "ann@x.com", firstname: "Ann", lastname: "Lee", hs_additional_emails: "ann@old.com", stripe_customer_id: "cus_H" } } } });
+  const calls = [];
+  const stripe = async (q) => { calls.push(q); return stripeOf(); };
+  const cb = {
+    async valueByEmail(e) { return e === "ann@x.com" ? { customers: ["c1"], emails: ["ann@x.com"], paid: 1000, firstPaidAt: yearsAgo(1), status: "cancelled", planId: "start-USD-Monthly", mrr: 0, addons: [], url: "https://cb/c1" } : { customers: [], paid: 0, addons: [] }; },
+    async findCustomersByEmail(e) { return e === "ann@old.com" ? [{ id: "c2", email: e }] : []; },
+    async valueByCustomerIds(ids) { return { customers: ids, emails: [], paid: ids.length * 500, firstPaidAt: yearsAgo(4), status: "active", planId: "grow-USD-Monthly", mrr: 99, addons: [] }; },
+  };
+  const nova = async (p) => (p === "/nova-api/teams/77" ? { resource: { fields: [{ attribute: "ComputedField", name: "Chargebee Customer ID", value: "c3" }] } } : {});
+  const a = await assess("ann@x.com", { hs, cb, nova, stripe, teams: [{ teamId: 77, teamName: "Ann Co", ownerEmail: "ann@x.com", role: "Owner" }], reg: REG });
+  assert.deepStrictEqual(calls[0], { emails: ["ann@x.com", "ann@old.com"], stripeCustomerIds: ["cus_H"], names: ["Ann Lee"], phones: [] });
+  // 1000 (ann@x.com, cancelled) + 1000 (team 77's account c3 + ann@old.com's c2) + 6000 Stripe
+  assert.equal(a.self.spend, 8000);
+  assert.equal(a.self.status, "active"); // the live account decides: not "cancelled"
+  assert.equal(a.self.level, "high");
+  const block = promptBlock(a);
+  assert.match(block, /Spend \$8,000 = \$2,000 from Chargebee paid invoices \(3 Chargebee accounts\) \+ \$4,000 TME Stripe \(12 payments, net of refunds\) \+ \$2,000 North Results Stripe/);
+  assert.match(block, /Paid from other emails or accounts \(counted, the same person\): billing account of their team 77 "Ann Co" \(Nova\); Chargebee account on ann@old\.com \(their HubSpot contact's other email\); ann\.billing@other\.com: \$1,500 in TME Stripe \(same card ••4242\)/);
+  assert.match(block, /Shared card, NOT counted: ••1111 in TME Stripe, used by 5 emails/);
+  assert.match(block, /POSSIBLE other accounts, same name only \(NOT counted; confirm before relying on them\): different\.ann@z\.com \$70 in North Results Stripe/);
+  assert.match(cardLine(a), /^🟠 \*High value, check before replying:\* \$8k spent \(\$2k membership\.io \+ \$4k TME \+ \$2k North Results\), over \$7\.5k · since .* · also paid from ann@old\.com, ann\.billing@other\.com/);
+});
+
+test("assess: no Stripe in tests unless given; Stripe errors show without breaking the value", async () => {
+  const hs = fakeHs({ contacts: { "ann@x.com": { id: "41", props: { email: "ann@x.com" } } } });
+  const cb = fakeCb({ "ann@x.com": { customers: ["c1"], paid: 1000, firstPaidAt: yearsAgo(1), status: "active", planId: "start-USD-Monthly", mrr: 49, addons: [] } });
+  const a = await assess("ann@x.com", { hs, cb, nova: null, teams: [], reg: REG });
+  assert.equal(a.self.spend, 1000);
+  assert.equal(a.self.stripe, null);
+  const b = await assess("ann@x.com", { hs, cb, nova: null, teams: [], reg: REG, stripe: async () => stripeOf({ paid: 0, accounts: [], linked: [], shared: [], possible: [], errors: ["North Results Stripe 401: Invalid API Key"] }) });
+  assert.equal(b.self.spend, 1000);
+  assert.ok(b.errors.some((e) => /Stripe: North Results Stripe 401/.test(e)));
+});
+
+test("assess: a same-name Chargebee account counts when a phone or card confirms it, otherwise it's listed as possible", async () => {
+  const hs = fakeHs({ contacts: { "bea@x.com": { id: "51", props: { email: "bea@x.com", firstname: "Bea", lastname: "Ray", phone: "+1 (555) 010-2000" } } } });
+  const cb = {
+    async valueByEmail(e) { return e === "bea@x.com" ? { customers: ["c1"], emails: ["bea@x.com"], paid: 100, firstPaidAt: yearsAgo(1), status: "cancelled", planId: "start-USD-Monthly", mrr: 0, addons: [], url: "https://cb/c1" } : { customers: [], paid: 0, addons: [] }; },
+    async findCustomersByEmail() { return []; },
+    async findCustomersByName(f, l) { return f === "Bea" && l === "Ray" ? [{ id: "c1", email: "bea@x.com" }, { id: "c8", email: "bea@work.com", phone: "5550102000" }, { id: "c9", email: "bea@icloud.com" }] : []; },
+    async customerCards(id) { return id === "c1" ? [{ last4: "1111", exp: "1/30" }] : id === "c9" ? [{ last4: "2222", exp: "2/29" }] : []; },
+    async valueByCustomerIds(ids) { return { customers: ids, emails: [], paid: ids.length * 500, firstPaidAt: yearsAgo(2), status: "active", planId: "grow-USD-Monthly", mrr: 119, addons: [] }; },
+  };
+  const a = await assess("bea@x.com", { hs, cb, nova: null, teams: [], reg: REG, stripe: null });
+  assert.equal(a.self.spend, 600); // 100 + the phone-confirmed bea@work.com (500)
+  const block = promptBlock(a);
+  assert.match(block, /Paid from other emails or accounts \(counted, the same person\): Chargebee account on bea@work\.com \(same name and same phone\)/);
+  assert.match(block, /POSSIBLE other accounts, same name only \(NOT counted; confirm before relying on them\): bea@icloud\.com: membership\.io account, \$500 paid, active \(Grow monthly, \$119\/mo\)/);
+});

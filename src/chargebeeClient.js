@@ -40,6 +40,17 @@ function createChargebeeClient({ apiKey, site } = {}) {
     const d = await get("customers", { "email[is]": email, limit: 10 });
     return (d.list || []).map((x) => x.customer);
   }
+  // Same first and last name: a second account on another email (Sheelagh Starrett, 2026-11-09).
+  async function findCustomersByName(first, last) {
+    if (!first || !last) return [];
+    const d = await get("customers", { "first_name[is]": first, "last_name[is]": last, limit: 10 });
+    return (d.list || []).map((x) => x.customer);
+  }
+  // The cards on a customer (last 4 + expiry only), to confirm two accounts are the same person.
+  async function customerCards(id) {
+    const d = await get("payment_sources", { "customer_id[is]": id, limit: 5 });
+    return (d.list || []).map((x) => x.payment_source).filter((p) => p && p.card).map((p) => ({ last4: p.card.last4, exp: `${p.card.expiry_month}/${String(p.card.expiry_year).slice(-2)}` }));
+  }
   async function getCustomer(id) {
     try { return (await get(`customers/${encodeURIComponent(id)}`)).customer || null; }
     catch (e) { if (e.response && e.response.status === 404) return null; throw e; }
@@ -122,7 +133,15 @@ function createChargebeeClient({ apiKey, site } = {}) {
   // the sum of paid invoices, the first one (tenure starts there), and the live subscription (or the
   // latest one when nothing is live). Brandon's spend figures are these paid-invoice totals.
   async function valueByEmail(email) {
-    const custs = await findCustomersByEmail(email);
+    return valueOfCustomers(await findCustomersByEmail(email));
+  }
+  // The same, for customers known by id (a Nova team's "Chargebee Customer ID", whose email can differ
+  // from the person writing in).
+  async function valueByCustomerIds(ids) {
+    const custs = (await Promise.all([...new Set(ids)].map((id) => getCustomer(id)))).filter(Boolean);
+    return valueOfCustomers(custs);
+  }
+  async function valueOfCustomers(custs) {
     let paid = 0, firstPaidAt = null, live = null, latest = null;
     for (const c of custs) {
       let offset, pages = 0;
@@ -143,14 +162,14 @@ function createChargebeeClient({ apiKey, site } = {}) {
     const items = (sub && sub.subscription_items) || [];
     const plan = items.find((i) => i.item_type === "plan");
     return {
-      customers: custs.map((c) => c.id), url: custs[0] ? consoleUrl(custs[0].id) : null,
+      customers: custs.map((c) => c.id), emails: custs.map((c) => String(c.email || "").toLowerCase()), url: custs[0] ? consoleUrl(custs[0].id) : null,
       paid: Math.round(paid * 100) / 100, firstPaidAt,
       status: sub ? sub.status : null, planId: plan ? plan.item_price_id : null, mrr: sub ? (sub.mrr || 0) / 100 : 0,
       addons: items.filter((i) => i.item_type === "addon").map((i) => i.item_price_id),
     };
   }
 
-  return { lookup, summarize, findCustomersByEmail, getCustomer, isCustomer, consoleUrl, site, recentBilling, valueByEmail };
+  return { lookup, summarize, findCustomersByEmail, getCustomer, isCustomer, consoleUrl, site, recentBilling, valueByEmail, valueByCustomerIds, findCustomersByName, customerCards };
 }
 
 module.exports = { createChargebeeClient, summarizeSub, DEFAULT_SITE };

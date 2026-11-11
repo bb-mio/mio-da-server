@@ -54,7 +54,7 @@ const HS = "https://api.hubapi.com";
 const PORTAL = process.env.HUBSPOT_PORTAL_ID || "23365482";
 const PROPS_FILE = process.env.HS_CONTACT_PROPS_FILE || path.join(__dirname, "..", "data", "hs-contact-props.json");
 const PIPES_FILE = process.env.HS_DEAL_PIPELINES_FILE || path.join(__dirname, "..", "data", "hs-deal-pipelines.json");
-const BASE_PROPS = ["email", "firstname", "lastname", "company", "lifecyclestage", "mio_customer_value", "total_revenue", "dfy_inquiry", "recent_conversion_event_name", "mio_subscription_status", "mio_chargebee_plan_id", "mio_chargebee_addons", "mio__mobile_app", "mio_custom_domain", "mio_trial_start_date", "hs_first_subscription_create_date", "hs_v2_date_entered_customer", "hs_predictivescoringtier", "mio_graduation_health", "num_contacted_notes", "open_tickets"];
+const BASE_PROPS = ["hs_additional_emails", "stripe_customer_id", "phone", "mobilephone", "email", "firstname", "lastname", "company", "lifecyclestage", "mio_customer_value", "total_revenue", "dfy_inquiry", "recent_conversion_event_name", "mio_subscription_status", "mio_chargebee_plan_id", "mio_chargebee_addons", "mio__mobile_app", "mio_custom_domain", "mio_trial_start_date", "hs_first_subscription_create_date", "hs_v2_date_entered_customer", "hs_predictivescoringtier", "mio_graduation_health", "num_contacted_notes", "open_tickets"];
 
 const short = (label) => String(label).replace(/^\d+\.\s*(Mechanical|History|Sales)\s*-\s*/i, "");
 const contactUrl = (id) => `https://app.hubspot.com/contacts/${PORTAL}/record/0-1/${id}`;
@@ -133,6 +133,9 @@ function valueFrom(v, meta) {
   return {
     name: [v.firstname, v.lastname].filter(Boolean).join(" ") || v.email || "",
     email: v.email || null, company: v.company || null,
+    otherEmails: String(v.hs_additional_emails || "").split(/[;,\s]+/).map((x) => x.trim().toLowerCase()).filter((x) => x.includes("@")),
+    stripeCustomerId: v.stripe_customer_id || null, phones: [v.phone, v.mobilephone].filter(Boolean),
+    firstName: v.firstname || null, lastName: v.lastname || null,
     hsSpend: Math.max(money(v.mio_customer_value), money(v.total_revenue)),
     hsPlan: v.mio_chargebee_plan_id || null, hsStatus: v.mio_subscription_status || null,
     hsAddons: String(v.mio_chargebee_addons || "").split(",").map((x) => x.trim()).filter(Boolean),
@@ -220,7 +223,7 @@ function planLabel(planId, mrr) {
 }
 
 // Pure: one person's value, from HubSpot (h), their deals (d) and Chargebee (cb, null if none).
-function worth(h, d, cb, { now = Date.now() } = {}) {
+function worth(h, d, cb, { now = Date.now(), stripe = null } = {}) {
   const hasCb = !!(cb && cb.customers && cb.customers.length);
   const isMm = (x) => MASTERMIND_TRACKER.test(x.pipeline);
   const mastermindSpend = d.outside.filter(isMm).reduce((sum, x) => sum + x.amount, 0);
@@ -229,15 +232,24 @@ function worth(h, d, cb, { now = Date.now() } = {}) {
   const dealsOther = others.reduce((sum, x) => sum + x.amount, 0);
   const otherSpend = Math.max(dealsOther, h.tme);
   const platform = hasCb ? cb.paid : h.hsSpend;
-  const spend = platform + mastermindSpend + otherSpend;
+  // The TME and North Results Stripe accounts hold the money those deals record (2026-11-11: every
+  // sampled won TME deal's money was in Stripe, usually more). Take the larger, never both: a
+  // Mastermind deal paid outside Stripe still counts in full.
+  const dealsSpend = mastermindSpend + otherSpend;
+  const stripePaid = stripe && stripe.paid > 0 ? stripe.paid : 0;
+  const stripeUsed = stripePaid > 0 && stripePaid >= dealsSpend;
+  const spend = platform + (stripeUsed ? stripePaid : dealsSpend);
   // Where the money came from, for the card: membership.io, Mastermind, TME, Connect, …
   const family = (p) => (/connect/i.test(p) ? "Connect" : /accelerator/i.test(p) ? "Accelerator" : /\b(dfy|dca)\b/i.test(p) ? "DFY" : "TME");
   const parts = [];
   if (platform > 0) parts.push({ label: "membership.io", amount: platform });
-  if (mastermindSpend > 0) parts.push({ label: "Mastermind", amount: mastermindSpend });
-  if (h.tme > dealsOther) parts.push({ label: "TME", amount: h.tme });
-  else for (const f of ["TME", "Connect", "Accelerator", "DFY"]) { const a = others.filter((x) => family(x.pipeline) === f).reduce((sum, x) => sum + x.amount, 0); if (a > 0) parts.push({ label: f, amount: a }); }
-  const starts = [hasCb && cb.firstPaidAt ? cb.firstPaidAt * 1000 : null, d.firstAt, hasCb ? null : h.hsSince].filter(Boolean);
+  if (stripeUsed) { for (const a of stripe.accounts) if (a.paid > 0) parts.push({ label: a.label, amount: a.paid }); }
+  else {
+    if (mastermindSpend > 0) parts.push({ label: "Mastermind", amount: mastermindSpend });
+    if (h.tme > dealsOther) parts.push({ label: "TME", amount: h.tme });
+    else for (const f of ["TME", "Connect", "Accelerator", "DFY"]) { const a = others.filter((x) => family(x.pipeline) === f).reduce((sum, x) => sum + x.amount, 0); if (a > 0) parts.push({ label: f, amount: a }); }
+  }
+  const starts = [hasCb && cb.firstPaidAt ? cb.firstPaidAt * 1000 : null, d.firstAt, hasCb ? null : h.hsSince, stripePaid > 0 ? stripe.firstAt : null].filter(Boolean);
   const since = starts.length ? Math.min(...starts) : null;
   const years = since ? (now - since) / 3.156e10 : 0;
   const mmCurrent = !!(d.mastermind && d.mastermind.state !== "former");
@@ -256,8 +268,10 @@ function worth(h, d, cb, { now = Date.now() } = {}) {
   if (mmCurrent) reasons.push(`Mastermind member (TME Mastermind Tracker: ${d.mastermind.stage}).`);
   if (h.dfy) reasons.push(`Done-for-you buyer or enquiry (${h.dfy}): someone else may own the reply.`);
   return {
-    spend, parts, why, indicators, platform, platformSource: hasCb ? "Chargebee paid invoices" : "HubSpot Mio customer value (no Chargebee customer)",
-    mastermindSpend, otherSpend, outside: d.outside, mastermind: d.mastermind,
+    spend, parts, why, indicators, platform,
+    platformSource: hasCb ? `Chargebee paid invoices${cb.extra && cb.extra.length ? ` (${cb.customers.length} Chargebee accounts)` : ""}` : "HubSpot Mio customer value (no Chargebee customer)",
+    mastermindSpend, otherSpend, dealsSpend, stripe: stripe || null, stripeUsed, otherAccounts: (hasCb && cb.extra) || [],
+    outside: d.outside, mastermind: d.mastermind,
     since, years, level, cancelled, status,
     plan: planLabel(hasCb ? cb.planId : h.hsPlan, hasCb ? cb.mrr : 0), addons, extras,
     chargebeeUrl: hasCb ? cb.url : null,
@@ -280,14 +294,92 @@ async function contactDeals(hs, cid) {
   return (b.results || []).map((x) => x.properties || {});
 }
 
-// One person's value, by email: HubSpot contact + deals, and Chargebee.
-async function contactValue(hs, meta, email, { cb, pipes } = {}) {
+// The Chargebee customer behind each Nova team they OWN (Nova's "Chargebee Customer ID"): its email
+// can differ from the one they write from. A team they're only a member of is the owner's money.
+const NOVA_CB_FIELD = /chargebee customer id/i;
+async function ownedTeamBilling(rows, nova, email) {
+  if (!nova) return [];
+  const out = [];
+  for (const t of (rows || []).filter((x) => isOwner(x.role) || x.ownerEmail === email).slice(0, 3)) {
+    const d = await nova(`/nova-api/teams/${t.teamId}`);
+    const f = ((d && d.resource && d.resource.fields) || []).find((x) => NOVA_CB_FIELD.test(x.name || ""));
+    if (f && f.value) out.push({ chargebeeId: String(f.value), teamId: t.teamId, teamName: t.teamName });
+  }
+  return out;
+}
+
+// Money paid from other emails and accounts (Brandon, 2026-11-11: clients sometimes turn out to be
+// "paying from a totally different email"): the TME and North Results Stripe accounts (stripeSpend.js,
+// which follows their cards and payer emails), the Chargebee account behind a Nova team they own, and
+// Chargebee customers on their HubSpot contact's other emails and on the emails Stripe linked.
+async function otherMoney({ email, h, cbOk, cb, stripe, teams, nova }) {
+  const errors = [];
+  const soft = (p, what) => Promise.resolve(p).catch((e) => { errors.push(`${what}: ${e.message}`); return null; });
+  const lc = (x) => String(x || "").trim().toLowerCase();
+  const emails = [...new Set([email, h.email, ...(h.otherEmails || [])].map(lc).filter(Boolean))];
+  const [st, billing] = await Promise.all([
+    stripe ? soft(stripe({ emails, stripeCustomerIds: h.stripeCustomerId ? [h.stripeCustomerId] : [], names: h.name && !h.name.includes("@") ? [h.name] : [], phones: h.phones || [] }), "Stripe") : null,
+    soft(Promise.resolve(teams).then((rows) => ownedTeamBilling(rows, nova, email)), "Nova team billing"),
+  ]);
+  if (st && st.errors && st.errors.length) errors.push(...st.errors.map((e) => `Stripe: ${e}`));
+  const have = new Set((cbOk && cbOk.customers) || []);
+  const extra = [];
+  for (const b of billing || []) if (!have.has(b.chargebeeId)) { have.add(b.chargebeeId); extra.push({ id: b.chargebeeId, why: `billing account of their team ${b.teamId} "${b.teamName}" (Nova)` }); }
+  if (cb && cb.findCustomersByEmail) {
+    const linked = new Map(((st && st.linked) || []).map((l) => [l.email, l]));
+    const others = [...new Set([h.email, ...(h.otherEmails || []), ...((st && st.emails) || [])].map(lc))].filter((e) => e && e !== email).slice(0, 5);
+    for (const e of others) for (const c of (await soft(cb.findCustomersByEmail(e), "Chargebee")) || []) {
+      if (have.has(c.id)) continue;
+      have.add(c.id);
+      const l = linked.get(e);
+      extra.push({ id: c.id, why: `Chargebee account on ${e} (${l ? l.reason : "their HubSpot contact's other email"})` });
+    }
+  }
+  // Same first and last name on another email (Sheelagh Starrett, 2026-11-09: her live account was on
+  // @icloud.com). Counted only when a card (last 4 + expiry) or phone confirms it; otherwise listed
+  // as possible (Brandon: "Show as possible").
+  const possible = [];
+  if (cb && cb.findCustomersByName && h.firstName && h.lastName) {
+    const cands = ((await soft(cb.findCustomersByName(h.firstName, h.lastName), "Chargebee")) || []).filter((c) => !have.has(c.id) && lc(c.email) !== email).slice(0, 3);
+    if (cands.length) {
+      const digits = (x) => String(x || "").replace(/\D/g, "").slice(-10);
+      const knownCards = [...((st && st.cards) || [])];
+      if (cb.customerCards) for (const id of [...have].slice(0, 3)) knownCards.push(...((await soft(cb.customerCards(id), "Chargebee")) || []));
+      const knownPhones = new Set([...(h.phones || []), ...((st && st.phones) || [])].map(digits).filter((x) => x.length >= 7));
+      for (const c of cands) {
+        const cards = cb.customerCards ? (await soft(cb.customerCards(c.id), "Chargebee")) || [] : [];
+        const card = cards.find((k) => knownCards.some((x) => x.last4 === k.last4 && x.exp === k.exp));
+        const phone = digits(c.phone).length >= 7 && knownPhones.has(digits(c.phone));
+        if (card || phone) { have.add(c.id); extra.push({ id: c.id, why: `Chargebee account on ${lc(c.email)} (same name and ${card ? `same card ••${card.last4}` : "same phone"})` }); continue; }
+        const v = cb.valueByCustomerIds ? await soft(cb.valueByCustomerIds([c.id]), "Chargebee") : null;
+        possible.push({ kind: "chargebee", email: lc(c.email), paid: v ? v.paid : 0, status: v ? v.status : null, plan: v && v.planId ? planLabel(v.planId, v.mrr) : null });
+      }
+    }
+  }
+  const extraCb = extra.length && cb && cb.valueByCustomerIds ? await soft(cb.valueByCustomerIds(extra.map((x) => x.id)), "Chargebee") : null;
+  return { stripe: st, extraCb: extraCb && extraCb.customers.length ? { ...extraCb, why: extra.filter((x) => extraCb.customers.includes(x.id)).map((x) => x.why) } : null, possible, errors };
+}
+
+// Two Chargebee totals for one person: paid adds up; the plan, status and add-ons come from the live one.
+const CB_RANK = ["active", "in_trial", "future", "paused", "non_renewing", "cancelled"];
+function mergeCb(a, b) {
+  if (!b || !b.customers.length) return a;
+  if (!a || !a.customers.length) return { ...b, extra: b.why };
+  const rank = (x) => { const i = CB_RANK.indexOf(x && x.status); return i < 0 ? 99 : i; };
+  const live = rank(b) < rank(a) ? b : a;
+  const first = [a.firstPaidAt, b.firstPaidAt].filter(Boolean);
+  return { ...a, customers: [...a.customers, ...b.customers], emails: [...(a.emails || []), ...(b.emails || [])], paid: Math.round((a.paid + b.paid) * 100) / 100,
+    firstPaidAt: first.length ? Math.min(...first) : null, status: live.status, planId: live.planId, mrr: live.mrr, addons: live.addons, extra: b.why };
+}
+
+// One person's value, by email: HubSpot contact + deals and Chargebee, plus (with stripe / teams) the
+// TME and North Results Stripe accounts and what they paid from other emails and accounts.
+async function contactValue(hs, meta, email, { cb, pipes, stripe = null, teams = null, nova = null } = {}) {
   const [id, cbv] = await Promise.all([
     contactId(hs, email),
     cb ? cb.valueByEmail(email).catch((e) => ({ error: e.message })) : Promise.resolve(null),
   ]);
-  const cbOk = cbv && !cbv.error ? cbv : null;
-  if (!id && !(cbOk && cbOk.customers.length)) return { found: false, email, chargebeeError: cbv && cbv.error ? cbv.error : null };
+  let cbOk = cbv && !cbv.error ? cbv : null;
   let h = valueFrom({ email }, meta);
   let deals = [];
   if (id) {
@@ -299,8 +391,14 @@ async function contactValue(hs, meta, email, { cb, pipes } = {}) {
     h = valueFrom(((j.results || [])[0] || {}).properties || {}, meta);
     deals = ds;
   }
-  const w = worth(h, dealsFrom(deals, pipes || {}), cbOk);
-  return { found: true, contactId: id, url: id ? contactUrl(id) : null, ...h, ...w, chargebeeError: cbv && cbv.error ? cbv.error : null };
+  const more = stripe || teams ? await otherMoney({ email, h, cbOk, cb, stripe, teams, nova }) : null;
+  if (more && more.extraCb) cbOk = mergeCb(cbOk, more.extraCb);
+  const st = more ? more.stripe : null;
+  const chargebeeError = cbv && cbv.error ? cbv.error : null;
+  const possible = [...((st && st.possible) || []).map((x) => ({ ...x, kind: "stripe" })), ...((more && more.possible) || [])];
+  if (!id && !(cbOk && cbOk.customers.length) && !(st && st.paid > 0)) return { found: false, email, possible, chargebeeError, moneyErrors: more ? more.errors : [] };
+  const w = worth(h, dealsFrom(deals, pipes || {}), cbOk, { stripe: st });
+  return { found: true, contactId: id, url: id ? contactUrl(id) : null, ...h, ...w, possible, chargebeeError, moneyErrors: more ? more.errors : [] };
 }
 
 // Their tickets, newest first (subject and the opening message).
@@ -339,23 +437,27 @@ const sameName = (a, b) => {
 const isOwner = (role) => /owner/i.test(role || "");
 const valuable = (v) => !!(v && v.found && (v.level === "very_high" || v.level === "high" || (v.mastermind && v.mastermind.state !== "former")));
 
-async function assess(email, { ticket = null, hs, cb, nova, teams, audienceTeams, reg, log = () => {} } = {}) {
+async function assess(email, { ticket = null, hs, cb, nova, teams, audienceTeams, reg, stripe, log = () => {} } = {}) {
   email = String(email || "").trim().toLowerCase();
   const out = { email, self: null, links: [], caution: false, errors: [] };
   const soft = (p, what) => Promise.resolve(p).catch((e) => { out.errors.push(`${what}: ${e.message}`); return null; });
   reg = reg || (await registry.ensureFresh({ log }));
+  const live = hs === undefined;
   if (hs === undefined) hs = process.env.HUBSPOT_TOKEN ? hsClient() : null;
+  if (stripe === undefined) { const ss = require("./stripeSpend"); stripe = live && ss.accountsFrom().length ? ss.stripeSpend : null; }
   if (nova === undefined) nova = require("./lookup").novaRo;
   if (cb === undefined) cb = process.env.CHARGEBEE_API_KEY ? require("./chargebeeClient").createChargebeeClient() : null;
 
   const [meta, pipes] = hs ? await Promise.all([soft(propertyMeta(hs), "HubSpot properties"), soft(dealPipelines(hs), "HubSpot deal pipelines")]) : [null, null];
-  const value = (e) => contactValue(hs, meta, e, { cb, pipes: pipes || {} });
+  const teamsP = teams ? Promise.resolve(teams) : nova ? soft(novaTeams(email, nova), "Nova teams") : Promise.resolve(null);
+  const value = (e, own = false) => contactValue(hs, meta, e, { cb, pipes: pipes || {}, stripe, ...(own ? { teams: teamsP, nova } : {}) });
   const [self, teamRows] = await Promise.all([
-    hs && meta ? soft(value(email), "value") : null,
-    teams ? teams : nova ? soft(novaTeams(email, nova), "Nova teams") : null,
+    hs && meta ? soft(value(email, true), "value") : null,
+    teamsP,
   ]);
   out.self = self;
   if (self && self.chargebeeError) out.errors.push(`Chargebee: ${self.chargebeeError}`);
+  for (const e of (self && self.moneyErrors) || []) out.errors.push(e);
 
   const links = new Map();
   const add = (client, kind, how, extra = {}) => {
@@ -443,9 +545,19 @@ function spentText(v) {
   const split = p.length > 1 || (p.length === 1 && p[0].label !== "membership.io") ? ` (${p.map((x) => `${usd(x.amount)} ${x.label}`).join(" + ")})` : "";
   return `${usd(v.spend)} spent${split}${v.why ? `, ${v.why}` : ""}`;
 }
+// The other emails they paid from, for the card ("also paid from a@b.com, c@d.com").
+function alsoPaidFrom(v) {
+  const emails = [];
+  for (const x of v.otherAccounts || []) { const m = String(x).match(/[^\s(]+@[^\s)]+/); if (m) emails.push(m[0].toLowerCase()); }
+  if (v.stripeUsed) for (const x of (v.stripe && v.stripe.linked) || []) if (x.paid > 0 && x.email.includes("@")) emails.push(x.email);
+  const u = [...new Set(emails)].filter((e) => e !== v.email);
+  return u.length ? `also paid from ${u.slice(0, 2).join(", ")}${u.length > 2 ? ` +${u.length - 2} more` : ""}` : "";
+}
 function summary(v) {
   const bits = [spentText(v)];
   if (v.since) bits.push(`since ${monthYear(v.since)}${v.years >= 1 ? ` (~${usd(v.spend / v.years)} a year)` : ""}`);
+  const also = alsoPaidFrom(v);
+  if (also) bits.push(also);
   bits.push(...(v.indicators || []));
   if (v.plan) bits.push(v.plan);
   return bits.join(" · ");
@@ -483,17 +595,27 @@ function cardLine(a) {
 
 // The section the DA reads (lookup.js output).
 function promptBlock(a) {
-  const L = ["CLIENT VALUE AND WHO THEY WORK FOR (computed in code from Chargebee, HubSpot deals and the canvas; read before drafting):"];
+  const L = ["CLIENT VALUE AND WHO THEY WORK FOR (computed in code from Chargebee, the TME and North Results Stripe accounts, HubSpot deals and the canvas; read before drafting):"];
   L.push(a.caution
     ? "• ⚠️ CHECK BEFORE REPLYING: a reply to this person needs escalating and discussing before it goes out (say so at the top of your answer, with the reasons below)."
     : "• No caution flags from their value or who they work for.");
   const s = a.self;
   if (!s) L.push("• Their own value: not checked (HubSpot unavailable).");
-  else if (!s.found) L.push("• Their own value: no HubSpot contact or Chargebee customer with this email.");
+  else if (!s.found) {
+    L.push("• Their own value: no HubSpot contact, Chargebee customer or TME / North Results Stripe payment for this email.");
+    if ((s.possible || []).length) L.push(`  POSSIBLE other accounts, same name only (NOT counted; confirm before relying on them): ${s.possible.slice(0, 4).map((x) => (x.kind === "chargebee" ? `${x.email}: membership.io account, ${usdFull(x.paid)} paid${x.status ? `, ${x.status}` : ""}` : `${x.email} ${usdFull(x.paid)} in ${x.account} Stripe`)).join("; ")}`);
+  }
   else {
     L.push(`• Their own value: ${s.level ? LEVEL_LABEL[s.level].toUpperCase() : "NONE (nothing paid)"} · ${summary(s)}${s.status ? ` · plan status ${s.status}` : ""}${s.company ? ` · company ${s.company}` : ""}`);
     L.push(`  Why this level: ${usdFull(s.spend)} spent${s.parts.length ? ` (${s.parts.map((x) => `${usdFull(x.amount)} ${x.label}`).join(" + ")})` : ""}, ${s.why}${s.years ? `, over ${s.years.toFixed(1)} years` : ""}. Indicators: ${s.indicators.length ? s.indicators.join(", ") : "no TME or Mastermind purchase"}.`);
-    L.push(`  Spend ${usdFull(s.spend)} = ${usdFull(s.platform)} from ${s.platformSource}${s.mastermindSpend ? ` + ${usdFull(s.mastermindSpend)} Mastermind (Tracker)` : ""}${s.otherSpend ? ` + ${usdFull(s.otherSpend)} TME and other programmes bought outside Chargebee` : ""}.${s.chargebeeUrl ? ` Chargebee: ${s.chargebeeUrl}` : ""}${s.url ? ` HubSpot: ${s.url}` : ""}`);
+    const links = `${s.chargebeeUrl ? ` Chargebee: ${s.chargebeeUrl}` : ""}${s.url ? ` HubSpot: ${s.url}` : ""}`;
+    const st = s.stripe;
+    if (s.stripeUsed) L.push(`  Spend ${usdFull(s.spend)} = ${usdFull(s.platform)} from ${s.platformSource}${st.accounts.filter((a) => a.paid > 0).map((a) => ` + ${usdFull(a.paid)} ${a.label} Stripe (${a.charges} payment${a.charges === 1 ? "" : "s"}, net of refunds)`).join("")}.${s.dealsSpend ? ` Their HubSpot TME/Mastermind deals (${usdFull(s.dealsSpend)}) aren't added on top: Stripe holds those payments.` : ""}${links}`);
+    else L.push(`  Spend ${usdFull(s.spend)} = ${usdFull(s.platform)} from ${s.platformSource}${s.mastermindSpend ? ` + ${usdFull(s.mastermindSpend)} Mastermind (Tracker)` : ""}${s.otherSpend ? ` + ${usdFull(s.otherSpend)} TME and other programmes bought outside Chargebee` : ""}.${st && st.paid > 0 ? ` (TME / North Results Stripe shows ${usdFull(st.paid)}; the HubSpot deals are larger, so they're used, not both.)` : ""}${links}`);
+    const paidFrom = [...(s.otherAccounts || []), ...((st && s.stripeUsed && st.linked) || []).filter((x) => x.paid > 0).map((x) => `${x.email}: ${usdFull(x.paid)} in ${x.account} Stripe (${x.reason})`)];
+    if (paidFrom.length) L.push(`  Paid from other emails or accounts (counted, the same person): ${paidFrom.slice(0, 6).join("; ")}`);
+    if (st && st.shared.length) L.push(`  Shared card, NOT counted: ${st.shared.map((x) => `••${x.last4} in ${x.account} Stripe, used by ${x.emails} emails`).join("; ")} (likely a VA or agency card paying for several clients).`);
+    if ((s.possible || []).length) L.push(`  POSSIBLE other accounts, same name only (NOT counted; confirm before relying on them): ${s.possible.slice(0, 4).map((x) => (x.kind === "chargebee" ? `${x.email}: membership.io account, ${usdFull(x.paid)} paid${x.status ? `, ${x.status}` : ""}${x.plan ? ` (${x.plan})` : ""}` : `${x.email} ${usdFull(x.paid)} in ${x.account} Stripe`)).join("; ")}`);
     if (s.outside.length) L.push(`  Bought outside Chargebee: ${s.outside.slice(0, 6).map((x) => `${x.name || "deal"} ${usdFull(x.amount)} (${x.pipeline}, ${x.stage})`).join("; ")}`);
     if (s.mastermind) L.push(`  Mastermind: ${s.mastermind.state === "former" ? "former member" : s.mastermind.state === "paused" ? "paused member" : "CURRENT member"} (TME Mastermind Tracker: ${s.mastermind.name || "deal"} ${usdFull(s.mastermind.amount)}, ${s.mastermind.stage}).`);
     if (s.addons.length || s.mobileApp || s.customDomain) L.push(`  Extras: ${[...s.addons, s.mobileApp ? "mobile app" : null, s.customDomain ? "custom domain" : null].filter(Boolean).join(", ")}`);
@@ -515,7 +637,7 @@ function promptBlock(a) {
   return L.join("\n");
 }
 
-module.exports = { assess, valueFrom, dealsFrom, levelOf, levelWhy, worth, planLabel, cardLine, promptBlock, contactValue, propertyMeta, dealPipelines, pastTickets, novaTeams, novaAudienceTeams, hsClient, sameName, T };
+module.exports = { assess, valueFrom, dealsFrom, levelOf, levelWhy, worth, planLabel, cardLine, promptBlock, contactValue, mergeCb, otherMoney, propertyMeta, dealPipelines, pastTickets, novaTeams, novaAudienceTeams, hsClient, sameName, T };
 
 if (require.main === module) {
   const args = process.argv.slice(2);
