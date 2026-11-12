@@ -173,9 +173,14 @@ function hasBackfill(ts, action, userId) {
   return safe(() => !!stmts.dupe.get(ts, action, userId), false);
 }
 
+// The Slack user who started the run behind a usage row (null when unknown).
+function userOf(id) {
+  return safe(() => { init(); const r = id ? db.prepare("SELECT user_id FROM usage WHERE id = ?").get(Number(id)) : null; return (r && r.user_id) || null; }, null);
+}
+
 function close() {
   try { if (db) db.close(); } catch {}
   db = null; stmts = null;
 }
 
-module.exports = { record, finish, track, rangeRows, hasBackfill, syncNames, close, DB_FILE };
+module.exports = { record, finish, track, rangeRows, hasBackfill, syncNames, userOf, close, DB_FILE };

@@ -128,7 +128,7 @@ const DRAFT_TYPES = new Set(["feasibility", "feature"]);
 // auto: { trigger, afterHours } for an automatic run (the HubSpot note's heading): afterHours is
 // the after-hours DA (src/autoRun.js), a background job that waits behind people's runs; without
 // it, the poller's on-shift new-ticket draft. by: who clicked Run DA (the note says so).
-function enqueueDraft({ ticket, store, log, extraContext, statusTs, auto = null, by = null }) {
+function enqueueDraft({ ticket, store, log, extraContext, statusTs, auto = null, by = null, byId = null }) {
   const ch = process.env.SLACK_TICKET_CHANNEL || process.env.SLACK_CHANNEL;
   const note = statusTs ? { channel: ch, ts: statusTs, base: "⏳ Requesting Mio DA…" } : null;
   const thread_ts = store.get("ticket", ticket.id) || "";
@@ -154,7 +154,11 @@ function enqueueDraft({ ticket, store, log, extraContext, statusTs, auto = null,
         cwd: path.join(__dirname, ".."), env, stdio: RUN_STDIO,
       });
       trackChild(run, child);
-      child.on("exit", (code) => { log(`draft worker for ${ticket.id} exited (${code})${run.cancelledBy ? " (cancelled)" : ""}`); endRun(run, log); done(); });
+      child.on("exit", (code) => {
+        log(`draft worker for ${ticket.id} exited (${code})${run.cancelledBy ? " (cancelled)" : ""}`);
+        if (!auto) require("./donePing").pingDone({ userId: byId, channel: ch, thread_ts, code, cancelled: run.cancelledBy }, { log });
+        endRun(run, log); done();
+      });
       child.on("error", (e) => { log(`draft worker spawn error: ${e.message}`); endRun(run, log); done(); });
     });
   }, note, run.id, { background: afterHours });
@@ -278,7 +282,12 @@ function enqueueAsk({ prompt, channel, thread_ts, responseUrl, mode, log, status
       trackChild(run, child);
       // Safety net: a worker that dies before finishing (crash, OOM, kill) would
       // leave the row stuck on "started" forever. Close it from the exit code.
-      child.on("exit", (code) => { log(`ask worker exited (${code})${run.cancelledBy ? " (cancelled)" : ""}`); finishUsage(run, usageId, code); endRun(run, log); done(); });
+      child.on("exit", (code) => {
+        log(`ask worker exited (${code})${run.cancelledBy ? " (cancelled)" : ""}`);
+        finishUsage(run, usageId, code);
+        require("./donePing").pingDone({ userId: usage.userOf(usageId), channel, thread_ts, code, cancelled: run.cancelledBy, ephemeral: !!ephemeralUser }, { log });
+        endRun(run, log); done();
+      });
       child.on("error", (e) => { log(`ask worker spawn error: ${e.message}`); finishUsage(run, usageId, null, e.message); endRun(run, log); done(); });
     });
   }, note, run.id);
@@ -302,7 +311,12 @@ function enqueueEngineer({ channel, thread_ts, input, statusTs, log, usageId }) 
         stdio: RUN_STDIO,
       });
       trackChild(run, child);
-      child.on("exit", (code) => { log(`engineer worker exited (${code})${run.cancelledBy ? " (cancelled)" : ""}`); finishUsage(run, usageId, code); endRun(run, log); done(); });
+      child.on("exit", (code) => {
+        log(`engineer worker exited (${code})${run.cancelledBy ? " (cancelled)" : ""}`);
+        finishUsage(run, usageId, code);
+        require("./donePing").pingDone({ userId: usage.userOf(usageId), channel, thread_ts, code, cancelled: run.cancelledBy }, { log });
+        endRun(run, log); done();
+      });
       child.on("error", (e) => { log(`engineer worker spawn error: ${e.message}`); finishUsage(run, usageId, null, e.message); endRun(run, log); done(); });
     });
   }, note, run.id);
@@ -999,7 +1013,7 @@ async function main() {
           const ticket = await hubspot.fetchTicket(ticketId);
           ticket.type = classifyTicket(ticket);
           log(`Run DA button clicked for ticket ${ticketId}`);
-          enqueueDraft({ ticket, slack: ticketSlack, store, log, statusTs, by: (body.user && (body.user.name || body.user.username)) || null });
+          enqueueDraft({ ticket, slack: ticketSlack, store, log, statusTs, by: (body.user && (body.user.name || body.user.username)) || null, byId: (body.user && body.user.id) || null });
         } catch (e) { log("run_va handler error: " + e.message); }
       });
 
@@ -1718,7 +1732,7 @@ async function main() {
           const context = (view.state.values.ctx.ctx_input.value || "").trim();
           if (!context) return;
           log(`Add-context re-run for ticket ${ticketId}`);
-          enqueueDraft({ ticket: { id: ticketId }, slack: ticketSlack, store, log, extraContext: context, by: (body.user && (body.user.name || body.user.username)) || null });
+          enqueueDraft({ ticket: { id: ticketId }, slack: ticketSlack, store, log, extraContext: context, by: (body.user && (body.user.name || body.user.username)) || null, byId: (body.user && body.user.id) || null });
         } catch (e) { log("add_context_submit error: " + e.message); }
       });
 
