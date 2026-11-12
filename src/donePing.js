@@ -7,7 +7,7 @@ function pingDone({ userId, channel, thread_ts, code, cancelled = null, ephemera
   if (!userId || !/^U[A-Z0-9]+$/.test(userId) || !channel || /^D/.test(channel) || !thread_ts || code !== 0 || cancelled || ephemeral) return Promise.resolve(false);
   const send = post || ((m) => require("./slackClient").createSlackClient({ channel: m.channel }).post({ thread_ts: m.thread_ts, text: m.text, unfurl: false }));
   return Promise.resolve()
-    .then(() => send({ channel, thread_ts, text: `✅ <@${userId}> Mio DA finished: findings above.` }))
+    .then(() => send({ channel, thread_ts, text: `✅ <@${userId}> Mio DA finished` }))
     .then(() => true)
     .catch((e) => { log(`done ping failed: ${(e.data && e.data.error) || e.message}`); return false; });
 }

@@ -6,7 +6,7 @@ test("pings the person who started the run, in its thread, once it finished", as
   const sent = [];
   const post = async (m) => { sent.push(m); };
   assert.equal(await pingDone({ userId: "U252RG108", channel: "C0BER0XHD2S", thread_ts: "1.2", code: 0 }, { post }), true);
-  assert.deepStrictEqual(sent, [{ channel: "C0BER0XHD2S", thread_ts: "1.2", text: "✅ <@U252RG108> Mio DA finished: findings above." }]);
+  assert.deepStrictEqual(sent, [{ channel: "C0BER0XHD2S", thread_ts: "1.2", text: "✅ <@U252RG108> Mio DA finished" }]);
 });
 
 test("no ping for automatic runs, private answers, DMs, failed or cancelled runs, or without a thread", async () => {
