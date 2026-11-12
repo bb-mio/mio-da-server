@@ -451,6 +451,14 @@ ticket is "with caution, high spend"). It's the customer-caution check (check.py
   HubSpot deals (TME, TME Plus, Connect, Accelerator, DFY; Mastermind from the TME Mastermind Tracker,
   still the source of truth for who is a Mastermind member) when those are larger. Never both: Stripe
   holds the money the deals record. Tenure = since the first payment anywhere.
+- **membership.io and TME are separate relationships** (Brandon, 2026-11-12). membership.io status
+  comes from Chargebee; TME status comes from **TME Stripe, the source of truth for active TME
+  subscriptions** (The Membership Experience Plus; Connect Mastermind, where an active subscription
+  also makes them a current Mastermind member). The section says both, e.g. "membership.io user: Legacy
+  Pro yearly (cancelled) · TME member: The Membership Experience Plus: active (yearly)". A cancelled
+  membership.io plan is NOT "cancelled: not counted" when they have a live TME subscription or have
+  paid on the TME side. Never describe a TME member's TME status from their membership.io plan, or the
+  other way round.
 - **Money paid from other emails counts** (Brandon: clients sometimes pay "from a totally different
   email"): their HubSpot contact's other emails and Stripe customer, every Stripe customer charged on the
   same card, an email they paid as at checkout, and the Chargebee account behind a Nova team they own.

@@ -80,7 +80,7 @@ const sameCard = (a, b) => !!(a && b && a.last4 && a.last4 === b.last4 && a.exp 
 async function stripeSpend({ emails = [], stripeCustomerIds = [], names = [], phones = [], accounts = accountsFrom(), api = makeApi({ deadline: Date.now() + 10000 }) } = {}) {
   const seeds = new Map();
   emails.map(lc).forEach((e, i) => { if (isEmail(e) && !seeds.has(e)) seeds.set(e, i === 0 ? "the email they wrote from" : "their HubSpot contact's other email"); });
-  const out = { accounts: [], paid: 0, firstAt: null, linked: [], shared: [], possible: [], emails: [], cards: [], phones: [], errors: [] };
+  const out = { accounts: [], paid: 0, firstAt: null, linked: [], shared: [], possible: [], emails: [], cards: [], phones: [], subscriptions: [], errors: [] };
   const per = [];
 
   const chargesOf = async (acct, id) => {
@@ -159,6 +159,20 @@ async function stripeSpend({ emails = [], stripeCustomerIds = [], names = [], ph
         }
         const p = netPaid(ch);
         if (p.paid > 0 && !out.possible.some((x) => x.email === lc(c.email) && x.account === st.acct.label)) out.possible.push({ account: st.acct.label, email: lc(c.email), name: c.name || n, paid: p.paid, reason: "same name only" });
+      }
+    }
+  })));
+
+  // 6. TME subscriptions, every status (Brandon, 2026-11-12: "Stripe for The Membership Experience will
+  // be your source of truth for active subscriptions"): The Membership Experience Plus and Connect
+  // Mastermind, from TME Stripe only.
+  await Promise.all(per.filter((x) => x.acct.key === "tme").map((st) => soft(async () => {
+    for (const r of [...st.customers.values()].slice(0, 8)) {
+      const j = await api(st.acct, `subscriptions?customer=${encodeURIComponent(r.id)}&status=all&limit=20&expand[]=data.plan.product`);
+      for (const x of j.data || []) {
+        const plan = x.plan || {};
+        out.subscriptions.push({ account: st.acct.label, email: r.email, product: (plan.product && plan.product.name) || "subscription", interval: plan.interval || null,
+          amount: plan.amount != null ? plan.amount / 100 : null, status: x.status, since: (x.start_date || x.created || 0) * 1000 || null, endedAt: (x.ended_at || x.canceled_at || 0) * 1000 || null });
       }
     }
   })));

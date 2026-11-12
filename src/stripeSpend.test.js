@@ -26,6 +26,10 @@ function fakeAccounts() {
       ...["v1", "v2", "v3", "v4"].map((v, i) => ch(`chv${i}`, `cus_${v}`, 1000, "fpS", "1111")),
     ],
   };
+  tme.subs = [
+    { customer: "cus_A", status: "active", start_date: 1700000000, plan: { interval: "year", amount: 176400, product: { name: "The Membership Experience Plus" } } },
+    { customer: "cus_B", status: "canceled", start_date: 1600000000, ended_at: 1650000000, plan: { interval: "month", amount: 14700, product: { name: "Connect Mastermind" } } },
+  ];
   const nr = {
     customers: [
       { id: "cus_H", email: "h@y.com", name: "Ann L." },
@@ -53,6 +57,7 @@ function fakeAccounts() {
       return c;
     }
     if (url.pathname === "/charges") return { data: d.charges.filter((x) => x.customer === url.searchParams.get("customer")), has_more: false };
+    if (url.pathname === "/subscriptions") { assert.equal(acct.key, "tme", "subscriptions are read from TME Stripe only"); return { data: (d.subs || []).filter((x) => x.customer === url.searchParams.get("customer")) }; }
     if (url.pathname === "/charges/search") return { data: d.charges.filter((x) => x.payment_method_details.card.fingerprint === val).map((x) => ({ ...x, customer: d.customers.find((c) => c.id === x.customer) })) };
     throw new Error(`unexpected ${path}`);
   };
@@ -83,6 +88,11 @@ test("links every way a client paid from another email, and keeps shared cards a
   assert.equal(r.paid, 780);
   assert.deepStrictEqual(r.errors, []);
   assert.ok(r.cards.some((k) => k.last4 === "4242" && k.exp === "4/27"));
+  // TME subscriptions, every status, from TME Stripe (the source of truth for active TME subscriptions)
+  assert.deepStrictEqual(r.subscriptions.map((x) => [x.email, x.product, x.interval, x.status, x.amount]).sort(), [
+    ["ann.billing@other.com", "Connect Mastermind", "month", "canceled", 147],
+    ["ann@x.com", "The Membership Experience Plus", "year", "active", 1764],
+  ]);
 });
 
 test("a failing account is reported, and the other account still counts", async () => {

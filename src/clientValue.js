@@ -222,6 +222,23 @@ function planLabel(planId, mrr) {
   return `${planName(planId)}${period}${legacy ? ` (${legacy})` : ""}${mrr ? `, $${Math.round(mrr)}/mo` : ""}`;
 }
 
+// TME Stripe subscriptions → The Membership Experience Plus and Connect Mastermind status (Brandon,
+// 2026-11-12: TME Stripe is the source of truth for active TME subscriptions). Live = active, trialing,
+// past_due or unpaid; incomplete ones never started.
+const LIVE_SUB = ["active", "trialing", "past_due", "unpaid"];
+const MM_PRODUCT = /mastermind|connect/i;
+function subStatus(subs, isMm) {
+  const xs = (subs || []).filter((x) => MM_PRODUCT.test(x.product || "") === isMm && !/^incomplete/.test(x.status)).sort((a, b) => (b.since || 0) - (a.since || 0));
+  const live = xs.find((x) => LIVE_SUB.includes(x.status));
+  const x = live || xs[0];
+  if (!x) return null;
+  return { product: x.product, interval: x.interval, amount: x.amount, since: x.since, state: live ? (["active", "trialing"].includes(x.status) ? "active" : "past due") : "former", endedAt: live ? null : x.endedAt };
+}
+const tmeSubs = (subs) => ({ tme: subStatus(subs, false), mastermind: subStatus(subs, true) });
+const subText = (x) => (x.state === "former"
+  ? `${x.product}: former${x.endedAt ? `, ended ${monthYear(x.endedAt)}` : ""}`
+  : `${x.product}: ${x.state}${x.interval ? ` (${x.interval}ly)` : ""}${x.since ? ` since ${monthYear(x.since)}` : ""}`);
+
 // Pure: one person's value, from HubSpot (h), their deals (d) and Chargebee (cb, null if none).
 function worth(h, d, cb, { now = Date.now(), stripe = null } = {}) {
   const hasCb = !!(cb && cb.customers && cb.customers.length);
@@ -252,26 +269,38 @@ function worth(h, d, cb, { now = Date.now(), stripe = null } = {}) {
   const starts = [hasCb && cb.firstPaidAt ? cb.firstPaidAt * 1000 : null, d.firstAt, hasCb ? null : h.hsSince, stripePaid > 0 ? stripe.firstAt : null].filter(Boolean);
   const since = starts.length ? Math.min(...starts) : null;
   const years = since ? (now - since) / 3.156e10 : 0;
-  const mmCurrent = !!(d.mastermind && d.mastermind.state !== "former");
+  const subs = tmeSubs(stripe && stripe.subscriptions);
+  // A live Connect Mastermind subscription in TME Stripe makes them a current member even when the
+  // Tracker hasn't caught up; the Tracker still decides otherwise.
+  let mastermind = d.mastermind;
+  if (subs.mastermind && subs.mastermind.state !== "former" && !(mastermind && mastermind.state === "current")) {
+    mastermind = { name: subs.mastermind.product, amount: subs.mastermind.amount || 0, stage: `${subs.mastermind.product} subscription ${subs.mastermind.state}`, state: "current", source: "TME Stripe" };
+  }
+  const mmCurrent = !!(mastermind && mastermind.state !== "former");
   const status = hasCb ? cb.status : h.hsStatus;
-  const cancelled = !mmCurrent && (hasCb ? !["active", "in_trial", "future", "paused"].includes(cb.status) : /cancel|non_renewing/i.test(String(h.hsStatus || "")));
+  const mioCancelled = hasCb ? !["active", "in_trial", "future", "paused"].includes(cb.status) : /cancel|non_renewing/i.test(String(h.hsStatus || ""));
+  // membership.io and TME are separate relationships: a cancelled membership.io plan isn't "cancelled"
+  // while they have a live TME subscription or have paid on the TME side (Brandon, 2026-11-12).
+  const tmeLive = !!(subs.tme && subs.tme.state !== "former");
+  const cancelled = !mmCurrent && !tmeLive && mioCancelled && !((stripeUsed ? stripePaid : dealsSpend) > 0);
   const addons = hasCb ? cb.addons : h.hsAddons;
   const extras = addons.length + (h.mobileApp ? 1 : 0) + (h.customDomain ? 1 : 0);
   const level = levelOf({ spend, years, cancelled, extras });
   const why = levelWhy({ level, spend, years, addons, extras, status });
   const indicators = [];
-  if (d.mastermind) indicators.push(d.mastermind.state === "current" ? `Mastermind member (${d.mastermind.stage})` : d.mastermind.state === "paused" ? "Mastermind member, paused" : "former Mastermind member");
-  if (h.tmeBuyer || parts.some((x) => x.label === "TME")) indicators.push("TME buyer");
+  if (mastermind) indicators.push(mastermind.state === "current" ? `Mastermind member (${mastermind.stage})` : mastermind.state === "paused" ? "Mastermind member, paused" : "former Mastermind member");
+  if (subs.tme) indicators.push(subText(subs.tme));
+  else if (h.tmeBuyer || parts.some((x) => x.label === "TME")) indicators.push("TME buyer");
   if (h.tmePartner) indicators.push("TME partner");
   const reasons = [];
   if (level === "very_high" || level === "high") reasons.push(`${LEVEL_LABEL[level]}: ${usdFull(spend)}${since ? ` since ${monthYear(since)}` : ""}${years >= 1 ? ` (~${usd(spend / years)} a year)` : ""}.`);
-  if (mmCurrent) reasons.push(`Mastermind member (TME Mastermind Tracker: ${d.mastermind.stage}).`);
+  if (mmCurrent) reasons.push(`Mastermind member (${mastermind.source || "TME Mastermind Tracker"}: ${mastermind.stage}).`);
   if (h.dfy) reasons.push(`Done-for-you buyer or enquiry (${h.dfy}): someone else may own the reply.`);
   return {
     spend, parts, why, indicators, platform,
     platformSource: hasCb ? `Chargebee paid invoices${cb.extra && cb.extra.length ? ` (${cb.customers.length} Chargebee accounts)` : ""}` : "HubSpot Mio customer value (no Chargebee customer)",
     mastermindSpend, otherSpend, dealsSpend, stripe: stripe || null, stripeUsed, otherAccounts: (hasCb && cb.extra) || [],
-    outside: d.outside, mastermind: d.mastermind,
+    outside: d.outside, mastermind, memberships: { tme: subs.tme, mastermind: subs.mastermind }, mioCancelled,
     since, years, level, cancelled, status,
     plan: planLabel(hasCb ? cb.planId : h.hsPlan, hasCb ? cb.mrr : 0), addons, extras,
     chargebeeUrl: hasCb ? cb.url : null,
@@ -559,7 +588,7 @@ function summary(v) {
   const also = alsoPaidFrom(v);
   if (also) bits.push(also);
   bits.push(...(v.indicators || []));
-  if (v.plan) bits.push(v.plan);
+  if (v.plan) bits.push(v.mioCancelled ? `membership.io plan ${v.status || "cancelled"} (${v.plan})` : v.plan);
   return bits.join(" · ");
 }
 
@@ -586,7 +615,7 @@ function cardLine(a) {
     const v = l.value && l.value.found && l.value !== s && ["very_high", "high", "medium"].includes(l.value.level) ? `, ${LEVEL_LABEL[l.value.level].toLowerCase()} (${spentText(l.value)})` : "";
     bits.push(`${verb(l)} *${linkLabel(l)}*${v} (${evidence(l, { slack: true })})`);
   }
-  if (s && lvl === "cancelled" && bits.length) bits.push(`their own plan is ${s.status || "cancelled"} (${usd(s.spend)} spent, not counted${s.indicators.length ? `; ${s.indicators.join(", ")}` : ""})`);
+  if (s && lvl === "cancelled" && bits.length) bits.push(`their membership.io plan is ${s.status || "cancelled"} (${usd(s.spend)} spent, not counted${s.indicators.length ? `; ${s.indicators.join(", ")}` : ""})`);
   if (head && bits.length) return `${head} ${bits.join(" · ")}`.slice(0, 2900);
   const aud = a.links.filter((l) => l.audience);
   if (aud.length) return `ℹ️ Audience member (contact) in the hubs of ${aud.map((l) => `*${linkLabel(l)}*`).join(", ")}: named in their tickets, but they're that client's customer, not their staff`.slice(0, 2900);
@@ -606,7 +635,13 @@ function promptBlock(a) {
     if ((s.possible || []).length) L.push(`  POSSIBLE other accounts, same name only (NOT counted; confirm before relying on them): ${s.possible.slice(0, 4).map((x) => (x.kind === "chargebee" ? `${x.email}: membership.io account, ${usdFull(x.paid)} paid${x.status ? `, ${x.status}` : ""}` : `${x.email} ${usdFull(x.paid)} in ${x.account} Stripe`)).join("; ")}`);
   }
   else {
-    L.push(`• Their own value: ${s.level ? LEVEL_LABEL[s.level].toUpperCase() : "NONE (nothing paid)"} · ${summary(s)}${s.status ? ` · plan status ${s.status}` : ""}${s.company ? ` · company ${s.company}` : ""}`);
+    L.push(`• Their own value: ${s.level ? LEVEL_LABEL[s.level].toUpperCase() : "NONE (nothing paid)"} · ${summary(s)}${s.status ? ` · membership.io plan status ${s.status}` : ""}${s.company ? ` · company ${s.company}` : ""}`);
+    // Two separate relationships (Brandon, 2026-11-12): membership.io (Chargebee) and TME (TME Stripe).
+    if (s.stripe) {
+      const m = s.memberships || {};
+      const tmePaid = (s.stripe.accounts || []).some((x) => x.key === "tme" && x.paid > 0);
+      L.push(`  membership.io user: ${s.plan || "no plan on record"}${s.status ? ` (${s.status})` : ""} · TME member: ${m.tme ? subText(m.tme) : tmePaid ? "paid on TME Stripe, no TME Plus subscription" : "no TME Plus subscription"}${m.mastermind ? ` · ${subText(m.mastermind)}` : ""} (TME Stripe, the source of truth for active TME subscriptions)`);
+    }
     L.push(`  Why this level: ${usdFull(s.spend)} spent${s.parts.length ? ` (${s.parts.map((x) => `${usdFull(x.amount)} ${x.label}`).join(" + ")})` : ""}, ${s.why}${s.years ? `, over ${s.years.toFixed(1)} years` : ""}. Indicators: ${s.indicators.length ? s.indicators.join(", ") : "no TME or Mastermind purchase"}.`);
     const links = `${s.chargebeeUrl ? ` Chargebee: ${s.chargebeeUrl}` : ""}${s.url ? ` HubSpot: ${s.url}` : ""}`;
     const st = s.stripe;
@@ -617,7 +652,7 @@ function promptBlock(a) {
     if (st && st.shared.length) L.push(`  Shared card, NOT counted: ${st.shared.map((x) => `••${x.last4} in ${x.account} Stripe, used by ${x.emails} emails`).join("; ")} (likely a VA or agency card paying for several clients).`);
     if ((s.possible || []).length) L.push(`  POSSIBLE other accounts, same name only (NOT counted; confirm before relying on them): ${s.possible.slice(0, 4).map((x) => (x.kind === "chargebee" ? `${x.email}: membership.io account, ${usdFull(x.paid)} paid${x.status ? `, ${x.status}` : ""}${x.plan ? ` (${x.plan})` : ""}` : `${x.email} ${usdFull(x.paid)} in ${x.account} Stripe`)).join("; ")}`);
     if (s.outside.length) L.push(`  Bought outside Chargebee: ${s.outside.slice(0, 6).map((x) => `${x.name || "deal"} ${usdFull(x.amount)} (${x.pipeline}, ${x.stage})`).join("; ")}`);
-    if (s.mastermind) L.push(`  Mastermind: ${s.mastermind.state === "former" ? "former member" : s.mastermind.state === "paused" ? "paused member" : "CURRENT member"} (TME Mastermind Tracker: ${s.mastermind.name || "deal"} ${usdFull(s.mastermind.amount)}, ${s.mastermind.stage}).`);
+    if (s.mastermind) L.push(`  Mastermind: ${s.mastermind.state === "former" ? "former member" : s.mastermind.state === "paused" ? "paused member" : "CURRENT member"} (${s.mastermind.source || "TME Mastermind Tracker"}: ${s.mastermind.name || "deal"} ${usdFull(s.mastermind.amount)}, ${s.mastermind.stage}).`);
     if (s.addons.length || s.mobileApp || s.customDomain) L.push(`  Extras: ${[...s.addons, s.mobileApp ? "mobile app" : null, s.customDomain ? "custom domain" : null].filter(Boolean).join(", ")}`);
     if (s.level === "cancelled") L.push("  Cancelled or set not to renew: not counted as a valuable client.");
     for (const r of s.reasons) L.push(`  ! ${r}`);

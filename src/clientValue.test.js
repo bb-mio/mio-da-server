@@ -301,3 +301,44 @@ test("assess: a same-name Chargebee account counts when a phone or card confirms
   assert.match(block, /Paid from other emails or accounts \(counted, the same person\): Chargebee account on bea@work\.com \(same name and same phone\)/);
   assert.match(block, /POSSIBLE other accounts, same name only \(NOT counted; confirm before relying on them\): bea@icloud\.com: membership\.io account, \$500 paid, active \(Grow monthly, \$119\/mo\)/);
 });
+
+// 2026-11-12 (Brandon): "Should someone with real TME spend but a cancelled plan still count as cancelled?
+// No, but make a distinction between TME and Membership.io users. Stripe for The Membership Experience
+// will be your source of truth for active subscriptions."
+const sub = (product, status, interval = "year", over = {}) => ({ account: "TME", email: "m@x.com", product, interval, status, amount: 1764, since: Date.parse("2024-03-01T00:00:00Z"), endedAt: status === "canceled" ? Date.parse("2025-06-01T00:00:00Z") : null, ...over });
+const cbGone = { customers: ["g"], paid: 5458, firstPaidAt: yearsAgo(6), status: "cancelled", planId: "pro-USD-Yearly", mrr: 0, addons: [], url: "https://cb/g" };
+
+test("TME vs membership.io: a cancelled plan with TME money or a live TME subscription isn't 'cancelled'", () => {
+  const h = valueFrom({ email: "m@x.com" }, META);
+  const live = worth(h, dealsFrom([], PIPES), cbGone, { now: NOW, stripe: stripeOf({ paid: 7056, accounts: [{ key: "tme", label: "TME", paid: 7056, charges: 6 }], linked: [], shared: [], possible: [], subscriptions: [sub("The Membership Experience Plus", "active")] }) });
+  assert.equal(live.cancelled, false);
+  assert.equal(live.level, "very_high"); // 5,458 + 7,056
+  assert.equal(live.status, "cancelled"); // membership.io's own status stays what Chargebee says
+  assert.ok(live.indicators.includes("The Membership Experience Plus: active (yearly) since Mar 2024"));
+  // the card keeps the two apart too: the membership.io plan says it's cancelled
+  assert.match(cardLine({ self: { ...live, found: true }, links: [], caution: live.caution }), /The Membership Experience Plus: active \(yearly\) since Mar 2024 · membership\.io plan cancelled \(Legacy Pro yearly/);
+  // TME money but the subscription ended: still counted (real TME spend), shown as former
+  const former = worth(h, dealsFrom([], PIPES), cbGone, { now: NOW, stripe: stripeOf({ paid: 3000, accounts: [{ key: "tme", label: "TME", paid: 3000, charges: 3 }], linked: [], shared: [], possible: [], subscriptions: [sub("The Membership Experience Plus", "canceled")] }) });
+  assert.equal(former.cancelled, false);
+  assert.ok(former.indicators.includes("The Membership Experience Plus: former, ended Jun 2025"));
+  // Nothing on the TME side: a cancelled plan is still "cancelled"
+  assert.equal(worth(h, dealsFrom([], PIPES), cbGone, { now: NOW, stripe: stripeOf({ paid: 0, accounts: [], linked: [], shared: [], possible: [], subscriptions: [] }) }).cancelled, true);
+});
+
+test("an active Connect Mastermind subscription in TME Stripe makes them a current Mastermind member", () => {
+  const h = valueFrom({ email: "m@x.com" }, META);
+  const w = worth(h, dealsFrom([], PIPES), { ...cbGone, paid: 0 }, { now: NOW, stripe: stripeOf({ paid: 1470, accounts: [{ key: "tme", label: "TME", paid: 1470, charges: 10 }], linked: [], shared: [], possible: [], subscriptions: [sub("Connect Mastermind", "active", "month", { amount: 147 })] }) });
+  assert.equal(w.mastermind.state, "current");
+  assert.equal(w.caution, true);
+  assert.match(w.reasons.join(" "), /Mastermind member \(TME Stripe: Connect Mastermind subscription active\)/);
+});
+
+test("the DA's notes keep membership.io and TME apart", async () => {
+  const hs = fakeHs({ contacts: { "m@x.com": { id: "61", props: { email: "m@x.com" } } } });
+  const cb = fakeCb({ "m@x.com": cbGone });
+  const st = stripeOf({ paid: 7056, accounts: [{ key: "tme", label: "TME", paid: 7056, charges: 6 }], linked: [], shared: [], possible: [], subscriptions: [sub("The Membership Experience Plus", "active")] });
+  const a = await assess("m@x.com", { hs, cb, nova: null, teams: [], reg: REG, stripe: async () => st });
+  const block = promptBlock(a);
+  assert.match(block, /membership\.io user: Legacy Pro yearly .*\(cancelled\) · TME member: The Membership Experience Plus: active \(yearly\) since Mar 2024 \(TME Stripe, the source of truth for active TME subscriptions\)/);
+  assert.match(block, /membership\.io plan status cancelled/);
+});
