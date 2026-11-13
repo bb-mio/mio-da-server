@@ -142,7 +142,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | From name and reply-to | Settings → Emails → Email Configuration | moved | Hub → Email → Sending (saves without SMTP since 10-27) | MIO-6092 |
 | Email templates (system emails) | Settings → Emails → templates; Send preview | partial | Hub → Email → Templates lists reusable templates, and composing a sequence email can Save as a template; editing system emails (welcome, receipts) isn't covered by V3 sources | MIO-5564 |
 | Welcome email and resend | Audience → send welcome email | same | Hub → Members: a member's row menu now has Resend welcome email and Send sign-in link | MIO-6289 |
-| Email sequences (drip emails) | Not in V2 (no sequence builder) | partial | Hub → Email: drafts only; sequence delivery is held in prod (admin-map) | MIO-5018 |
+| Email sequences (drip emails) | Not in V2 (no sequence builder) | moved | Hub → Email: build and activate sequences; delivery is live again in prod [MIO-5018] | MIO-5018 |
 | Folder → playlist rules | Playlist automation (Grow+) | moved | Hub → Automations, content automations: file in a folder or tagged → add to playlists, publish | MIO-5744 |
 
 ## Analytics & reporting

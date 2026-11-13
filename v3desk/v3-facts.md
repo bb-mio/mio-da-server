@@ -179,7 +179,7 @@ Sources are written in brackets:
 
 ## 6. Email and sequences
 
-- **🛑 Sequence delivery is on hold in prod** [MIO-5018]. Activate, Resume, Add someone and Enroll in sequence are disabled, with the message "Sequence delivery is temporarily unavailable. You can keep managing drafts." This is on purpose, not a bug [code 10-23].
+- **✅ Sequence delivery is live in prod again** [MIO-5018, admin-map 11-13]. Activate, Resume, Add someone and Enroll in sequence work normally; the hold has been lifted.
 - **Own SMTP:** when a hub sends through its own SMTP server, sequences pause (they only run on Membership.io sending) [docs admin-hub-settings]. The SMTP screen is in Hub → Settings → Email, live in prod since admin v1.35.0 (MIO-6176).
 - **Sender name and reply-to:** hub → Email → **Sending** now shows and saves the hub's sender even without SMTP [MIO-6092, PL 1.34.0, 10-27].
 - **Templates:** hub → Email → **Templates** lists reusable email templates; composing a sequence email now offers **Save as a template** to add it there [PL 1.39.0, MIO-5564].
@@ -231,4 +231,4 @@ Sources are written in brackets:
 | Hub address | `<slug>.membership.io` / custom domain | `hub.member.dev/<slug>` / custom domain |
 | Analytics history | Page views, plays, watch time | Not migrated |
 | Member sign-in | Password | Magic link |
-| Sequences | Running | On hold in prod (MIO-5018) |
+| Sequences | Running | Live again in prod (MIO-5018) |

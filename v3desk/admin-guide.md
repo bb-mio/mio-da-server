@@ -4,7 +4,7 @@ Built from the production admin source (Searchie-Inc/mio-platform @ 82e19edae, A
 Bold text is the exact on-screen label; → separates clicks; `{hubId}` paths are inside a hub (Dashboard → a hub card).
 If generated/admin-map.md or generated/releases.md is newer and disagrees with a line here, they win.
 "Owner only" marks controls only the team owner can use. Team admins can open the hub, edit pages and customize.
-Sequence delivery is held in prod: controls that start sequence emails are disabled with "Sequence delivery is temporarily unavailable. You can keep managing drafts."
+Sequence delivery was held in prod but is live again (admin-map 11-13): Activate, Resume, Add someone and Enroll in sequence work normally [MIO-5018].
 
 ## Dashboard (`/`)
 - **What's here:** greeting, **Connect an AI assistant** card, then **Your hubs** with a **List**/**Cards** switch and **New hub**. A team with no hubs sees **Start your first hub** instead.
@@ -81,7 +81,7 @@ Sequence delivery is held in prod: controls that start sequence emails are disab
 ## Account (`/account`)
 - **What's here:** the rail's **Account** row (your avatar) opens the account menu: team switcher, **Theme**, **Settings**, **API keys**, **What's New?**, **Getting started**, **Help** → **Docs**, **Sign Out**.
 - **Open Account:** account menu → **Settings**. It lands on **Profile & security**.
-- **Account sections:** **Team**, **Profile & security**, **Payment accounts**, **Developer tools**, **Billing**, and **Text the agent** when the deployment turns it on (a left column on desktop, pill tabs on a phone).
+- **Account sections:** **Team**, **Profile & security**, **Payment accounts**, **Developer tools**, **Billing**, and **Text Mio** when the deployment turns it on (a left column on desktop, pill tabs on a phone).
 - **Switch team:** account menu → the team switcher (**Teams**) → pick a team.
 - **Light or dark admin:** account menu → **Theme** → **Light**, **Dark** or **System**.
 - **Sign out:** account menu → **Sign Out**.
@@ -202,7 +202,7 @@ Sequence delivery is held in prod: controls that start sequence emails are disab
 - **What's here:** tabs **Sequences**, **Templates**, **Deliverability**, **Blocked addresses**, **Sending**. **Forms** and **Broadcasts** are not in prod.
 - **Create a sequence:** Email → **Sequences** → **New sequence** → **Name** → **How people enter** (**None** or **From a segment**) → **New email** for each step.
 - **Write a step:** in a sequence → **New email** → **When it sends** (**Right away**, after some days, or **On a date**) → **Message** (**Use a template** or **Write one here**) → **Add step**. **Save as a template** keeps a copy.
-- **Turn a sequence on:** **Turn on** (and **Add someone**) are disabled in prod: "Sequence delivery is temporarily unavailable. You can keep managing drafts." **Pause** still works.
+- **Turn a sequence on:** **Turn on** and **Add someone** work normally now that sequence delivery is live again [MIO-5018]. **Pause** still works.
 - **Sequence menu:** row **•••** → **Open**, **Pause** / **Turn on**, **Rename**, **Duplicate** (owner only), **Delete drip campaign**.
 - **Templates:** Email → **Templates** → **New template** → **Name**, **Subject**, **Message** → save.
 - **Sender name and reply-to:** Email → **Sending** → **Sender** → **From name**, **Reply-to email**. The **From name** field now notes that member emails come from it [MIO-6385, PL 1.43.0]. The from address is Membership.io's and can't be changed.
@@ -214,7 +214,7 @@ Sequence delivery is held in prod: controls that start sequence emails are disab
 - **Create one:** Automations → **New automation** (empty list: **Welcome new members**, **Tag buyers** or **Start from scratch**) → **Choose what starts it** → **Add a step**.
 - **Triggers:** joining, payments, lessons and achievements, community and events, logins and searches, or files (**A file lands in a folder**, **A file is tagged**).
 - **Steps:** **Send email**, **Wait**, **If / else**, **Add tag**, **Remove tag**, **Send to webhook**, **Stop**; file automations add **Add to playlist**, **Remove from playlist**, **Publish to hub**, **Set privacy**.
-- **Sequence step:** **Start sequence** can't be added while sequence delivery is held.
+- **Sequence step:** **Start sequence** can be added now that sequence delivery is live again [MIO-5018].
 - **Test it:** open it → **Test with a contact** → pick a contact → **Run test** (a dry run; nothing is sent).
 - **Turn it on:** open it → **Turn on** publishes the saved draft and starts it. **Pause** stops new people starting; people already in it finish.
 - **Row menu:** **Open**, **Test with a contact**, **Pause** / **Turn on**, **Rename**, **Duplicate** (owner only), **Delete automation** (pause it first).
@@ -295,11 +295,10 @@ Sequence delivery is held in prod: controls that start sequence emails are disab
 - **Email → Broadcasts:** off (`emailBroadcasts`), and broadcast sending is held in prod.
 - **Contact form history on a contact:** off (`contactFormRecord`).
 - **Form automations:** the form-submission trigger and the **Notify the team** step are off (`formAutomations`).
-- **Sequence delivery:** held (MIO-5018). Disabled: a sequence's **Turn on** and Resume, **Add someone**, a contact's **Add to a sequence**, and the **Start sequence** automation step.
 - **Payments → Checkouts:** tab hidden; the backend doesn't serve checkouts yet.
 - **Notifications → Preferences:** hidden; no API.
 - **Ask:** a rail item with no page of its own yet; off in prod.
-- **Account → Text the agent:** only shown when the deployment sets `VITE_TEXT_AGENT_URL`; not verified for any prod team.
+- **Account → Text Mio:** only shown when the deployment sets `VITE_TEXT_AGENT_URL`; not verified for any prod team.
 - **Account → Billing details:** placeholder only ("Billing isn't in the API yet").
 - **Content pieces mode (featured files):** only on hubs where the backend sets `content_pieces_enabled`; not verified for any prod hub.
 - **No admin control at all:** contact CSV import, webhook event picking and test sends, disconnecting Stripe, warning or banning members.
