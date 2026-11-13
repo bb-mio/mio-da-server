@@ -42,7 +42,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Podcast RSS import | Connected apps → podcasts | same | Apps → Podcast: checks hourly; more than 10 new episodes in one check pauses the feed | MIO-5134 |
 | Google Drive import | Connected apps → Google Drive | unclear | Apps shows Drive only when the backend offers it; prod availability not verified | MIO-4896 |
 | Dropbox import | Connected apps → Dropbox | planned | Backend parts deployed 10-27; no admin release yet | MIO-6055 |
-| Vimeo import | Connected apps → Vimeo | planned | Connect by token, browse, import and auto-sync are in progress | MIO-6112 |
+| Vimeo import | Connected apps → Vimeo | unclear | Merged to main, not confirmed live; check admin-map for Vimeo in Connected apps (MIO-6112, Merged 2026-11-13) | MIO-6112 |
 | YouTube import | Connected apps → YouTube | unclear | No V3 source since the gap scan (10-08 called it planned) | [gap-scan] |
 | Wistia, OneDrive and Kit connections | Connected apps | missing | Gap scan 10-08: no V3 ticket for these | [gap-scan] |
 | AI Chat (Wisdom) and Copilot | Hub menu → AI Tools; Customize → Wisdom | partial | No general built-in member AI chat; a floating Wisdom chat bubble (legacy V2 chat) shipped for the Alliance account only; other members can connect their own AI app (Claude, ChatGPT) to their hub access, and manage connections from a Connected apps screen | MIO-6188, MIO-6090 |
