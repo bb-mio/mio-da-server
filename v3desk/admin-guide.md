@@ -212,8 +212,8 @@ Sequence delivery was held in prod but is live again (admin-map 11-13): Activate
 ## Automations (`/hubs/{hubId}/automations`)
 - **What's here:** the list with a **Status** filter and **New automation**; an automation opens on **Builder**, plus **People** (member automations) or **Runs** (file automations), **Test with a contact** and **Pause** / **Turn on**.
 - **Create one:** Automations → **New automation** (empty list: **Welcome new members**, **Tag buyers** or **Start from scratch**) → **Choose what starts it** → **Add a step**.
-- **Triggers:** joining, payments, lessons and achievements, community and events, logins and searches, or files (**A file lands in a folder**, **A file is tagged**).
-- **Steps:** **Send email**, **Wait**, **If / else**, **Add tag**, **Remove tag**, **Send to webhook**, **Stop**; file automations add **Add to playlist**, **Remove from playlist**, **Publish to hub**, **Set privacy**.
+- **Triggers:** joining, payments, lessons and achievements, community and events, logins and searches, a form is submitted, or files (**A file lands in a folder**, **A file is tagged**).
+- **Steps:** **Send email**, **Wait**, **If / else**, **Add tag**, **Remove tag**, **Send to webhook**, **Notify the team**, **Stop**; file automations add **Add to playlist**, **Remove from playlist**, **Publish to hub**, **Set privacy**.
 - **Sequence step:** **Start sequence** can be added now that sequence delivery is live again [MIO-5018].
 - **Test it:** open it → **Test with a contact** → pick a contact → **Run test** (a dry run; nothing is sent).
 - **Turn it on:** open it → **Turn on** publishes the saved draft and starts it. **Pause** stops new people starting; people already in it finish.
@@ -294,7 +294,6 @@ Sequence delivery was held in prod but is live again (admin-map 11-13): Activate
 - **Email → Forms:** off (`emailForms`). Contact-form submissions from hub pages aren't listed in the admin.
 - **Email → Broadcasts:** off (`emailBroadcasts`), and broadcast sending is held in prod.
 - **Contact form history on a contact:** off (`contactFormRecord`).
-- **Form automations:** the form-submission trigger and the **Notify the team** step are off (`formAutomations`).
 - **Payments → Checkouts:** tab hidden; the backend doesn't serve checkouts yet.
 - **Notifications → Preferences:** hidden; no API.
 - **Ask:** a rail item with no page of its own yet; off in prod.
