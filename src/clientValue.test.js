@@ -155,7 +155,7 @@ test("Shana: medium on her own, but she works for Matthias Barker (VIP), so the 
   assert.equal(l.value.level, "very_high");
   const line = cardLine(a);
   assert.match(line, /^⚠️ \*Check before replying:\* 🟡 medium value: \$5\.7k spent \(\$4\.7k membership\.io \+ \$1k TME\), over \$4k · since \w{3} 2019 \(~\$\d+ a year\) · TME buyer · Legacy Business monthly \(true legacy, unmetered hours\), \$79\/mo · works for \*Matthias Barker \(VIP\)\*, very high value \(\$12k spent, over \$11k\) \(the canvas lists them as VA; their ticket from 2026-10-01 <https:\/\/app\.hubspot\.com\/contacts\/23365482\/record\/0-5\/48996840070\|Matthais Barker Hub Question>\)/);
-  assert.match(promptBlock(a), /Why this level: \$5,676 spent \(\$4,676 membership\.io \+ \$1,000 TME\), over \$4k, over 7\.2 years\. Indicators: TME buyer\./);
+  assert.match(promptBlock(a), /Why this level: \$5,676 spent \(\$4,676 membership\.io \+ \$1,000 TME\), over \$4k, over 7\.\d years\. Indicators: TME buyer\./); // tenure counts to today, so not an exact figure
   assert.match(promptBlock(a), /Their own value: MEDIUM VALUE/);
   assert.match(promptBlock(a), /WORKS FOR Matthias Barker \(VIP\): the canvas lists them as VA/);
 });
