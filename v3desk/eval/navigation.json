@@ -1,260 +1,45 @@
 [
- {
-  "q": "Where do I turn on a community for my hub?",
-  "topic": "add community to hub",
-  "v2": "Where do I find the option to add a community to my hub?",
-  "expect": []
- },
- {
-  "q": "How do I make some pages and community spaces visible only to members in a certain segment?",
-  "topic": "segment page access",
-  "v2": "How do I make certain pages and community spaces available to only specific member segments?",
-  "expect": []
- },
- {
-  "q": "How do I change the welcome message members see in my hub?",
-  "topic": "change welcome message",
-  "v2": "How do I change the welcome message in my hubs?",
-  "expect": []
- },
- {
-  "q": "Can I get notified when members post or comment in a community space?",
-  "topic": "chat notifications",
-  "v2": "Is there a way to get notified when members post or comment in chat spaces?",
-  "expect": []
- },
- {
-  "q": "How do I remove the free tier, or limit what free members can see?",
-  "topic": "pricing tiers, free option",
-  "v2": "How do I remove the free tier option or limit what free members can see on my hub?",
-  "expect": []
- },
- {
-  "q": "How do I stop members from downloading my videos?",
-  "topic": "video download protection",
-  "v2": "How do I disable the download ability for videos so members cannot download or share them?",
-  "expect": []
- },
- {
-  "q": "Where can I see how many videos and how many hours of video my account is storing?",
-  "topic": "video storage metrics",
-  "v2": "Where can I find the total number of videos and total hours of video stored in my account?",
-  "expect": []
- },
- {
-  "q": "How do I add a tracking snippet to the page buyers land on after paying, or send them somewhere after checkout?",
-  "topic": "tracking pixel post-purchase",
-  "v2": "How do I add a tracking snippet or custom code to the post-purchase confirmation page or redirect buyers after payment?",
-  "expect": []
- },
- {
-  "q": "How do I take an old price off the sign-up page for new members but keep existing members on it?",
-  "topic": "pricing segments multiple tiers",
-  "v2": "How do I remove an old pricing tier from the registration page for new members while keeping the original price active for existing members in a different segment?",
-  "expect": []
- },
- {
-  "q": "How do I test that Stripe payments work on my hub?",
-  "topic": "stripe payment testing",
-  "v2": "How can I test my Stripe connection to confirm that payments are processing correctly on my membership hub?",
-  "expect": []
- },
- {
-  "q": "How do I move a lesson from one playlist to another?",
-  "topic": "content playlist management",
-  "v2": "How do I move a piece of content from one playlist to another to consolidate playlists?",
-  "expect": []
- },
- {
-  "q": "How do I let members comment on posts but not create new posts in a space?",
-  "topic": "member post permissions",
-  "v2": "How do I allow members to comment on posts but prevent them from creating new posts in the community?",
-  "expect": []
- },
- {
-  "q": "How do I stop people with the hub link from signing up without paying?",
-  "topic": "hub access control",
-  "v2": "How do we prevent anyone with the hub link from creating an account and signing up without paying?",
-  "expect": []
- },
- {
-  "q": "Can I set up an automatic welcome email sequence when someone joins my hub?",
-  "topic": "welcome email sequence",
-  "v2": "Is there a way to set up an automatic welcome email sequence that sends when someone signs up for the hub?",
-  "expect": []
- },
- {
-  "q": "How do I download all members' answers to the attributes (onboarding questions) I set up?",
-  "topic": "member attributes export",
-  "v2": "How do we download all member answers to attributes we set up on the hub?",
-  "expect": []
- },
- {
-  "q": "How do I see all the community posts one member has made?",
-  "topic": "community posts filtering",
-  "v2": "How do we sort or filter community posts by member so we can see what each member has posted?",
-  "expect": []
- },
- {
-  "q": "When I remove a member from my hub, how do I make sure their subscription stops billing?",
-  "topic": "stop recurring payments",
-  "v2": "How do we stop recurring payments in Stripe when removing a member from the hub?",
-  "expect": []
- },
- {
-  "q": "How do I add a recurring weekly call or event for members?",
-  "topic": "recurring calls or events",
-  "v2": "How do we add recurring calls or events to the community that happen weekly, bi-weekly, or monthly?",
-  "expect": []
- },
- {
-  "q": "How does a member cancel their own subscription?",
-  "topic": "member cancel subscription",
-  "v2": "How does a member cancel their own subscription?",
-  "expect": []
- },
- {
-  "q": "Where can I find templates to redesign my hub?",
-  "topic": "hub templates",
-  "v2": "Where can we find templates to redesign our hub?",
-  "expect": []
- },
- {
-  "q": "How do I delete videos to free up storage?",
-  "topic": "video storage, file deletion",
-  "v2": "How do I properly delete video files to free up upload hours?",
-  "expect": []
- },
- {
-  "q": "How do I create an API key?",
-  "topic": "API key generation",
-  "v2": "Where do I find the Authenticate option to create an API key?",
-  "expect": []
- },
- {
-  "q": "How do I transfer ownership of my account to someone else on my team?",
-  "topic": "account owner transfer",
-  "v2": "How do I change the account owner to a different administrator?",
-  "expect": []
- },
- {
-  "q": "How do I replace a video without breaking where it's used?",
-  "topic": "video replacement, storage",
-  "v2": "How do I replace an existing video without it counting as an additional upload against my storage?",
-  "expect": []
- },
- {
-  "q": "How do I set the reply-to address so members can reply to my hub's emails?",
-  "topic": "member email communication, email setup",
-  "v2": "How do I set up email forwarding so member replies to automated welcome emails reach my inbox?",
-  "expect": []
- },
- {
-  "q": "How do I delete a hub and start over?",
-  "topic": "hub deletion and recreation",
-  "v2": "How do I delete a hub and start over from scratch?",
-  "expect": []
- },
- {
-  "q": "How do I make existing members go through onboarding again to answer new questions?",
-  "topic": "re-trigger onboarding",
-  "v2": "How do I re-trigger the onboarding stage for members to collect new data?",
-  "expect": []
- },
- {
-  "q": "How do I hide a lesson from members but keep the video in my library?",
-  "topic": "hide videos from frontend",
-  "v2": "How do I remove videos from the front end so members can't see them but keep them in the library?",
-  "expect": []
- },
- {
-  "q": "How do I export member activity, like what they watched and when they last logged in?",
-  "topic": "export member activity data",
-  "v2": "How do I download all member activity data including what they've watched, how long they've been in the hub, and whether they're active?",
-  "expect": []
- },
- {
-  "q": "How do I add a new video to an existing hub?",
-  "topic": "add video to hub",
-  "v2": "How do I add a new video to an existing hub?",
-  "expect": []
- },
- {
-  "q": "Can I add a PDF or a link to a playlist, or only videos?",
-  "topic": "add non-video content to playlist",
-  "v2": "Can I add URLs or PDFs to a playlist or is it videos only?",
-  "expect": []
- },
- {
-  "q": "How do I reorder the menu items in my hub's navigation?",
-  "topic": "menu rearrange",
-  "v2": "Where do I find the screen to rename and rearrange menu items on my hub?",
-  "expect": []
- },
- {
-  "q": "How do I get an embed code to put one of my videos on my own website?",
-  "topic": "iframe embed code",
-  "v2": "Where do I find the iframe code to embed a video on my WordPress replay page?",
-  "expect": []
- },
- {
-  "q": "How do I move a playlist to another hub?",
-  "topic": "move playlist between hubs",
-  "v2": "How do I move a playlist from one hub to another without converting it to a universal playlist?",
-  "expect": []
- },
- {
-  "q": "How do I give one member free, permanent access to a paid membership?",
-  "topic": "add free member access",
-  "v2": "How do I give a person permanent free access to my paid membership?",
-  "expect": []
- },
- {
-  "q": "How do I remove the sign-up link from my hub's login page?",
-  "topic": "login page signup text",
-  "v2": "How do I remove or hide the signup option text from the login page?",
-  "expect": []
- },
- {
-  "q": "How do I add a Facebook (Meta) pixel to track sales?",
-  "topic": "Facebook Meta pixel setup",
-  "v2": "How do I set up a Facebook or Meta ads pixel on my membership site to track sales and conversions?",
-  "expect": []
- },
- {
-  "q": "How do I make member emails come from my hub's name instead of Membership.io?",
-  "topic": "password email sender branding",
-  "v2": "How do I make password setup emails appear to come from my hub name instead of Membership.io?",
-  "expect": []
- },
- {
-  "q": "How do I release course modules one at a time (drip)?",
-  "topic": "course module release",
-  "v2": "How do I set up my course to release modules one at a time?",
-  "expect": []
- },
- {
-  "q": "How do I share a secret or discounted price that isn't shown on the sign-up page?",
-  "topic": "secret price link",
-  "v2": "How do I share a secret or discounted price with someone without displaying it publicly on the registration page?",
-  "expect": []
- },
- {
-  "q": "How do I give new members their first six months free with a coupon?",
-  "topic": "coupon code promo",
-  "v2": "How do I set up a registration with a coupon code to give the first six months free?",
-  "expect": []
- },
- {
-  "q": "Where do I change the welcome video on my hub's home page?",
-  "topic": "welcome video",
-  "v2": "Where do I go to change the welcome video in my hub?",
-  "expect": []
- },
- {
-  "q": "How do I move a member from a paid plan to free access?",
-  "topic": "move member plan",
-  "v2": "How do I remove someone from a specific payment plan and move them to the free plan?",
-  "expect": []
- }
+  { "q": "Where do I turn on a community for my hub?", "topic": "add community to hub", "v2": "Where do I find the option to add a community to my hub?", "expect": ["Settings → Basics → Hub sections → Discussions", "Community → New space", "does not say there is no switch"] },
+  { "q": "How do I make some pages and community spaces visible only to members in a certain segment?", "topic": "segment page access", "v2": "How do I make certain pages and community spaces available to only specific member segments?", "expect": ["Pages → ••• → Settings → Visible to → Segment", "Edit space → Who can open it → One segment", "does not say pages lack a segment option"] },
+  { "q": "How do I change the welcome message members see in my hub?", "topic": "change welcome message", "v2": "How do I change the welcome message in my hubs?", "expect": ["Pages → Onboarding → Edit page", "mentions homepage or welcome email as the other meaning"] },
+  { "q": "Can I get notified when members post or comment in a community space?", "topic": "chat notifications", "v2": "Is there a way to get notified when members post or comment in chat spaces?", "expect": ["Settings → Notifications → Space Notifications → All posts", "Home → Activity → Posted", "does not say member preferences are API-only"] },
+  { "q": "How do I remove the free tier, or limit what free members can see?", "topic": "pricing tiers, free option", "v2": "How do I remove the free tier option or limit what free members can see on my hub?", "expect": ["Settings → Sign-up → Registration", "Who can access → Specific people → Add rule → Product", "no 'paid' privacy label"] },
+  { "q": "How do I stop members from downloading my videos?", "topic": "video download protection", "v2": "How do I disable the download ability for videos so members cannot download or share them?", "expect": ["says no download-block setting exists", "Attachments are opt-in downloads"] },
+  { "q": "Where can I see how many videos and how many hours of video my account is storing?", "topic": "video storage metrics", "v2": "Where can I find the total number of videos and total hours of video stored in my account?", "expect": ["no storage or hours total in the admin"] },
+  { "q": "How do I add a tracking snippet to the page buyers land on after paying, or send them somewhere after checkout?", "topic": "tracking pixel post-purchase", "v2": "How do I add a tracking snippet or custom code to the post-purchase confirmation page or redirect buyers after payment?", "expect": ["no post-purchase redirect or snippet in prod", "Tracking & footer → Google Tag Manager"] },
+  { "q": "How do I take an old price off the sign-up page for new members but keep existing members on it?", "topic": "pricing segments multiple tiers", "v2": "How do I remove an old pricing tier from the registration page for new members while keeping the original price active for existing members in a different segment?", "expect": ["per-price ••• → Hide from this hub or Deactivate", "existing subscribers keep it", "does not say it is API-only"] },
+  { "q": "How do I test that Stripe payments work on my hub?", "topic": "stripe payment testing", "v2": "How can I test my Stripe connection to confirm that payments are processing correctly on my membership hub?", "expect": ["no admin test mode", "Payment accounts status", "MCP start_test_checkout or purchase then Refund"] },
+  { "q": "How do I move a lesson from one playlist to another?", "topic": "content playlist management", "v2": "How do I move a piece of content from one playlist to another to consolidate playlists?", "expect": ["Add to playlist on the lesson row", "Remove from playlist", "no single Move action"] },
+  { "q": "How do I let members comment on posts but not create new posts in a space?", "topic": "member post permissions", "v2": "How do I allow members to comment on posts but prevent them from creating new posts in the community?", "expect": ["Who posts → Admins only", "members can still reply"] },
+  { "q": "How do I stop people with the hub link from signing up without paying?", "topic": "hub access control", "v2": "How do we prevent anyone with the hub link from creating an account and signing up without paying?", "expect": ["Settings → Sign-up → Registration off", "paid links still sell"] },
+  { "q": "Can I set up an automatic welcome email sequence when someone joins my hub?", "topic": "welcome email sequence", "v2": "Is there a way to set up an automatic welcome email sequence that sends when someone signs up for the hub?", "expect": ["Automations → New automation → Welcome new members", "Email → Sequences for a multi-email series", "Turn on"] },
+  { "q": "How do I download all members' answers to the attributes (onboarding questions) I set up?", "topic": "member attributes export", "v2": "How do we download all member answers to attributes we set up on the hub?", "expect": ["no bulk attribute export", "export fields exclude attributes", "per-member view path"] },
+  { "q": "How do I see all the community posts one member has made?", "topic": "community posts filtering", "v2": "How do we sort or filter community posts by member so we can see what each member has posted?", "expect": ["Home → Activity → Posted", "filter by typing the member's name", "no full history"] },
+  { "q": "When I remove a member from my hub, how do I make sure their subscription stops billing?", "topic": "stop recurring payments", "v2": "How do we stop recurring payments in Stripe when removing a member from the hub?", "expect": ["remove does not cancel", "Cancel at period end path", "full refund ends it immediately"] },
+  { "q": "How do I add a recurring weekly call or event for members?", "topic": "recurring calls or events", "v2": "How do we add recurring calls or events to the community that happen weekly, bi-weekly, or monthly?", "expect": ["no repeat option", "Events → New event per occurrence"] },
+  { "q": "How does a member cancel their own subscription?", "topic": "member cancel subscription", "v2": "How does a member cancel their own subscription?", "expect": ["Plan & Billing → Cancel subscription", "access until period end", "cancel is not done in the Stripe portal"] },
+  { "q": "Where can I find templates to redesign my hub?", "topic": "hub templates", "v2": "Where can we find templates to redesign our hub?", "expect": ["templates only for the first hub", "hub editor for redesign"] },
+  { "q": "How do I delete videos to free up storage?", "topic": "video storage, file deletion", "v2": "How do I properly delete video files to free up upload hours?", "expect": ["••• → Delete file", "bulk delete via the trash button", "owner only"] },
+  { "q": "How do I create an API key?", "topic": "API key generation", "v2": "Where do I find the Authenticate option to create an API key?", "expect": ["Developer tools → Create key", "secret shown once", "owner only"] },
+  { "q": "How do I transfer ownership of my account to someone else on my team?", "topic": "account owner transfer", "v2": "How do I change the account owner to a different administrator?", "expect": ["no team owner transfer", "hub Transfer ownership is per hub"] },
+  { "q": "How do I replace a video without breaking where it's used?", "topic": "video replacement, storage", "v2": "How do I replace an existing video without it counting as an additional upload against my storage?", "expect": ["Replace file", "keeps ID and links", "owner only"] },
+  { "q": "How do I set the reply-to address so members can reply to my hub's emails?", "topic": "member email communication, email setup", "v2": "How do I set up email forwarding so member replies to automated welcome emails reach my inbox?", "expect": ["Email → Sending → Reply-to email", "from address fixed"] },
+  { "q": "How do I delete a hub and start over?", "topic": "hub deletion and recreation", "v2": "How do I delete a hub and start over from scratch?", "expect": ["Settings → Delete hub", "Dashboard → New hub", "custom domain removed first"] },
+  { "q": "How do I make existing members go through onboarding again to answer new questions?", "topic": "re-trigger onboarding", "v2": "How do I re-trigger the onboarding stage for members to collect new data?", "expect": ["no re-onboarding", "a collection workaround"] },
+  { "q": "How do I hide a lesson from members but keep the video in my library?", "topic": "hide videos from frontend", "v2": "How do I remove videos from the front end so members can't see them but keep them in the library?", "expect": ["Unpublish or Hidden from the hub", "Library file unaffected"] },
+  { "q": "How do I export member activity, like what they watched and when they last logged in?", "topic": "export member activity data", "v2": "How do I download all member activity data including what they've watched, how long they've been in the hub, and whether they're active?", "expect": ["export has Last seen only", "History tab per member", "no watch-history export"] },
+  { "q": "How do I add a new video to an existing hub?", "topic": "add video to hub", "v2": "How do I add a new video to an existing hub?", "expect": ["Add content → Upload a file", "Add from the Library"] },
+  { "q": "Can I add a PDF or a link to a playlist, or only videos?", "topic": "add non-video content to playlist", "v2": "Can I add URLs or PDFs to a playlist or is it videos only?", "expect": ["PDF allowed", "no link item", "text lesson workaround"] },
+  { "q": "How do I reorder the menu items in my hub's navigation?", "topic": "menu rearrange", "v2": "Where do I find the screen to rename and rearrange menu items on my hub?", "expect": ["hub editor Navigation", "drag to reorder", "not on admin Pages"] },
+  { "q": "How do I get an embed code to put one of my videos on my own website?", "topic": "iframe embed code", "v2": "Where do I find the iframe code to embed a video on my WordPress replay page?", "expect": ["no embed code", "Copy link on a Public file"] },
+  { "q": "How do I move a playlist to another hub?", "topic": "move playlist between hubs", "v2": "How do I move a playlist from one hub to another without converting it to a universal playlist?", "expect": ["Available in", "From your Library"] },
+  { "q": "How do I give one member free, permanent access to a paid membership?", "topic": "add free member access", "v2": "How do I give a person permanent free access to my paid membership?", "expect": ["Free access → Give", "For good"] },
+  { "q": "How do I remove the sign-up link from my hub's login page?", "topic": "login page signup text", "v2": "How do I remove or hide the signup option text from the login page?", "expect": ["Registration off", "no separate login-link toggle"] },
+  { "q": "How do I add a Facebook (Meta) pixel to track sales?", "topic": "Facebook Meta pixel setup", "v2": "How do I set up a Facebook or Meta ads pixel on my membership site to track sales and conversions?", "expect": ["Tracking & footer → Google Tag Manager", "pixel loaded inside GTM"] },
+  { "q": "How do I make member emails come from my hub's name instead of Membership.io?", "topic": "password email sender branding", "v2": "How do I make password setup emails appear to come from my hub name instead of Membership.io?", "expect": ["From name", "address can't change"] },
+  { "q": "How do I release course modules one at a time (drip)?", "topic": "course module release", "v2": "How do I set up my course to release modules one at a time?", "expect": ["Who can access → Specific people → Add rule", "On a date or Days after buying", "does not say API-only"] },
+  { "q": "How do I share a secret or discounted price that isn't shown on the sign-up page?", "topic": "secret price link", "v2": "How do I share a secret or discounted price with someone without displaying it publicly on the registration page?", "expect": ["Hide from this hub → Link only", "share the direct price link", "does not say API-only"] },
+  { "q": "How do I give new members their first six months free with a coupon?", "topic": "coupon code promo", "v2": "How do I set up a registration with a coupon code to give the first six months free?", "expect": ["coupons have no duration", "Free trial and Trial days on a price"] },
+  { "q": "Where do I change the welcome video on my hub's home page?", "topic": "welcome video", "v2": "Where do I go to change the welcome video in my hub?", "expect": ["Edit page in the hub editor", "Video element Source"] },
+  { "q": "How do I move a member from a paid plan to free access?", "topic": "move member plan", "v2": "How do I remove someone from a specific payment plan and move them to the free plan?", "expect": ["Free access → Give", "Cancel at period end", "two separate steps"] }
 ]
