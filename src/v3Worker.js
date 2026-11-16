@@ -20,6 +20,18 @@ function feedbackBlock(rootTs) {
   };
 }
 
+// The model sometimes narrates its own checks before the bold answer line ("Pulled what I need,
+// composing the answer now."), despite v3desk/CLAUDE.md rule 1. Drop up to 3 short plain lines
+// that come before the first bold line; anything else is left as it is.
+const BOLD_START = /^\s*(?:(?:✅|❌|🧪|🗓️|⚠️)\s*)?\*\*/u;
+function stripPreamble(text) {
+  const lines = String(text || "").split("\n");
+  const i = lines.findIndex((l) => BOLD_START.test(l));
+  if (i <= 0 || i > 3) return String(text || "");
+  if (lines.slice(0, i).some((l) => l.length > 300 || /^\s*(?:#|[-*•] |\d+\.|>)/.test(l))) return String(text || "");
+  return lines.slice(i).join("\n");
+}
+
 // The Coordinator's "both" run waits for this to compare V2 and V3 (src/router.js).
 function saveAnswer(store, rootTs, row) {
   try { store.setMeta(`v3answer:${rootTs}`, JSON.stringify(row)); } catch (e) { log(`could not store answer: ${e.message}`); }
@@ -65,7 +77,7 @@ async function runV3({ channel, rootTs, prompt, statusTs = null, resume = null, 
     if (sessionId) {
       try { store.setMeta(sessionKey(rootTs), sessionId); } catch (e) { log(`could not store session: ${e.message}`); }
     }
-    const body = (staleNote(knowledgeAgeDays(knowledgeDir, now())) + slackifyLinks(String(answer || "")).trim()).slice(0, 11500);
+    const body = (staleNote(knowledgeAgeDays(knowledgeDir, now())) + slackifyLinks(stripPreamble(answer)).trim()).slice(0, 11500);
     await slack.post({ thread_ts: rootTs, text: body.slice(0, 2900), blocks: [{ type: "markdown", text: body }, feedbackBlock(rootTs)] });
     saveAnswer(store, rootTs, { at: now(), ok: true, text: body.slice(0, 8000) });
     if (statusTs) await slack.update({ ts: statusTs, text: timedOut ? `⏱️ Timed out after ${secs()}s, partial answer below` : `✅ Answered in ${secs()}s` }).catch(() => {});
@@ -114,4 +126,4 @@ async function main() {
 
 if (require.main === module) main().catch((e) => { log("worker error:", e.message); process.exit(1); });
 
-module.exports = { runV3, feedbackBlock };
+module.exports = { runV3, feedbackBlock, stripPreamble };

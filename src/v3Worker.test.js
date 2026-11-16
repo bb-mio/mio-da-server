@@ -160,3 +160,24 @@ test("leaves the answer (or the failure) for the Coordinator's V2 vs V3 comparis
   await runV3({ channel: "C1", rootTs: "1.0", prompt: "q", deps: bad.deps });
   assert.deepStrictEqual(JSON.parse(bad.meta["v3answer:1.0"]).ok, false);
 });
+
+test("drops the model's narration before the bold answer line, and nothing else", () => {
+  const { stripPreamble } = require("./v3Worker");
+  assert.equal(stripPreamble("Pulled what I need, composing the answer now.\n\n**Use Price options.**\nThen…"), "**Use Price options.**\nThen…");
+  assert.equal(stripPreamble("Jira is current. No caveat needed.\n**✅ Live in prod: Account → Developer tools.**"), "**✅ Live in prod: Account → Developer tools.**");
+  assert.equal(stripPreamble("✅ **Live.** Steps"), "✅ **Live.** Steps");
+  // no bold line near the top, or real content before it: unchanged
+  const plain = "There is no admin screen for this.\nAsk support.";
+  assert.equal(stripPreamble(plain), plain);
+  const list = "- step one\n**Note:** x";
+  assert.equal(stripPreamble(list), list);
+  const far = "a\nb\nc\nd\n**late bold**";
+  assert.equal(stripPreamble(far), far);
+});
+
+test("the posted answer has the narration stripped", async (t) => {
+  const f = fakes(t, { answers: ["Found the exact answer in admin-guide.md line 159.\n\n**Content → Content → ••• → Add to playlist.**"] });
+  await runV3({ channel: "C1", rootTs: "1.0", prompt: "q", deps: f.deps });
+  assert.match(f.posts[0].blocks[0].text, /^\*\*Content → Content/m);
+  assert.ok(!f.posts[0].blocks[0].text.includes("Found the exact answer"));
+});

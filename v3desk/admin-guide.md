@@ -265,6 +265,7 @@ Sequence delivery was held in prod but is live again (admin-map 11-13): Activate
 ## Settings → Sign-up (`/hubs/{hubId}/settings/privacy`)
 - **What's here:** **Registration** (free self sign-up) and **Social sign-in** (shown only when the hub has sign-in providers).
 - **Free sign-up on or off:** **Settings** → **Sign-up** → **Registration**. Off makes joining invite-only, or purchase-only when the hub sells access.
+- **Remove the Sign Up link from the login page:** **Settings** → **Sign-up** → **Registration** off; the Sign Up page and its link drop out. There is no separate login-page toggle.
 - **Private hubs:** sign-up applies only once the hub is public; switch that in **Basics** → **Visibility**.
 - **Social sign-in:** **Sign-up** → **Social sign-in** → turn each provider on or off.
 
