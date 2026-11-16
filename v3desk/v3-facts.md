@@ -71,7 +71,7 @@ Sources are written in brackets:
 
 ### Podcast RSS ✅ live in prod
 
-- **Where:** Apps → Podcast → paste the feed link [PL 1.22.0, MIO-4937; code 10-27]. Prod check passed 13/13 [S 10-17].
+- **Where:** Apps → Podcast → paste the feed link [PL 1.22.0, MIO-4937 Merged 2026-11-16]. Merged to main, not confirmed live yet; check Apps → Podcast before trusting the old 13/13 prod check [S 10-17].
 - **How it syncs:** it checks for new episodes about hourly. More than 10 new episodes in one check pauses the feed; the sheet says they were held back, and you import the ones you want, then resume.
 - **Episode dates:** imported episodes keep the feed's publish date as the recorded date [MIO-5965, live 10-27].
 - **Known bug:** an mp3 without an ID3 tag doesn't play in Safari or on iPhone [MIO-5257].
