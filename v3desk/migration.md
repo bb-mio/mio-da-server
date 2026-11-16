@@ -37,4 +37,4 @@ Written for support, for "will X move over?" questions. Last reviewed: 2026-10-2
 - **Their own CSS tweaks need redoing** in V3.
 - **Their stats history stays in V2.**
 - **Members sign in by magic link** unless their password copy is switched on.
-- **Sequences (drip emails) can't be activated in V3 yet** (MIO-5018).
+- **Sequences (drip emails) can be activated in V3 again:** the delivery hold was lifted (MIO-5018, admin-map 11-13).

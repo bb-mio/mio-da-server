@@ -85,8 +85,8 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Audience attributes (custom fields) | Audience attributes (Grow+) | same | Contacts → Attributes (team); Hub → Members → Attributes per hub | [docs] |
 | Onboarding page and questions | Custom hub onboarding (Grow+) | same | Editable onboarding page with question steps; attributes set "Asked at signup" | MIO-5826 |
 | Page and content access levels | Page and section gating | same | Page Privacy (Members by default); content privacy public, members or paid | [docs] |
-| Paid content gating | Sections gated on Plans | moved | Paid privacy plus access rules; paid lessons locked to signed-out visitors | MIO-5589 |
-| Drip by date or days since joining | Sequential drip segments | partial | Access rules have a drip-date condition (API); migration keeps only date-registered and tag gates (gap scan 10-08) | MIO-3911 |
+| Paid content gating | Sections gated on Plans | moved | Content → playlist **•••** → **Who can access** → **Specific people** → **Add rule** → **Product** or **Segment**; pages: row **•••** → **Settings** → **Visible to** → **Segment**. The admin has no 'paid' option | MIO-5589 |
+| Drip by date or days since joining | Sequential drip segments | moved | Content → playlist **•••** → **Who can access** → **Specific people** → **Add rule** → **On a date** or **Days after buying** (or **Segment** → **Content completed in a hub**); **Schedule…** publishes on a date for everyone | MIO-3911 |
 | Private or public hub | Hub privacy setting | same | Hub → Settings → **Basics** → **Visibility** → **Private** or **Public** | [admin-guide] |
 | Free self-registration on/off | Hub registration (free sign-up) | moved | Hub → Settings → Sign-up, live since admin v1.35.0 (MIO-6176); previously only the API, CLI or MCP update_hub | MIO-6176 |
 | Terms of Service and Privacy Policy acceptance | Hub settings → TOS and Privacy Policy | same | Hub → Settings → Policies, live in prod since admin v1.35.0 (MIO-6176) | MIO-6176 |
@@ -154,7 +154,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Hub analytics | Hub analytics (page views, plays, watch time) | partial | Hub → Analytics: active members, engagement, email delivered, new members per week, Top lists (content, spaces, posts, commenters, posters, achievements) and a period menu; no plays or watch time | [admin-guide] |
 | Analytics history | V2 stats (Elasticsearch) | missing | Not migrated; it stays in V2 | [migration] |
 | Activity feed | Hub activity | moved | Hub → Home → **Activity** (**All**, **Joined**, **Posted**, **Paid**) | [admin-guide] |
-| CSV import and export | Audience import and export | partial | Contacts → **Import** → **Export** (everyone or one segment), or tick contacts → **Export**; there is no CSV import | [admin-guide] |
+| CSV import and export | Audience import and export | same | Contacts → **Import** → **Import contacts** (Upload, Match columns) or **Export** (everyone or one segment) | [admin-guide] |
 
 ## Domains, branding & SEO
 

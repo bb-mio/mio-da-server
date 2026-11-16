@@ -24,10 +24,11 @@ Sequence delivery was held in prod but is live again (admin-map 11-13): Activate
 - **Organize:** **New folder**; a file's **•••** → **Rename**, **Move to**, **Download**; a folder's **•••** → **New folder**, **Rename**, **Move to**, **Delete folder** (only an empty folder can be deleted).
 - **Replace a file and keep its links:** file **•••** → **Replace file** (owner only). It keeps the file's ID, folder and playlists.
 - **Delete a file:** file **•••** → **Delete file** (owner only); the dialog warns where it's used and offers **Delete anyway**.
-- **Bulk changes:** tick files → **Edit** → **Move to**, **Add to playlist**, **Change visibility** or **Download**; the bar also has **Add content tag**.
+- **Bulk changes:** tick files → **Edit** → **Move to**, **Add to playlist**, **Change visibility** or **Download**; the bar also has **Add content tag** and a trash button (**Delete N files**, owner only).
 - **Chapters, cards, transcripts:** click a file → **Chapters** (**Add chapter**), **Cards** (**Add card**, video only) or **Transcript** (edit and save; **•••** → **Version history**, **Download captions**).
 - **See where a file is used:** click a file → **Used in** lists the hubs and Library playlists that hold it.
 - **Bring in Zoom, podcast or Drive files:** Library → **Connections** → **+** (**Connect a source**) → pick the app; it opens the same sheet as **Apps**.
+- **Share a video outside the hub:** set the file to **Public** (tick it → **Edit** → **Change visibility**) → file **•••** → **Copy link** (a public watch page). There is no embed code, and the page can't be framed.
 
 ## Library playlists (`/library/playlists`)
 - **What's here:** **Playlists** with **All** and **Deleted** tabs and **New playlist**. Library playlists are team-wide lists of files that hubs can add.
@@ -50,9 +51,10 @@ Sequence delivery was held in prod but is live again (admin-map 11-13): Activate
 - **Tag or add to a hub in bulk:** tick contacts → **Add tag**, **Remove tag** or **Add to hub** (pick the hub). New tags: **Tags** → **New tag**.
 - **Contact menu:** row **•••** → **View contact**, **Copy email**, **Delete**.
 - **Restore a deleted contact:** **Filters** → **Deleted** → row **•••** → **Restore**. Their hub access does not come back.
-- **Export to CSV:** Contacts → **Import** → **Export** (everyone or one segment), or tick contacts → **Export**. There is no CSV import.
+- **Export to CSV:** Contacts → **Import** → **Export** (everyone or one segment), or tick contacts → **Export**.
 - **Build a segment:** **Segments** → **New segment** → rules on profile, hubs and plans, activity (**Completed content**, **Playlist progress**, **Logins**, **Achievement**) or tags.
 - **Custom fields:** **Attributes** → **New attribute**.
+- **Import contacts from a CSV:** Contacts → **Import** → **Import contacts** → **Upload** a UTF-8 .csv → **Match columns** → import. Past imports and exports are listed on the same tab [PL 787a3cba4].
 
 ## Apps (`/apps`)
 - **What's here:** **Your apps** (connected accounts with **On**, **Paused**, **Not syncing** or **Needs reconnecting**) and **Bring in content** (Zoom, Podcast, and Google Drive only when offered). Imported files land in the Library.
@@ -141,6 +143,7 @@ Sequence delivery was held in prod but is live again (admin-map 11-13): Activate
 - **Clear an alert:** Home → **Needs you** → **Mark as fixed** or **Dismiss**.
 - **Setup steps:** Home → **Get started** → **Create your first page** (opens Pages) or **Connect Stripe** / **Finish connecting Stripe** (opens Payments).
 - **Recent activity:** Home → **Activity** → **Joined**, **Posted** or **Paid** to filter.
+- **See one member's recent posts:** **Home** → **Activity** → **Posted** → start typing the member's name to filter. There is no full per-member post history in the admin.
 
 ## Content (`/hubs/{hubId}/content`)
 - **What's here:** tabs **Playlists** and **Content** (the hub's pieces), with search, **Filters** (**Status**, **Type**, **Placement**) and **New playlist** or **Add content**. A playlist or piece opens in a sheet.
@@ -153,6 +156,8 @@ Sequence delivery was held in prod but is live again (admin-map 11-13): Activate
 - **Downloads for members:** open the playlist or piece → **Attachments** → **Add attachment**.
 - **Playlist settings:** open the playlist → **Settings** → **Podcast feed**, **Access** (**Who can see it**), **Sharing** (**Web address**). **Edit thumbnail** is on its header.
 - **Remove or check live:** row **•••** → **Remove from hub** (playlists also have **Copy link**); the arrow on a published row is **Open in Preview**.
+- **Move a lesson to another playlist:** **Content** → **Content** → the lesson's **•••** → **Add to playlist** → pick it; then open the old playlist → the lesson's **•••** → **Remove from playlist**.
+- **Limit a playlist to paying or certain members (gating, drip):** playlist **•••** → **Who can access** → **Specific people** → **Add rule** → **Product** or **Segment**, **On a date** or **Days after buying** (drip), or a Segment matching **Content completed in a hub** (unlock after finishing). **Schedule…** publishes on a date for everyone [PL 787a3cba4].
 
 ## Pages (`/hubs/{hubId}/pages`)
 - **What's here:** tabs **All** and **Drafts**, **Filters** (**Visible to**, **Type**), **Recently deleted** and **New page**. Each row has **Edit page** and a **•••** menu.
@@ -160,7 +165,7 @@ Sequence delivery was held in prod but is live again (admin-map 11-13): Activate
 - **Edit a page's content:** Pages → the row's **Edit page** opens the hub editor signed in; also **Preview** → **Customize**, or `?edit=1` on the hub page. Needs the team owner or a team admin with a confirmed email.
 - **Publish:** row **•••** → **Publish**. **Drafts** lists pages with **Unpublished changes**; **Discard draft** throws the changes away.
 - **Preview before publishing:** row **•••** → **Open in Preview**; it also works for a page that has never been published.
-- **Who can see a page:** row **•••** → **Settings** → **Visible to** → **Everyone**, **Members** or **Nobody yet**.
+- **Who can see a page:** row **•••** → **Settings** → **Visible to** → **Everyone**, **Members**, **Segment** (pick one or more saved segments) or **Nobody yet**. A Segment page can't be the homepage.
 - **Homepage:** row **•••** → **Set as Homepage** (publish the page first).
 - **Address and search:** row **•••** → **Settings** → **Address**, **Search title**, **Search description**; **Parent page** sets where Back goes.
 - **Copy, rename, delete:** row **•••** → **Duplicate**, **Rename**, **Delete page**. Deleted pages wait 30 days in **Recently deleted** → **Restore**.
@@ -187,6 +192,8 @@ Sequence delivery was held in prod but is live again (admin-map 11-13): Activate
 - **Hide, reorder, delete:** space **•••** → **Hide from members** / **Show to members**, **Move up** / **Move down**, **Rename**, **Delete**.
 - **Turn Discussions or DMs off:** **Settings** → **Basics** → **Hub sections**.
 - **Reports and bans:** see **Members** → **Moderation**.
+- **Turn the community on for members:** **Settings** → **Basics** → **Hub sections** → **Discussions** (on by default), then **Community** → **New space**.
+- **Get told about new posts in a space:** the admin has no alert. In the hub (Dashboard → eye button **Open as members see it**) → account menu → **Settings** → **Notifications** → **Space Notifications** → the space → **All posts**. Admin side: **Home** → **Activity** → **Posted**.
 
 ## Events (`/hubs/{hubId}/events`)
 - **What's here:** tabs **Upcoming**, **Past**, **Cancelled**, a **Timeline**/**Calendar** switch, **Filters** and **New event**.
@@ -227,8 +234,12 @@ Sequence delivery was held in prod but is live again (admin-map 11-13): Activate
 - **Refund:** **Orders** → the order's **•••** → **Refund** → pick the **Payment**, full or **Part of it**, **Reason** → **Refund** / **Refund part**. A full refund ends their access.
 - **Cancel a subscription:** **Subscriptions** → row **•••** → **Cancel at period end** → **End at period end**. They keep access until then.
 - **Details:** order or subscription row **•••** → **View details**.
-- **Create a coupon:** **Coupons** → **New coupon** → **Code**, **Discount** (**% off** or **Amount off**), **Works on**, **Ends**, **Uses**, **First purchase only**, **Active** → **Create coupon**. There is no duration field.
+- **Create a coupon:** **Coupons** → **New coupon** → **Code**, **Discount** (**% off** or **Amount off**), **Apply in products**, **Limit uses**, **First purchase only**, **Ends on a date**, **Active** → **Create coupon**. There is no duration field (for "first months free" use a free trial on the price).
 - **Stop a coupon:** coupon row → **Turn off** (reversible).
+- **Take one price off the join page, keep its subscribers:** **Products** → open the product (or **•••** → **Edit prices and access**) → the price's **•••** (**Price options**) → **Hide from this hub** (status **Link only**, still sells by its direct link) or **Deactivate** (no new sales). Existing subscribers keep it.
+- **Secret or private price:** the same **Price options** → **Hide from this hub**; share the price's direct link. A discount can also be a coupon.
+- **First months free:** **Products** → open the product → **Add price** or **Edit price** → a recurring price → **Free trial** on → **Trial days** (e.g. 180). Coupons can't do this; they have no duration.
+- **Member cancels their own plan (hub side):** in the hub, account menu → **Settings** → **Plan & Billing** → **Cancel subscription** → **Cancel plan**; access lasts to the period end. **Manage billing** opens Stripe for the card. Admins can also cancel in **Members** → the member → **Access** or **Subscriptions** → **Cancel at period end**.
 
 ## Analytics (`/hubs/{hubId}/analytics`)
 - **What's here:** **Active members**, **Engagement**, **Email delivered · 24h**, **New members per week**, then **Top content**, **Top spaces**, **Top posts**, **Top commenters**, **Top posters**, **Top achievements**. Team owner or team admin only.
@@ -300,4 +311,4 @@ Sequence delivery was held in prod but is live again (admin-map 11-13): Activate
 - **Account → Text Mio:** only shown when the deployment sets `VITE_TEXT_AGENT_URL`; not verified for any prod team.
 - **Account → Billing details:** placeholder only ("Billing isn't in the API yet").
 - **Content pieces mode (featured files):** only on hubs where the backend sets `content_pieces_enabled`; not verified for any prod hub.
-- **No admin control at all:** contact CSV import, webhook event picking and test sends, disconnecting Stripe, warning or banning members.
+- **No admin control at all:** webhook event picking and test sends, disconnecting Stripe, warning or banning members.

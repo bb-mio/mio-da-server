@@ -31,7 +31,7 @@ Sources are written in brackets:
   - Text the agent: chat with the agent by text message from your phone, shown only when the deployment sets `VITE_TEXT_AGENT_URL` (not verified for any prod team) [admin-map 11-11]
   - [code 10-27]
 - **Hub Settings now has the new multi-section page in prod:** Basics, Sign-up, Domain, Email, Policies, Tracking & footer, Delete hub, turned on in admin v1.35.0 (`settingsV2`, MIO-6176) [PL 1.35.0, 10-27]. `docs/guides/admin-hub-settings.md` describes these screens, and they now match prod.
-- **No admin screen exists (API only, done by support or eng) for:** import from Stripe, contact CSV import, picking webhook events and sending test webhooks, and disconnecting Stripe. Warning and banning members happen in the hub, not the admin [PL 68cc8162f].
+- **No admin screen exists (API only, done by support or eng) for:** import from Stripe, picking webhook events and sending test webhooks, and disconnecting Stripe. Warning and banning members happen in the hub, not the admin. Contact CSV import now has a screen (Contacts → **Import**) [PL 787a3cba4].
 - **Behind switches that are OFF in prod (don't promise them):** hub Forms on the Email page (`emailForms`), Email → Broadcasts (`emailBroadcasts`), contact form history (`contactFormRecord`), the Payments → Checkouts tab (hidden; no backend yet), Notifications → Preferences (hidden) and a new **Ask** rail item with no page yet [PL 1.29.0 to 1.32.0, MIO-5737; code 10-27; admin-map 11-14].
 - **Admin sign-up:** public sign-up is closed unless switched on (`VITE_SIGNUP_ENABLED`, MIO-5684, PL 1.25.1). Creators get accounts from us; check https://app.member.dev/register before saying otherwise. Google sign-in is hidden on the admin login page [PL 1.26.0].
 - **Admin status:** an "alpha preview". Know these limits [S 10-22 scrum].
@@ -143,7 +143,7 @@ Sources are written in brackets:
 - **Coupons:**
   - They exist under the hub's Payments, and the screen is cramped on phones [MIO-5805].
   - They moved to Stripe promotion codes [MIO-5236, Done 2026-10-28]: Stripe checks the code at checkout. They're created in the admin, never in Stripe. The admin's **New coupon** form has no duration field (Code, Discount, Works on, Ends, Uses, First purchase only) [PL 68cc8162f].
-- **Products:** Payments → Products now shows each product as **Active** or **Inactive** (replacing On sale/Off sale), and the product dialog no longer has a separate "Show on this hub" switch [PL 1.39.0].
+- **Products:** Payments → Products shows each product as **Active** or **Inactive** [PL 1.39.0]. Each price has its own **•••** (**Price options**): **Hide from this hub** makes it **Link only** (off the join page, still sells by its direct link) and **Deactivate** stops new sales; buyers keep access [PL 787a3cba4].
 - **✅ Live in prod:** one-time plan purchases now open a buyer checkout page on Stripe Elements instead of redirecting to Stripe hosted checkout [HUB v0.148.0]. Subscriptions still redirect to Stripe hosted checkout. The rest of the embedded "Checkouts" system [MIO-5691/5692/5693] stays dev only; the Payments → Checkouts tab is now hidden instead of showing an error, since the backend doesn't serve checkouts yet [PL 1.39.0, MIO-6452].
 - **Known bugs:**
   - Two open checkout tabs can both be paid [MIO-5260].

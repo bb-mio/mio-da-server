@@ -10,7 +10,7 @@ const path = require("path");
 const { V3_DIR, V3_CLAUDE_ARGS, V3_ENV_ALLOW } = require("./v3Prompt");
 const { commitNotes } = require("./v3Drafts");
 
-const FILES = ["v3-facts.md", "known-gaps.md", "parity.md", "admin-guide.md"]; // a missing file is skipped
+const FILES = ["v3-facts.md", "known-gaps.md", "parity.md", "admin-guide.md", "migration.md"]; // a missing file is skipped
 const STATE = () => process.env.V3_CURATE_STATE || path.join(__dirname, "..", "data", "v3-curate-state.json");
 const MAX_OPS = 20, MAX_DELETES = 6, MAX_INSERT_LINES = 8, MAX_LINE = 800, GIVE_UP_AFTER = 3;
 
