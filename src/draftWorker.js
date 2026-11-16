@@ -74,7 +74,7 @@ const log = (...a) => console.log(new Date().toISOString(), "[draft-worker]", ..
     try {
       const cv = require("./clientValue");
       const a = await Promise.race([
-        cv.assess(ticket.senderEmail.trim(), { ticket, log }),
+        cv.assess(ticket.senderEmail.trim(), { ticket, log, stripeBudgetMs: Number(process.env.STRIPE_BUDGET_RUN_MS || 40000) }),
         // A run takes minutes, so the note can wait longer than the card (20 s timed out twice on 2026-11-06).
         new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timed out")), Number(process.env.CLIENT_VALUE_NOTE_TIMEOUT_MS || 60000)); }),
       ]);

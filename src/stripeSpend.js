@@ -7,19 +7,29 @@
 // Chargebee's own Stripe gateway, never these two accounts (checked 2026-11-11), so nothing here
 // repeats Chargebee money.
 //
-// Counted: customers on their emails (the one they wrote from and their HubSpot contact's others), the
-// HubSpot contact's Stripe customer id (it points at North Results), every other customer charged on
-// the same card, an email they paid as on their own charges, and those emails in the other account.
+// Counted: every customer on their emails, duplicate profiles included (Brandon, 2026-11-16: "combine
+// the TME Net Spend from a Stripe profile (even if there are duplicates, include those)"; Janice
+// Anderson has two TME profiles on one email; customer search ignores capitalisation), the HubSpot
+// contact's Stripe customer id (it points at North Results), every other customer charged on the same
+// card, an email they paid as on their own charges, and those emails in the other account.
 // A card used by STRIPE_SHARED_CARD_EMAILS (4) or more emails is a shared card (a VA or agency paying
 // for several clients): listed, never counted. A customer with only the same name counts when the same
 // card (last 4 + expiry) or phone confirms it; otherwise it's listed as possible (Brandon: "Show as
 // possible, match by chargebee customer id, etc.").
+//
+// Speed (2026-11-16): on a congested network each Stripe call took 3-5 s and the one-at-a-time lookup
+// took 30 s, so the 10 s budget cut it off and the card showed a low total without saying so. Calls now
+// run in parallel (STRIPE_CONCURRENCY per account), their own profiles first, and whatever the budget
+// (budgetMs, STRIPE_BUDGET_MS) cut off is listed in `partial`, so the card can say the total may be low.
 const VERSION = "2024-06-20"; // search needs a newer API version than either account's default
 const sharedAt = () => Number(process.env.STRIPE_SHARED_CARD_EMAILS || 4);
+const budgetDefault = () => Number(process.env.STRIPE_BUDGET_MS || 12000);
+const perAccount = () => Number(process.env.STRIPE_CONCURRENCY || 6);
 const lc = (s) => String(s || "").trim().toLowerCase();
 const isEmail = (s) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s);
 const digits = (p) => String(p || "").replace(/\D/g, "").slice(-10);
 const quote = (s) => String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+const OUT_OF_TIME = "Stripe: out of time, totals are partial";
 
 function accountsFrom(env = process.env) {
   return [
@@ -33,10 +43,18 @@ function accountsFrom(env = process.env) {
 function makeApi({ fetchImpl = fetch, timeoutMs = 8000, deadline = null } = {}) {
   return async function api(acct, path) {
     for (let i = 0; i < 4; i++) {
-      if (deadline && Date.now() > deadline) throw new Error("Stripe: out of time, totals are partial");
-      const r = await fetchImpl(`https://api.stripe.com/v1/${path}`, {
-        headers: { Authorization: `Bearer ${acct.token}`, "Stripe-Version": VERSION }, signal: AbortSignal.timeout(timeoutMs),
-      });
+      if (deadline && Date.now() > deadline) throw new Error(OUT_OF_TIME);
+      let r;
+      try {
+        r = await fetchImpl(`https://api.stripe.com/v1/${path}`, {
+          headers: { Authorization: `Bearer ${acct.token}`, "Stripe-Version": VERSION }, signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch (e) {
+        // Node's network errors can have an empty message: name the code. One retry, unless it timed out.
+        const timedOut = e && (e.name === "TimeoutError" || e.name === "AbortError");
+        if (!timedOut && i === 0) continue;
+        throw new Error(`${acct.label} Stripe: ${timedOut ? "timed out" : (e && ((e.cause && e.cause.code) || e.code || e.message)) || "network error"}`);
+      }
       if (r.status === 429) { await new Promise((res) => setTimeout(res, 700 * (i + 1))); continue; }
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw Object.assign(new Error(`${acct.label} Stripe ${r.status}: ${(j.error && j.error.message) || ""}`.slice(0, 160)), { status: r.status });
@@ -46,11 +64,27 @@ function makeApi({ fetchImpl = fetch, timeoutMs = 8000, deadline = null } = {}) 
   };
 }
 
+// At most n calls in flight; the rest wait their turn.
+function limiter(n) {
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    if (active >= n || !queue.length) return;
+    active++;
+    const { fn, res, rej } = queue.shift();
+    Promise.resolve().then(fn).then(res, rej).finally(() => { active--; next(); });
+  };
+  return (fn) => new Promise((res, rej) => { queue.push({ fn, res, rej }); next(); });
+}
+// A promise started now and awaited later: mark it handled so an early failure isn't an unhandled
+// rejection (the await still throws).
+const early = (p) => { p.catch(() => {}); return p; };
+
 // Pure: what charges paid (succeeded, minus refunds), in USD.
 function netPaid(charges) {
   let cents = 0, n = 0, firstAt = null, lastAt = null, otherCurrency = 0;
   for (const c of charges || []) {
-    if (c.status !== "succeeded" || c.paid === false) continue;
+    if (!c || c.status !== "succeeded" || c.paid === false) continue;
     if (lc(c.currency || "usd") !== "usd") { otherCurrency++; continue; }
     cents += (c.amount || 0) - (c.amount_refunded || 0);
     n++;
@@ -72,110 +106,133 @@ function cardsOf(charges) {
 // Emails on their own charges that aren't theirs (the payer typed another one at checkout).
 function payerEmails(charges, own) {
   const s = new Set();
-  for (const c of charges || []) for (const e of [c.billing_details && c.billing_details.email, c.receipt_email].map(lc)) if (isEmail(e) && !own.has(e)) s.add(e);
+  for (const c of charges || []) for (const e of [c && c.billing_details && c.billing_details.email, c && c.receipt_email].map(lc)) if (isEmail(e) && !own.has(e)) s.add(e);
   return [...s];
 }
 const sameCard = (a, b) => !!(a && b && a.last4 && a.last4 === b.last4 && a.exp === b.exp);
 
-async function stripeSpend({ emails = [], stripeCustomerIds = [], names = [], phones = [], accounts = accountsFrom(), api = makeApi({ deadline: Date.now() + 10000 }) } = {}) {
+async function stripeSpend({ emails = [], stripeCustomerIds = [], names = [], phones = [], accounts = accountsFrom(), budgetMs = budgetDefault(), api = makeApi({ deadline: Date.now() + budgetMs }) } = {}) {
   const seeds = new Map();
   emails.map(lc).forEach((e, i) => { if (isEmail(e) && !seeds.has(e)) seeds.set(e, i === 0 ? "the email they wrote from" : "their HubSpot contact's other email"); });
-  const out = { accounts: [], paid: 0, firstAt: null, linked: [], shared: [], possible: [], emails: [], cards: [], phones: [], subscriptions: [], errors: [] };
-  const per = [];
+  const out = { accounts: [], paid: 0, firstAt: null, linked: [], shared: [], possible: [], emails: [], cards: [], phones: [], subscriptions: [], errors: [], partial: [] };
+  const per = accounts.map((acct) => {
+    const lim = limiter(perAccount());
+    return { acct, customers: new Map(), subs: 0, call: (path) => lim(() => api(acct, path)) };
+  });
 
-  const chargesOf = async (acct, id) => {
+  // A step that fails (out of time, an API error) is recorded and the rest carry on.
+  const step = async (st, what, fn) => {
+    try { await fn(); } catch (e) {
+      const msg = (e && e.message) || String(e);
+      if (!out.errors.includes(msg)) out.errors.push(msg);
+      const label = `${st.acct.label} ${what}`;
+      if (!out.partial.includes(label)) out.partial.push(label);
+    }
+  };
+  const chargesOf = async (st, id) => {
     let rows = [], after;
     for (let p = 0; p < 3; p++) {
-      const j = await api(acct, `charges?customer=${encodeURIComponent(id)}&limit=100${after ? `&starting_after=${after}` : ""}`);
+      const j = await st.call(`charges?customer=${encodeURIComponent(id)}&limit=100${after ? `&starting_after=${after}` : ""}`);
       rows = rows.concat(j.data || []);
       if (!j.has_more || !rows.length) break;
       after = rows[rows.length - 1].id;
     }
     return rows;
   };
-  const byEmail = async (acct, e) => (await api(acct, `customers/search?limit=50&query=${encodeURIComponent(`email:'${quote(e)}'`)}`)).data || [];
-  const add = async (st, c, reason) => {
-    if (!c || !c.id || c.deleted || st.customers.has(c.id)) return;
-    const rec = { id: c.id, email: lc(c.email), name: c.name || "", phone: digits(c.phone), reason, charges: [] };
+  const byEmail = async (st, e) => (await st.call(`customers/search?limit=50&query=${encodeURIComponent(`email:'${quote(e)}'`)}`)).data || [];
+  // Register a customer once (the first reason wins), then fetch what it paid and, in TME, its
+  // subscriptions (every status: Brandon, 2026-11-12, "Stripe for The Membership Experience will be
+  // your source of truth for active subscriptions").
+  const register = (st, c, reason, charges = null) => {
+    if (!c || !c.id || c.deleted || st.customers.has(c.id)) return null;
+    const rec = { id: c.id, email: lc(c.email), name: c.name || "", phone: digits(c.phone), reason, charges: charges || [], fetch: !charges };
     st.customers.set(c.id, rec);
-    rec.charges = await chargesOf(st.acct, c.id);
+    return rec;
   };
-  const soft = async (fn) => { try { await fn(); } catch (e) { if (!out.errors.includes(e.message)) out.errors.push(e.message); } };
+  const fill = (st, rec) => Promise.all([
+    rec.fetch ? step(st, "payments", async () => { rec.charges = await chargesOf(st, rec.id); }) : null,
+    st.acct.key === "tme" && st.subs++ < 8 ? step(st, "subscriptions", async () => {
+      const j = await st.call(`subscriptions?customer=${encodeURIComponent(rec.id)}&status=all&limit=20&expand[]=data.plan.product`);
+      for (const x of j.data || []) {
+        const plan = x.plan || {};
+        out.subscriptions.push({ account: st.acct.label, email: rec.email, product: (plan.product && plan.product.name) || "subscription", interval: plan.interval || null,
+          amount: plan.amount != null ? plan.amount / 100 : null, status: x.status, since: (x.start_date || x.created || 0) * 1000 || null, endedAt: (x.ended_at || x.canceled_at || 0) * 1000 || null });
+      }
+    }) : null,
+  ]);
+  const fillAll = (st, recs) => Promise.all(recs.filter(Boolean).map((r) => fill(st, r)));
 
-  // 1-3. Each account: their emails and HubSpot's Stripe customer id, then the same card, then the
-  // emails they paid as.
-  await Promise.all(accounts.map(async (acct) => {
-    const st = { acct, customers: new Map() };
-    per.push(st);
-    await soft(async () => {
-      for (const [e, why] of seeds) for (const c of await byEmail(acct, e)) await add(st, c, why);
-      for (const id of stripeCustomerIds.filter(Boolean)) {
-        if (st.customers.has(id)) continue;
-        try { await add(st, await api(acct, `customers/${encodeURIComponent(id)}`), "their HubSpot contact's Stripe customer"); }
-        catch (e) { if (e.status !== 404) throw e; } // it belongs to the other account
-      }
-      const own = [...st.customers.values()];
-      for (const card of cardsOf(own.flatMap((r) => r.charges)).slice(0, 4)) {
-        const j = await api(acct, `charges/search?limit=100&expand[]=data.customer&query=${encodeURIComponent(`payment_method_details.card.fingerprint:'${quote(card.fingerprint)}'`)}`);
+  // Same-name candidates: one search per name per account, started now, read at step 5.
+  const nameList = [...new Set(names.map((n) => String(n || "").trim()).filter((n) => n.length >= 5 && /\S\s+\S/.test(n)))].slice(0, 2);
+  const nameHits = per.map((st) => nameList.map((n) => ({ n, p: early(st.call(`customers/search?limit=10&query=${encodeURIComponent(`name:'${quote(n)}'`)}`)) })));
+
+  // 1. Their own profiles: every customer on their emails (duplicates included) and HubSpot's Stripe
+  // customer id. All searches start together; email matches register first.
+  const own = async (st) => {
+    const mail = [...seeds].map(([e, why]) => ({ why, p: early(byEmail(st, e)) }));
+    const ids = [...new Set(stripeCustomerIds.filter(Boolean))].map((id) => early(st.call(`customers/${encodeURIComponent(id)}`).catch((e) => { if (e.status === 404) return null; throw e; }))); // 404: the other account's
+    const recs = [];
+    for (const { why, p } of mail) await step(st, "customers on their emails", async () => { for (const c of await p) recs.push(register(st, c, why)); });
+    for (const p of ids) await step(st, "HubSpot's Stripe customer", async () => { recs.push(register(st, await p, "their HubSpot contact's Stripe customer")); });
+    await fillAll(st, recs);
+  };
+  // 2. Everyone else charged on their cards (shared cards listed, not counted).
+  const sameCards = async (st) => {
+    const mine = [...st.customers.values()];
+    const cards = cardsOf(mine.flatMap((r) => r.charges)).slice(0, 4);
+    const found = cards.map((card) => early(st.call(`charges/search?limit=100&expand[]=data.customer&query=${encodeURIComponent(`payment_method_details.card.fingerprint:'${quote(card.fingerprint)}'`)}`)));
+    const recs = [];
+    for (let i = 0; i < cards.length; i++) {
+      await step(st, "same-card search", async () => {
         const custs = new Map();
-        for (const ch of j.data || []) if (ch.customer && typeof ch.customer === "object" && !ch.customer.deleted) custs.set(ch.customer.id, ch.customer);
-        const onCard = new Set([...custs.values()].map((c) => lc(c.email)).concat(own.map((r) => r.email)).filter(isEmail));
-        if (onCard.size >= sharedAt()) { out.shared.push({ account: acct.label, last4: card.last4, emails: onCard.size }); continue; }
-        for (const c of custs.values()) await add(st, c, `same card ••${card.last4}`);
-      }
-      const known = new Set([...seeds.keys(), ...[...st.customers.values()].map((r) => r.email)]);
-      for (const e of payerEmails([...st.customers.values()].flatMap((r) => r.charges), known).slice(0, 4)) {
-        for (const c of await byEmail(acct, e)) await add(st, c, `paid as ${e} on their own charge`);
-      }
-    });
-  }));
+        for (const ch of (await found[i]).data || []) if (ch.customer && typeof ch.customer === "object" && !ch.customer.deleted) custs.set(ch.customer.id, ch.customer);
+        const onCard = new Set([...custs.values()].map((c) => lc(c.email)).concat(mine.map((r) => r.email)).filter(isEmail));
+        if (onCard.size >= sharedAt()) { out.shared.push({ account: st.acct.label, last4: cards[i].last4, emails: onCard.size }); return; }
+        for (const c of custs.values()) recs.push(register(st, c, `same card ••${cards[i].last4}`));
+      });
+    }
+    await fillAll(st, recs);
+  };
+  // 3. The emails they paid as on their own charges.
+  const payers = async (st) => {
+    const known = new Set([...seeds.keys(), ...[...st.customers.values()].map((r) => r.email)]);
+    const list = payerEmails([...st.customers.values()].flatMap((r) => r.charges), known).slice(0, 4).map((e) => ({ e, p: early(byEmail(st, e)) }));
+    const recs = [];
+    for (const { e, p } of list) await step(st, "payer-email search", async () => { for (const c of await p) recs.push(register(st, c, `paid as ${e} on their own charge`)); });
+    await fillAll(st, recs);
+  };
+  await Promise.all(per.map(async (st) => { await own(st); await sameCards(st); await payers(st); }));
 
   // 4. An email found in one account, in the other.
   const found = new Map();
   for (const st of per) for (const r of st.customers.values()) if (isEmail(r.email) && !seeds.has(r.email) && !found.has(r.email)) found.set(r.email, `${r.reason}, ${st.acct.label}`);
-  await Promise.all(per.map((st) => soft(async () => {
-    for (const [e, why] of [...found].slice(0, 6)) {
-      if ([...st.customers.values()].some((r) => r.email === e)) continue;
-      for (const c of await byEmail(st.acct, e)) await add(st, c, `${e}, found by ${why}`);
-    }
-  })));
+  await Promise.all(per.map(async (st) => {
+    const list = [...found].slice(0, 6).filter(([e]) => ![...st.customers.values()].some((r) => r.email === e)).map(([e, why]) => ({ e, why, p: early(byEmail(st, e)) }));
+    const recs = [];
+    for (const { e, why, p } of list) await step(st, "other-account search", async () => { for (const c of await p) recs.push(register(st, c, `${e}, found by ${why}`)); });
+    await fillAll(st, recs);
+  }));
 
   // 5. Same name, another email: counted only when the same card or phone confirms it.
   const everyone = per.flatMap((st) => [...st.customers.values()]);
   const knownCards = cardsOf(everyone.flatMap((r) => r.charges));
   const knownPhones = new Set(phones.map(digits).concat(everyone.map((r) => r.phone)).filter((p) => p.length >= 7));
-  const nameList = [...new Set(names.map((n) => String(n || "").trim()).filter((n) => n.length >= 5 && /\S\s+\S/.test(n)))].slice(0, 2);
-  await Promise.all(per.map((st) => soft(async () => {
-    for (const n of nameList) {
-      for (const c of (await api(st.acct, `customers/search?limit=10&query=${encodeURIComponent(`name:'${quote(n)}'`)}`)).data || []) {
-        if (st.customers.has(c.id) || c.deleted) continue;
-        const ch = await chargesOf(st.acct, c.id);
-        const card = cardsOf(ch).find((k) => knownCards.some((x) => sameCard(x, k)));
-        const phone = digits(c.phone).length >= 7 && knownPhones.has(digits(c.phone));
-        if (card || phone) {
-          st.customers.set(c.id, { id: c.id, email: lc(c.email), name: c.name || n, phone: digits(c.phone), charges: ch,
-            reason: `same name and ${card ? `same card ••${card.last4} (exp ${card.exp})` : "same phone"}` });
-          continue;
-        }
-        const p = netPaid(ch);
-        if (p.paid > 0 && !out.possible.some((x) => x.email === lc(c.email) && x.account === st.acct.label)) out.possible.push({ account: st.acct.label, email: lc(c.email), name: c.name || n, paid: p.paid, reason: "same name only" });
-      }
-    }
-  })));
-
-  // 6. TME subscriptions, every status (Brandon, 2026-11-12: "Stripe for The Membership Experience will
-  // be your source of truth for active subscriptions"): The Membership Experience Plus and Connect
-  // Mastermind, from TME Stripe only.
-  await Promise.all(per.filter((x) => x.acct.key === "tme").map((st) => soft(async () => {
-    for (const r of [...st.customers.values()].slice(0, 8)) {
-      const j = await api(st.acct, `subscriptions?customer=${encodeURIComponent(r.id)}&status=all&limit=20&expand[]=data.plan.product`);
-      for (const x of j.data || []) {
-        const plan = x.plan || {};
-        out.subscriptions.push({ account: st.acct.label, email: r.email, product: (plan.product && plan.product.name) || "subscription", interval: plan.interval || null,
-          amount: plan.amount != null ? plan.amount / 100 : null, status: x.status, since: (x.start_date || x.created || 0) * 1000 || null, endedAt: (x.ended_at || x.canceled_at || 0) * 1000 || null });
-      }
-    }
-  })));
+  await Promise.all(per.map(async (st, k) => {
+    const cands = [];
+    for (const { n, p } of nameHits[k]) await step(st, "same-name search", async () => {
+      for (const c of (await p).data || []) if (!c.deleted && !st.customers.has(c.id) && !cands.some((x) => x.c.id === c.id)) cands.push({ c, n });
+    });
+    const recs = [];
+    await Promise.all(cands.map(({ c, n }) => step(st, "same-name search", async () => {
+      const ch = await chargesOf(st, c.id);
+      const card = cardsOf(ch).find((x) => knownCards.some((y) => sameCard(y, x)));
+      const phone = digits(c.phone).length >= 7 && knownPhones.has(digits(c.phone));
+      if (card || phone) { recs.push(register(st, { ...c, name: c.name || n }, `same name and ${card ? `same card ••${card.last4} (exp ${card.exp})` : "same phone"}`, ch)); return; }
+      const p = netPaid(ch);
+      if (p.paid > 0 && !out.possible.some((x) => x.email === lc(c.email) && x.account === st.acct.label)) out.possible.push({ account: st.acct.label, email: lc(c.email), name: c.name || n, paid: p.paid, reason: "same name only" });
+    })));
+    await fillAll(st, recs);
+  }));
 
   for (const st of per) {
     const rs = [...st.customers.values()];
@@ -197,14 +254,15 @@ async function stripeSpend({ emails = [], stripeCustomerIds = [], names = [], ph
   return out;
 }
 
-module.exports = { stripeSpend, accountsFrom, makeApi, netPaid, cardsOf, payerEmails, sameCard, VERSION };
+module.exports = { stripeSpend, accountsFrom, makeApi, netPaid, cardsOf, payerEmails, sameCard, limiter, VERSION, OUT_OF_TIME };
 
 if (require.main === module) {
   require("./env");
   const email = process.argv[2];
-  if (!email) { console.error("usage: node src/stripeSpend.js <email> [--name \"First Last\"]"); process.exit(1); }
+  if (!email) { console.error("usage: node src/stripeSpend.js <email> [--name \"First Last\"] [--budget ms]"); process.exit(1); }
   const ni = process.argv.indexOf("--name");
-  stripeSpend({ emails: [email], names: ni > 0 ? [process.argv[ni + 1]] : [] })
+  const bi = process.argv.indexOf("--budget");
+  stripeSpend({ emails: [email], names: ni > 0 ? [process.argv[ni + 1]] : [], ...(bi > 0 ? { budgetMs: Number(process.argv[bi + 1]) } : {}) })
     .then((r) => { console.log(JSON.stringify(r, null, 2)); process.exit(0); })
     .catch((e) => { console.error(e.message); process.exit(1); });
 }

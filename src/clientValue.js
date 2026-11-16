@@ -300,6 +300,8 @@ function worth(h, d, cb, { now = Date.now(), stripe = null } = {}) {
     spend, parts, why, indicators, platform,
     platformSource: hasCb ? `Chargebee paid invoices${cb.extra && cb.extra.length ? ` (${cb.customers.length} Chargebee accounts)` : ""}` : "HubSpot Mio customer value (no Chargebee customer)",
     mastermindSpend, otherSpend, dealsSpend, stripe: stripe || null, stripeUsed, otherAccounts: (hasCb && cb.extra) || [],
+    // The Stripe steps the time budget cut off: the TME / North Results total may be low.
+    stripePartial: stripe && stripe.partial && stripe.partial.length ? stripe.partial : null,
     outside: d.outside, mastermind, memberships: { tme: subs.tme, mastermind: subs.mastermind }, mioCancelled,
     since, years, level, cancelled, status,
     plan: planLabel(hasCb ? cb.planId : h.hsPlan, hasCb ? cb.mrr : 0), addons, extras,
@@ -466,14 +468,19 @@ const sameName = (a, b) => {
 const isOwner = (role) => /owner/i.test(role || "");
 const valuable = (v) => !!(v && v.found && (v.level === "very_high" || v.level === "high" || (v.mastermind && v.mastermind.state !== "former")));
 
-async function assess(email, { ticket = null, hs, cb, nova, teams, audienceTeams, reg, stripe, log = () => {} } = {}) {
+// stripeBudgetMs: how long the live Stripe lookup may take (default STRIPE_BUDGET_MS, 12 s, for the
+// ticket card; DA runs, which take minutes anyway, give it longer).
+async function assess(email, { ticket = null, hs, cb, nova, teams, audienceTeams, reg, stripe, stripeBudgetMs, log = () => {} } = {}) {
   email = String(email || "").trim().toLowerCase();
   const out = { email, self: null, links: [], caution: false, errors: [] };
   const soft = (p, what) => Promise.resolve(p).catch((e) => { out.errors.push(`${what}: ${e.message}`); return null; });
   reg = reg || (await registry.ensureFresh({ log }));
   const live = hs === undefined;
   if (hs === undefined) hs = process.env.HUBSPOT_TOKEN ? hsClient() : null;
-  if (stripe === undefined) { const ss = require("./stripeSpend"); stripe = live && ss.accountsFrom().length ? ss.stripeSpend : null; }
+  if (stripe === undefined) {
+    const ss = require("./stripeSpend");
+    stripe = live && ss.accountsFrom().length ? (args) => ss.stripeSpend({ ...args, ...(stripeBudgetMs ? { budgetMs: stripeBudgetMs } : {}) }) : null;
+  }
   if (nova === undefined) nova = require("./lookup").novaRo;
   if (cb === undefined) cb = process.env.CHARGEBEE_API_KEY ? require("./chargebeeClient").createChargebeeClient() : null;
 
@@ -584,6 +591,7 @@ function alsoPaidFrom(v) {
 }
 function summary(v) {
   const bits = [spentText(v)];
+  if (v.stripePartial) bits.push("⚠️ TME / North Results Stripe only partly checked (slow network), so this may be higher");
   if (v.since) bits.push(`since ${monthYear(v.since)}${v.years >= 1 ? ` (~${usd(v.spend / v.years)} a year)` : ""}`);
   const also = alsoPaidFrom(v);
   if (also) bits.push(also);
@@ -617,9 +625,11 @@ function cardLine(a) {
   }
   if (s && lvl === "cancelled" && bits.length) bits.push(`their membership.io plan is ${s.status || "cancelled"} (${usd(s.spend)} spent, not counted${s.indicators.length ? `; ${s.indicators.join(", ")}` : ""})`);
   if (head && bits.length) return `${head} ${bits.join(" · ")}`.slice(0, 2900);
+  // Below medium with Stripe cut short: say the spend isn't known yet rather than show nothing.
+  const partial = s && s.stripePartial ? `ℹ️ *Spend not fully checked:* ${usd(s.spend)} found so far, but the TME / North Results Stripe lookup was cut short (slow network), so it may be higher` : "";
   const aud = a.links.filter((l) => l.audience);
-  if (aud.length) return `ℹ️ Audience member (contact) in the hubs of ${aud.map((l) => `*${linkLabel(l)}*`).join(", ")}: named in their tickets, but they're that client's customer, not their staff`.slice(0, 2900);
-  return "";
+  if (aud.length) return [partial, `ℹ️ Audience member (contact) in the hubs of ${aud.map((l) => `*${linkLabel(l)}*`).join(", ")}: named in their tickets, but they're that client's customer, not their staff`].filter(Boolean).join(" · ").slice(0, 2900);
+  return partial;
 }
 
 // The section the DA reads (lookup.js output).
@@ -647,6 +657,7 @@ function promptBlock(a) {
     const st = s.stripe;
     if (s.stripeUsed) L.push(`  Spend ${usdFull(s.spend)} = ${usdFull(s.platform)} from ${s.platformSource}${st.accounts.filter((a) => a.paid > 0).map((a) => ` + ${usdFull(a.paid)} ${a.label} Stripe (${a.charges} payment${a.charges === 1 ? "" : "s"}, net of refunds)`).join("")}.${s.dealsSpend ? ` Their HubSpot TME/Mastermind deals (${usdFull(s.dealsSpend)}) aren't added on top: Stripe holds those payments.` : ""}${links}`);
     else L.push(`  Spend ${usdFull(s.spend)} = ${usdFull(s.platform)} from ${s.platformSource}${s.mastermindSpend ? ` + ${usdFull(s.mastermindSpend)} Mastermind (Tracker)` : ""}${s.otherSpend ? ` + ${usdFull(s.otherSpend)} TME and other programmes bought outside Chargebee` : ""}.${st && st.paid > 0 ? ` (TME / North Results Stripe shows ${usdFull(st.paid)}; the HubSpot deals are larger, so they're used, not both.)` : ""}${links}`);
+    if (s.stripePartial) L.push(`  ⚠️ The Stripe lookup was cut short (${s.stripePartial.join(", ")}): the TME / North Results total above may be LOW. Say so if you quote their spend.`);
     const paidFrom = [...(s.otherAccounts || []), ...((st && s.stripeUsed && st.linked) || []).filter((x) => x.paid > 0).map((x) => `${x.email}: ${usdFull(x.paid)} in ${x.account} Stripe (${x.reason})`)];
     if (paidFrom.length) L.push(`  Paid from other emails or accounts (counted, the same person): ${paidFrom.slice(0, 6).join("; ")}`);
     if (st && st.shared.length) L.push(`  Shared card, NOT counted: ${st.shared.map((x) => `••${x.last4} in ${x.account} Stripe, used by ${x.emails} emails`).join("; ")} (likely a VA or agency card paying for several clients).`);

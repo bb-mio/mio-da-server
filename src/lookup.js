@@ -98,6 +98,7 @@ async function lookupAccount(email, { nova = novaRo, chargebee = null, hubspot, 
   const valueOn = clientValue !== undefined ? !!clientValue : hubspot === undefined && !!process.env.HUBSPOT_TOKEN;
   const valueP = !valueOn ? Promise.resolve(null) : require("./clientValue").assess(email, {
     nova,
+    stripeBudgetMs: Number(process.env.STRIPE_BUDGET_RUN_MS || 40000), // a run takes minutes: let Stripe finish
     teams: ownerTeams.flatMap((o) => (Array.isArray(o.teams) ? o.teams : []).map((t) => ({ teamId: t.id, teamName: t.f.name || "?", ownerEmail: String(t.f["owner->email"] || "").toLowerCase(), role: String(t.f.role || "") }))),
     audienceTeams: memberships.flatMap((m) => (Array.isArray(m.hubs) ? m.hubs : []).map((h) => h.f.team || {})).filter((t) => t.id).map((t) => ({ teamId: t.id, teamName: t.label || "?" })),
   }).catch((e) => ({ error: e.message }));

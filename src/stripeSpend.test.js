@@ -109,3 +109,75 @@ test("no keys, no accounts: nothing counted, nothing called", async () => {
   const r = await s.stripeSpend({ emails: ["ann@x.com"], accounts: [], api: async () => { throw new Error("called"); } });
   assert.deepStrictEqual([r.paid, r.linked.length, r.errors.length], [0, 0, 0]);
 });
+
+// Brandon, 2026-11-16: "combine the TME Net Spend from a Stripe profile (even if there are duplicates,
+// include those)". Janice Anderson: two TME profiles on one email, $12.5k on the card instead of $21k.
+function dupAccounts({ slowMs = 0, failCardSearch = false } = {}) {
+  const tme = {
+    customers: [{ id: "cus_J1", email: "jan@x.com", name: "Jan Doe" }, { id: "cus_J2", email: "Jan@X.com", name: "Jan Doe" }],
+    charges: [ch("j1", "cus_J1", 4000, "fpJ", "0672"), ch("j2", "cus_J1", 95, "fpJ", "0672"), ch("j3", "cus_J2", 4000, "fpK", "1234")],
+  };
+  let inFlight = 0, maxInFlight = 0;
+  const api = async (acct, path) => {
+    inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
+    try {
+      if (slowMs) await new Promise((r) => setTimeout(r, slowMs));
+      if (acct.key !== "tme") return { data: [] };
+      const url = new URL(`https://x/${path}`);
+      const query = url.searchParams.get("query") || "";
+      const val = (query.match(/'(.*)'$/) || [])[1];
+      // Stripe's customer search ignores capitalisation (checked live 2026-11-16).
+      if (url.pathname === "/customers/search") return { data: tme.customers.filter((c) => (query.startsWith("email:") ? c.email.toLowerCase() === val.toLowerCase() : c.name === val)) };
+      if (url.pathname === "/charges") return { data: tme.charges.filter((x) => x.customer === url.searchParams.get("customer")), has_more: false };
+      if (url.pathname === "/subscriptions") return { data: [] };
+      if (url.pathname === "/charges/search") {
+        if (failCardSearch) throw new Error(s.OUT_OF_TIME);
+        return { data: tme.charges.filter((x) => x.payment_method_details.card.fingerprint === val).map((x) => ({ ...x, customer: tme.customers.find((c) => c.id === x.customer) })) };
+      }
+      throw new Error(`unexpected ${path}`);
+    } finally { inFlight--; }
+  };
+  return { api, accounts: [{ key: "tme", label: "TME", token: "t" }, { key: "nr", label: "North Results", token: "n" }], max: () => maxInFlight };
+}
+
+test("duplicate Stripe profiles on one email (any capitalisation) are all counted", async () => {
+  const { api, accounts } = dupAccounts();
+  const r = await s.stripeSpend({ emails: ["jan@x.com"], api, accounts });
+  assert.deepStrictEqual(r.accounts.map((a) => [a.label, a.customers, a.paid]), [["TME", 2, 8095], ["North Results", 0, 0]]);
+  assert.equal(r.paid, 8095);
+  assert.deepStrictEqual([r.errors, r.partial], [[], []]);
+});
+
+test("calls run in parallel, so a slow network doesn't run the lookup out of time", async () => {
+  const { api, accounts, max } = dupAccounts({ slowMs: 40 });
+  const t0 = Date.now();
+  const r = await s.stripeSpend({ emails: ["jan@x.com"], names: ["Jan Doe"], api, accounts });
+  assert.equal(r.paid, 8095);
+  assert.ok(max() >= 4, `at most ${max()} calls in flight`);
+  assert.ok(Date.now() - t0 < 40 * 14, "faster than one call at a time");
+});
+
+test("a step cut off by the time budget is listed in partial; their own profiles still count", async () => {
+  const { api, accounts } = dupAccounts({ failCardSearch: true });
+  const r = await s.stripeSpend({ emails: ["jan@x.com"], api, accounts });
+  assert.equal(r.paid, 8095);
+  assert.deepStrictEqual(r.partial, ["TME same-card search"]);
+  assert.deepStrictEqual(r.errors, [s.OUT_OF_TIME]);
+});
+
+test("makeApi names the network error code instead of an empty message, and stops at the deadline", async () => {
+  const acct = { label: "TME", token: "t" };
+  let calls = 0;
+  const netFail = s.makeApi({ fetchImpl: async () => { calls++; throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ETIMEDOUT" } }); } });
+  await assert.rejects(netFail(acct, "charges"), /TME Stripe: ETIMEDOUT/);
+  assert.equal(calls, 2, "one retry on a network error");
+  const late = s.makeApi({ fetchImpl: async () => { throw new Error("should not be called"); }, deadline: Date.now() - 1 });
+  await assert.rejects(late(acct, "charges"), { message: s.OUT_OF_TIME });
+});
+
+test("limiter keeps at most n calls in flight", async () => {
+  const lim = s.limiter(2);
+  let now = 0, max = 0;
+  await Promise.all(Array.from({ length: 6 }, () => lim(async () => { now++; max = Math.max(max, now); await new Promise((r) => setTimeout(r, 5)); now--; })));
+  assert.equal(max, 2);
+});

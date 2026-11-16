@@ -342,3 +342,32 @@ test("the DA's notes keep membership.io and TME apart", async () => {
   assert.match(block, /membership\.io user: Legacy Pro yearly .*\(cancelled\) · TME member: The Membership Experience Plus: active \(yearly\) since Mar 2024 \(TME Stripe, the source of truth for active TME subscriptions\)/);
   assert.match(block, /membership\.io plan status cancelled/);
 });
+
+// Janice Anderson (2026-11-16): her Nov 2 card said $12.5k ($12k membership.io + a $499 TME deal); TME
+// Stripe holds $8,095 across two profiles on her email, so the total is about $21k.
+test("worth: TME Stripe net spend (duplicate profiles summed by stripeSpend) is added to Chargebee", () => {
+  const h = valueFrom({ email: "jan@x.com" }, META);
+  const cb = { customers: ["c1"], paid: 12568.6, firstPaidAt: yearsAgo(6), status: "active", planId: "scale-USD-Monthly", mrr: 219, addons: [], url: "https://cb/c1" };
+  const deal = dealsFrom([{ dealname: "TME Upgrade", amount: "499", pipeline: "tme", dealstage: "w", closedate: "2024-03-01" }], PIPES);
+  const st = stripeOf({ paid: 8392, linked: [], shared: [], possible: [], accounts: [{ key: "tme", label: "TME", customers: 2, paid: 8095, charges: 23 }, { key: "nr", label: "North Results", customers: 1, paid: 297, charges: 1 }] });
+  const w = worth(h, deal, cb, { now: NOW, stripe: st });
+  assert.equal(w.spend, 20960.6);
+  assert.deepStrictEqual(w.parts.map((p) => [p.label, p.amount]), [["membership.io", 12568.6], ["TME", 8095], ["North Results", 297]]);
+  assert.equal(w.level, "very_high");
+  assert.equal(w.stripePartial, null);
+});
+
+test("a Stripe lookup cut short is flagged on the card and in the DA's block, even below medium", () => {
+  const h = valueFrom({ email: "jan@x.com" }, META);
+  const cb = { customers: ["c1"], paid: 300, firstPaidAt: yearsAgo(1), status: "active", planId: "start-USD-Monthly", mrr: 49, addons: [], url: "https://cb/c1" };
+  const none = dealsFrom([], PIPES);
+  const st = stripeOf({ paid: 200, linked: [], shared: [], possible: [], partial: ["TME same-card search"], errors: ["Stripe: out of time, totals are partial"], accounts: [{ key: "tme", label: "TME", customers: 1, paid: 200, charges: 2 }] });
+  const w = worth(h, none, cb, { now: NOW, stripe: st });
+  assert.deepStrictEqual(w.stripePartial, ["TME same-card search"]);
+  const a = { self: { ...h, ...w, found: true, notes: [], possible: [] }, links: [], caution: false, errors: [] };
+  assert.match(cardLine(a), /Spend not fully checked:\* \$500 found so far/);
+  assert.match(promptBlock(a), /Stripe lookup was cut short \(TME same-card search\): the TME \/ North Results total above may be LOW/);
+  // At a level the card already shows, the note rides along in the summary.
+  const big = worth(h, none, { ...cb, paid: 20000 }, { now: NOW, stripe: st });
+  assert.match(cardLine({ ...a, self: { ...h, ...big, found: true, notes: [], possible: [] } }), /Stripe only partly checked \(slow network\), so this may be higher/);
+});
