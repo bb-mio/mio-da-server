@@ -108,6 +108,13 @@ async function endRun(run, log = () => {}) {
 }
 
 // Close a run's usage row from its exit: cancelled, failed, or (code 0) left to the worker.
+// Node's network AggregateError (ETIMEDOUT on every address) has an EMPTY .message, so log the code.
+function errCode(e) {
+  if (!e) return "unknown error";
+  const c = e.code || (e.cause && e.cause.code) || (e.errors && e.errors[0] && e.errors[0].code);
+  return [c, e.message].filter(Boolean).join(" ") || String(e);
+}
+
 function finishUsage(run, usageId, code, errMsg) {
   if (!usageId) return;
   if (run && run.cancelledBy) usage.finish(usageId, { status: "cancelled", error: `cancelled by ${run.cancelledBy}` });
@@ -1010,11 +1017,22 @@ async function main() {
           // Immediate ack — queue + HubSpot fetch can take a few seconds; never look hung.
           let statusTs = null;
           try { statusTs = (await ticketSlack.post({ text: "⏳ Requesting Mio DA…", thread_ts })).ts; } catch {}
-          const ticket = await hubspot.fetchTicket(ticketId);
+          // HubSpot can blip (slow network on the Air): retry once, and if it still fails say so on the
+          // placeholder and clear the cooldown, so the "Requesting" line never sits there forever.
+          let ticket;
+          try { ticket = await hubspot.fetchTicket(ticketId); } catch (e1) {
+            log(`Run DA: HubSpot fetch for ticket ${ticketId} failed (${errCode(e1)}), retrying once`);
+            await new Promise((r) => setTimeout(r, 3000));
+            try { ticket = await hubspot.fetchTicket(ticketId); } catch (e2) {
+              runDaLast.delete(ticketId);
+              if (statusTs) await ticketSlack.update({ ts: statusTs, text: "⚠️ Mio DA couldn't start: HubSpot didn't respond (a network hiccup on the DA server). Click *Run DA* again in a minute." }).catch(() => {});
+              throw e2;
+            }
+          }
           ticket.type = classifyTicket(ticket);
           log(`Run DA button clicked for ticket ${ticketId}`);
           enqueueDraft({ ticket, slack: ticketSlack, store, log, statusTs, by: (body.user && (body.user.name || body.user.username)) || null, byId: (body.user && body.user.id) || null });
-        } catch (e) { log("run_va handler error: " + e.message); }
+        } catch (e) { log("run_va handler error: " + errCode(e)); }
       });
 
       // "Re-auth Mio DA" button (from the authWatch reminder DM). claude's own
