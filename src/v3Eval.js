@@ -2,15 +2,19 @@
 // Testable core of the V3 answer eval (scripts/v3-eval.js). Runs each question through
 // the real worker logic with a fake Slack that just captures the answer text.
 
-async function runEval({ questions, only = null, runV3, buildPrompt, run, knowledgeDir, now = Date.now, log = () => {} }) {
+// concurrency: how many questions run at once (each is its own claude run). Results keep question order.
+async function runEval({ questions, only = null, runV3, buildPrompt, run, knowledgeDir, now = Date.now, log = () => {}, concurrency = 1 }) {
   if (only !== null && (!Number.isInteger(only) || only < 1 || only > questions.length)) {
     throw new Error(`--only must be between 1 and ${questions.length}`);
   }
-  const results = [];
-  for (let i = 0; i < questions.length; i++) {
-    const n = i + 1;
-    if (only !== null && n !== only) continue;
-    const q = questions[i];
+  const todo = questions.map((q, i) => ({ q, n: i + 1 })).filter((x) => only === null || x.n === only);
+  const results = new Array(todo.length);
+  let next = 0;
+  const lane = async () => { while (next < todo.length) { const k = next++; results[k] = await one(todo[k]); } };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, todo.length)) }, lane));
+  return results;
+
+  async function one({ q, n }) {
     let posted = "";
     const fakeSlack = {
       post: async (m) => {
@@ -27,10 +31,9 @@ async function runEval({ questions, only = null, runV3, buildPrompt, run, knowle
     const secs = Math.round((now() - start) / 1000);
     const ok = !!(r && r.ok);
     const res = { n, q: q.q, expect: q.expect || [], ok, error: ok ? null : (r && r.error) || "unknown error", answer: ok ? (r.text || posted) : posted, secs };
-    results.push(res);
     log(`#${n} ${ok ? "ok" : "FAILED"} (${secs}s) ${q.q.slice(0, 60)}`);
+    return res;
   }
-  return results;
 }
 
 function renderReport(results, generatedAt) {

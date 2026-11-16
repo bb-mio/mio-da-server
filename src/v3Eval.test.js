@@ -52,3 +52,18 @@ test("questions.json is well formed", () => {
     assert.ok(Array.isArray(q.expect) && q.expect.length >= 1);
   }
 });
+
+test("runs questions in parallel lanes and keeps question order in the results", async () => {
+  const questions = [{ q: "a" }, { q: "b" }, { q: "c" }, { q: "d" }];
+  let live = 0, peak = 0;
+  const runV3 = async ({ rootTs }) => {
+    live++; peak = Math.max(peak, live);
+    await new Promise((r) => setTimeout(r, rootTs === "eval-1" ? 30 : 5)); // #1 finishes last
+    live--;
+    return { ok: true, text: `answer ${rootTs}` };
+  };
+  const res = await runEval({ questions, runV3, buildPrompt: ({ ask }) => ask, run: null, knowledgeDir: "x", concurrency: 2 });
+  assert.equal(peak, 2);
+  assert.deepStrictEqual(res.map((r) => r.n), [1, 2, 3, 4]);
+  assert.equal(res[0].answer, "answer eval-1");
+});
