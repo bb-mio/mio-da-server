@@ -2075,9 +2075,17 @@ async function main() {
           const he = require("./hubspotEmail").createHubspotEmail();
           const res = await he.unsubscribeAll(email);
           const by = ` _(by <@${who}>)_`;
+          // Every brand (North Results and membership.io) is checked and opted out separately: the old
+          // portal-wide call only covered North Results (Zyra, 2026-11-13).
+          const brands = (res.status && res.status.brands) || [];
+          const names = brands.map((b) => b.name).join(" and ");
+          const stillIn = brands.filter((b) => !b.out && !(res.fallback || []).includes(b.name)).map((b) => b.name);
+          const oneWay = "\n⚠️ One-way: HubSpot blocks re-subscribe by API, so if they want back in it has to be their own opt-in.";
           const msg = res.alreadyOut
-            ? `🚫 *Already unsubscribed* — \`${email}\` was already opted out of *all* HubSpot email, no change. Re-subscribe can only be done by the contact themselves (a preferences page) — not from here.`
-            : `✅ *Unsubscribed from all emails* — \`${email}\` is now opted out of *all* HubSpot email, portal-wide${by}.\n⚠️ One-way: HubSpot blocks re-subscribe by API, so if they want back in it has to be their own opt-in.`;
+            ? `🚫 *Already unsubscribed*: \`${email}\` was already opted out of all HubSpot email in every brand (${names}), no change. Re-subscribing can only be done by the contact themselves (a preferences page), not from here.`
+            : stillIn.length
+              ? `⚠️ *Partly unsubscribed*: \`${email}\` is opted out of ${brands.filter((b) => b.out).map((b) => b.name).join(" and ") || "nothing yet"}, but not ${stillIn.join(" and ")}${by}. ${(res.blocked || []).length ? `The DA's HubSpot access can't change ${res.blocked.join(" and ")} email preferences yet, so unsubscribe them by hand: their contact in HubSpot → Communication subscriptions → ${res.blocked.join(" and ")}.` : "Check their email preferences in HubSpot."}`
+              : `✅ *Unsubscribed from all emails*: \`${email}\` is now opted out of all HubSpot email in every brand (${names})${by}.${res.fallback && res.fallback.length ? ` (${res.fallback.join(" and ")}: done email type by email type.)` : ""}${oneWay}`;
           await client.chat.postMessage({ channel, thread_ts: ts, text: msg }).catch(() => {});
           usage.finish(usageId, { status: "ok", duration_ms: Date.now() - t0 });
           log(`unsub_email ${email} by ${who}: ${res.alreadyOut ? "already_out" : "unsubscribed"}`);
