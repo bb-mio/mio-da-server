@@ -690,6 +690,11 @@ async function main() {
 
   const scraper = createScraper();
   const store = createStore(storePath);
+  // Slack self-healing (src/slackWatchdog.js, Brandon 2026-11-23): reconnects a dead Socket Mode
+  // connection on any of the bots, and answers DA @mentions that Slack never delivered.
+  const slackWatch = require("./slackWatchdog");
+  const watchdog = slackWatch.createWatchdog({ log, store, alert: (level, text) => { try { require("./ops/events").emit({ agent: "da", level, text }); } catch (e) { log("slack-watch alert not written: " + e.message); } } });
+  const mentionSeen = slackWatch.mentionGuard({ store });
   const { fetchFullCommunityThread } = require("./communityThread");
   const jiraAudit = require("./jiraAudit");
   // Community posts go out as a SEPARATE bot ("Membership.io Community Assistant")
@@ -1557,7 +1562,7 @@ async function main() {
           enqueueAsk({ prompt, channel, thread_ts: rootTs, mode, log, statusTs, usageId, ephemeralUser });
         } catch (e) { log("app_mention error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       };
-      boltApp.event("app_mention", daMention);
+      boltApp.event("app_mention", mentionSeen.wrap(daMention));
       specialists.v2 = { name: "Mio V2 Digital Assistant", client: boltApp.client, ask: (event) => daMention({ event, client: boltApp.client }) };
 
       // Full message → open a modal with the complete ticket body (Slack has no
@@ -2114,6 +2119,11 @@ async function main() {
       });
 
 
+      watchdog.add("DA", boltApp);
+      watchdog.audit({
+        name: "DA", web: boltApp.client, guard: mentionSeen, bot: () => boltApp.client.auth.test(),
+        replay: (channel, m) => mentionSeen.wrap(daMention)({ event: { type: "app_mention", channel, user: m.user, text: m.text, ts: m.ts, thread_ts: m.thread_ts, files: m.files, attachments: m.attachments, blocks: m.blocks }, client: boltApp.client }),
+      });
       await boltApp.start();
       try { require("./ops/publisher").start({ app: boltApp, log }); } catch (e) { log("ops publisher failed to start: " + e.message); }
       log("Run DA button listener active (Socket Mode)");
@@ -2231,6 +2241,7 @@ async function main() {
         } catch (e) { log("show_post_body error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
 
+      watchdog.add("community", communityApp);
       await communityApp.start();
       log("Ask DA button listener active (community Socket Mode)");
     } catch (e) {
@@ -2449,6 +2460,7 @@ async function main() {
         } catch (e) { log("success poll error: " + (e.response ? e.response.status : e.message)); }
       };
 
+      watchdog.add("success", successApp);
       await successApp.start();
       setInterval(successTick, SUCCESS_POLL_MS);
       log(`Success Bot active (pipeline ${SUCCESS_PIPELINE} → ${SUCCESS_CHANNEL}, every ${SUCCESS_POLL_MS}ms)`);
@@ -2713,6 +2725,7 @@ async function main() {
       });
 
       // Race a timeout so a hung Socket Mode handshake can never block the rest of the DA's startup.
+      watchdog.add("V3", v3App);
       await Promise.race([v3App.start(), new Promise((_, rej) => setTimeout(() => rej(new Error("start timed out after 30s")), 30000).unref())]);
       log(`V3 assistant active (concurrency ${Math.max(1, Number(process.env.V3_CONCURRENCY || 1))})`);
     } catch (e) {
@@ -2738,6 +2751,7 @@ async function main() {
       });
       // The specialists' bot user ids: a message that @mentions one of them directly is left to it.
       for (const s of Object.values(specialists)) s.client.auth.test().then((a) => { s.userId = a.user_id; }).catch((e) => log(`[router] ${s.name} auth.test failed: ${e.message}`));
+      watchdog.add("Coordinator", routerApp);
       await Promise.race([routerApp.start(), new Promise((_, rej) => setTimeout(() => rej(new Error("start timed out after 30s")), 30000).unref())]);
       log(`Coordinator active (specialists: ${Object.keys(specialists).join(", ") || "none"})`);
     } catch (e) {
