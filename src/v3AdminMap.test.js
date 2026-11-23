@@ -375,3 +375,41 @@ test("buildAdminMap reads en.json at the deployed commit and resolves t() labels
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// mio-platform bb4e77a2d (90f3a748b, #1091, 2026-11-22): settings pages carry a message key, not a label.
+const HUBNAV_I18N = `import type { NavItem } from '@/app/shell/nav-item'
+import { enabledHubAreas, hubAreaNavId, isAreaSubFlagEnabled } from '@/app/areas'
+import { defaultT, type MessageKey, type TFunction } from '@/lib/i18n'
+
+const SETTINGS_PAGES: readonly { id: string; labelKey: MessageKey }[] = [
+  { id: 'settings/basics', labelKey: 'hubSettings.basics.title' },
+  { id: 'settings/privacy', labelKey: 'hubSettings.nav.signUp' },
+  { id: 'settings/domain', labelKey: 'hubSettings.domain.title' },
+  { id: 'settings/email', labelKey: 'hubSettings.nav.email' },
+  { id: 'settings/policies', labelKey: 'hubSettings.policies.title' },
+  { id: 'settings/tracking', labelKey: 'hubSettings.nav.trackingFooter' },
+  { id: 'settings/delete', labelKey: 'hubSettings.deleteHub.title' },
+] as const
+`;
+const EN_NAV = {
+  "hubSettings.basics.title": "Basics", "hubSettings.nav.signUp": "Sign-up", "hubSettings.domain.title": "Domain",
+  "hubSettings.nav.email": "Email", "hubSettings.policies.title": "Policies", "hubSettings.nav.trackingFooter": "Tracking & footer",
+  "hubSettings.deleteHub.title": "Delete hub",
+};
+test("settings pages with labelKey: 'key' read their English label from en.json (#1091)", () => {
+  assert.deepStrictEqual(am.parseSettingsPages(HUBNAV_I18N, EN_NAV).map((p) => [p.id, p.label]), [
+    ["settings/basics", "Basics"], ["settings/privacy", "Sign-up"], ["settings/domain", "Domain"], ["settings/email", "Email"],
+    ["settings/policies", "Policies"], ["settings/tracking", "Tracking & footer"], ["settings/delete", "Delete hub"],
+  ]);
+});
+
+test("a labelKey missing from en.json, or with no messages at all, fails loudly", () => {
+  const { "hubSettings.nav.email": _, ...noEmail } = EN_NAV;
+  assert.throws(() => am.parseSettingsPages(HUBNAV_I18N, noEmail), /labelKey 'hubSettings\.nav\.email', which isn't in src\/lib\/i18n\/messages\/en\.json/);
+  assert.throws(() => am.parseSettingsPages(HUBNAV_I18N), /labelKey 'hubSettings\.basics\.title'/);
+});
+
+test("labelKey works in the rail and account files too", () => {
+  const areas = am.parseAreas(AREAS.replace("label: 'API keys',", "labelKey: 'nav.apiKeys',"), { "nav.apiKeys": "API keys" });
+  assert.ok(areas.platform.some((a) => a.label === "API keys"));
+});

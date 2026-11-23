@@ -107,15 +107,17 @@ function objects(body, file, what) {
 }
 
 const unesc = (v) => v.replace(/\\(.)/g, "$1");
-// A string field: a literal, or t('key') looked up in the English messages (MIO-7873, 2026-11-20:
-// admin copy moved to src/lib/i18n/messages/en.json, a flat key → text file).
+// A string field: a literal, or English copy from src/lib/i18n/messages/en.json (a flat key → text
+// file) written as label: t('key') (MIO-7873, 2026-11-20) or labelKey: 'key' (#1091, 2026-11-22).
 const str = (o, k, msgs = null) => {
   const m = o.match(new RegExp(`\\b${k}:\\s*(?:'((?:[^'\\\\]|\\\\.)*)'|"((?:[^"\\\\]|\\\\.)*)"|`+"`((?:[^`\\\\$]|\\\\.)*)`"+`)`));
   if (m) return unesc(m[1] ?? m[2] ?? m[3]);
   const t = o.match(new RegExp(`\\b${k}:\\s*t\\(\\s*['"]([\\w.-]+)['"]\\s*[,)]`));
-  if (!t) return null;
-  const text = msgs && msgs[t[1]];
-  if (typeof text !== "string") throw new Error(`admin map: "${k}" is t('${t[1]}'), which isn't in ${MESSAGES}`);
+  const kk = !t && o.match(new RegExp(`\\b${k}Key:\\s*['"]([\\w.-]+)['"]`));
+  if (!t && !kk) return null;
+  const key = t ? t[1] : kk[1];
+  const text = msgs && msgs[key];
+  if (typeof text !== "string") throw new Error(`admin map: "${k}" is ${t ? `t('${key}')` : `${k}Key '${key}'`}, which isn't in ${MESSAGES}`);
   return text;
 };
 const bool = (o, k) => { const m = o.match(new RegExp(`\\b${k}:\\s*(true|false)\\b`)); return m ? m[1] === "true" : null; };
