@@ -116,6 +116,8 @@ function buildTicketBlocks(ticket, { store, spam: pre } = {}) {
     actions.push({ type: "button", text: { type: "plain_text", text: "📄 Full message", emoji: true }, action_id: "show_body", value: ticket.id });
   }
   actions.push({ type: "button", text: { type: "plain_text", text: "💳 Customer info", emoji: true }, action_id: "customer_info", value: ticket.id });
+  // Success escalation (successEscalation.js, PRD 2026-11-23): live once SUCCESS_ESCALATION=on.
+  if (String(process.env.SUCCESS_ESCALATION || "").toLowerCase() === "on") actions.push(require("./successEscalation").cardButton(ticket.id));
   actions.push({ type: "button", text: { type: "plain_text", text: "🚫 Mark as Spam", emoji: true }, action_id: "mark_spam", value: ticket.id });
   // One click each way: a flagged card can be cleared (trains "never flag this
   // sender"); see spamActions.js.

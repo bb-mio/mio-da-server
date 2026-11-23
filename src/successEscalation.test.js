@@ -1,0 +1,304 @@
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { openStore } = require("./successStore");
+const sf = require("./successFacts");
+const sd = require("./successDraft");
+const se = require("./successEscalation");
+
+const day = (iso) => Math.floor(Date.parse(iso) / 1000);
+const inv = (id, iso, paid, { total = paid, status = "paid", coupon = null, off = 0, sub = "s1" } = {}) => ({
+  id, customerId: "c1", subscriptionId: sub, status, currency: "USD", date: day(iso), paidAt: status === "paid" ? day(iso) : null, paymentDate: paid > 0 ? day(iso) : null,
+  total, paid, due: status === "paid" ? 0 : total, credits: 0, writeOff: 0, discounts: coupon ? [{ amount: off, type: "item_level_coupon", coupon, description: "" }] : [], lines: [],
+});
+
+// The real case behind the test ticket: 12 months of Grow at 100% off, then $119 charged, now non-renewing.
+const DCA = {
+  customers: [{ id: "c1", email: "y@example.com", name: "Yvette", url: "https://cb/c1" }],
+  subscriptions: [{ id: "s1", customerId: "c1", status: "non_renewing", currency: "USD", planItemPriceId: "grow-notrl-USD-Monthly", planUnitPrice: 119, planAmount: 119, billingPeriod: 1, billingPeriodUnit: "month", addons: [], coupons: [], createdAt: day("2025-11-04T15:00:00Z"), currentTermEnd: day("2026-12-04T15:00:00Z"), nextBillingAt: null, dues: 0 }],
+  invoices: [
+    inv("105041", "2026-11-04T15:00:00Z", 119),
+    ...["2026-06-04", "2026-07-04", "2026-08-04", "2026-09-04", "2026-10-04"].map((d, i) => inv(String(95672 + i), `${d}T15:00:00Z`, 0, { total: 0, coupon: "HLV6O5TO", off: 119 })),
+  ],
+  credits: [],
+  coupons: { HLV6O5TO: { id: "HLV6O5TO", name: "DCA Exclusive | 12 Months of Grow", durationType: "limited_period", durationMonths: 12, discountType: "percentage", percent: 100, amount: null } },
+  itemPrices: { "grow-notrl-USD-Monthly": { id: "grow-notrl-USD-Monthly", name: "Grow Offer Plan", price: 119, currency: "USD", period: 1, periodUnit: "month" } },
+  errors: [],
+};
+
+test("Chargebee facts: an expired 12-month coupon then a full-price charge (the real test ticket)", () => {
+  const f = sf.chargebeeFacts(DCA);
+  assert.deepStrictEqual(f.net, { USD: 119 });
+  assert.equal(f.last.invoice, "105041");
+  assert.equal(f.last.amount, 119);
+  assert.match(f.plan.label, /^Grow Offer Plan, Monthly, non-renewing \(plan price \$119\.00\)$/);
+  assert.match(f.renewal, /Set to cancel at the end of the term on Dec 4, 2026; no further renewal/);
+  assert.equal(f.coupons.length, 1);
+  assert.match(f.coupons[0].line, /"DCA Exclusive \| 12 Months of Grow" \(100% off, recurring for 12 months\): applied on 5 invoices \(Jun 4, 2026 to Oct 4, 2026\), \$595\.00 off in total/);
+  assert.equal(f.coupons[0].oneTime, false);
+  assert.match(f.history[0], /^Nov 4, 2026: \$119\.00 paid, invoice 105041/);
+  assert.match(f.history[1], /^Jun 4, 2026 to Oct 4, 2026: 5 invoices, \$0\.00 invoiced, nothing charged each, coupon "DCA Exclusive/);
+});
+
+test("Chargebee facts: a one-time Black Friday coupon, then a full-price renewal, is not shown as a pricing error (PRD QA)", () => {
+  const snap = {
+    customers: [{ id: "c1" }],
+    subscriptions: [{ id: "s1", customerId: "c1", status: "active", currency: "USD", planItemPriceId: "scale-USD-Yearly", planUnitPrice: 490, billingPeriod: 1, billingPeriodUnit: "year", addons: [], coupons: [{ id: "BF40", appliedCount: 1 }], createdAt: day("2025-11-28T15:00:00Z"), nextBillingAt: day("2027-11-28T15:00:00Z"), dues: 0 }],
+    invoices: [inv("1001", "2025-11-28T12:00:00Z", 294, { coupon: "BF40", off: 196 }), inv("2002", "2026-11-28T12:00:00Z", 490)],
+    credits: [], errors: [],
+    coupons: { BF40: { id: "BF40", name: "Black Friday 40%", durationType: "one_time", discountType: "percentage", percent: 40 } },
+    itemPrices: { "scale-USD-Yearly": { name: "Scale", price: 490, period: 1, periodUnit: "year" } },
+  };
+  const f = sf.chargebeeFacts(snap);
+  assert.equal(f.coupons[0].oneTime, true);
+  assert.match(f.coupons[0].line, /"Black Friday 40%" \(40% off, one-time\): applied on 1 invoice \(Nov 28, 2025\)/);
+  assert.match(f.renewal, /Next billing Nov 28, 2027 at the plan price \$490\.00 \(no recurring coupon on the subscription\)/);
+  assert.match(f.history[0], /^Nov 28, 2026: \$490\.00 paid, invoice 2002/);
+  assert.match(f.history[1], /^Nov 28, 2025: \$294\.00 paid, coupon "Black Friday 40%" \(40% off, one-time\), invoice 1001/);
+  assert.deepStrictEqual(f.net, { USD: 784 });
+});
+
+test("Chargebee facts: refunds come off the lifetime net, a recurring coupon makes no renewal-amount claim", () => {
+  const snap = { ...DCA, subscriptions: [{ ...DCA.subscriptions[0], status: "active", nextBillingAt: day("2026-12-04T15:00:00Z"), coupons: [{ id: "FOREVER10", appliedCount: 3 }] }],
+    credits: [{ id: "CN-1", customerId: "c1", date: day("2026-11-10T15:00:00Z"), total: 119, refunded: 119, status: "refunded", reason: "order_change", invoice: "105041", currency: "USD" }],
+    coupons: { ...DCA.coupons, FOREVER10: { id: "FOREVER10", name: "Loyalty", durationType: "forever", discountType: "percentage", percent: 10 } } };
+  const f = sf.chargebeeFacts(snap);
+  assert.deepStrictEqual(f.net, { USD: 0 });
+  assert.match(f.history[0], /^Nov 10, 2026: refund \$119\.00, credit note CN-1 against invoice 105041 \(order change\)/);
+  assert.match(f.renewal, /"Loyalty" \(10% off, recurring, no end\) still applies, so check the renewal amount in Chargebee/);
+  assert.doesNotMatch(f.renewal, /plan price/);
+});
+
+test("Stripe facts: TME+ status from TME Stripe subscriptions only; incomplete lookups are Unverified; possible matches not counted", () => {
+  const base = { accounts: [{ key: "tme", label: "TME", customers: 2, paid: 8095, charges: 12, lastAt: Date.parse("2026-10-01T15:00:00Z") }, { key: "nr", label: "North Results", customers: 1, paid: 997, charges: 1 }], subscriptions: [], possible: [], shared: [], linked: [], partial: [], errors: [] };
+  let s = sf.stripeFacts({ stripe: { ...base, subscriptions: [{ account: "TME", product: "The Membership Experience Plus", status: "active", since: Date.parse("2024-02-01T15:00:00Z") }, { account: "TME", product: "Connect Mastermind", status: "canceled", endedAt: Date.parse("2025-01-01T15:00:00Z") }] } });
+  assert.equal(s.tme.status, "Verified active");
+  assert.match(s.tme.evidence, /The Membership Experience Plus/);
+  assert.deepStrictEqual(s.products, ["Connect Mastermind (canceled, ended Jan 1, 2025)"]);
+  s = sf.stripeFacts({ stripe: { ...base, subscriptions: [{ account: "TME", product: "The Membership Experience Plus", status: "canceled", endedAt: Date.parse("2025-06-01T15:00:00Z") }] } });
+  assert.equal(s.tme.status, "Historical");
+  assert.equal(sf.stripeFacts({ stripe: { ...base, partial: ["TME charges"] } }).tme.status, "Unverified");
+  assert.equal(sf.stripeFacts({ stripe: base }).tme.status, "Not found");
+  s = sf.stripeFacts({ stripe: { ...base, possible: [{ account: "TME", email: "j@other.com", paid: 500, reason: "same name only" }], shared: [{ account: "North Results", last4: "4242", emails: 6 }] } });
+  assert.ok(s.notes.some((n) => /possible other profile j@other\.com \(\$500\.00 net\), same name only, NOT counted\. Needs verification/.test(n)));
+  assert.ok(s.notes.some((n) => /card ending 4242 is used by 6 emails/.test(n)));
+});
+
+function fakeHubspot(over = {}) {
+  return {
+    fetchTicket: async (id) => ({ id, subject: "Renewal and Refund Request", stageName: "Waiting on contact", senderEmail: "y@example.com", senderName: "Yvette Erger", body: "", createdAt: "2026-11-21T10:00:00Z", ownerId: "9" }),
+    getTicketEmails: async () => [{ from: "y@example.com", direction: "INCOMING_EMAIL", subject: "Refund", text: "I was charged $119 and want a refund.", ts: Date.parse("2026-11-21T10:00:00Z") }],
+    contactByEmail: async () => ({ id: "77", properties: { firstname: "Yvette", lastname: "Erger" } }),
+    fetchOwners: async () => ({ 9: "zyra@membership.io" }),
+    ...over,
+  };
+}
+const fakeCb = (custs = [{ id: "c1" }], snap = DCA) => ({ findCustomersByEmail: async () => custs, billingSnapshot: async () => snap });
+const fakeAssess = (stripe) => async () => ({ self: { name: "Yvette Erger", otherEmails: [], tme: 0, outside: [], stripe: stripe || { accounts: [{ key: "tme", label: "TME", customers: 0, paid: 0, charges: 0 }, { key: "nr", label: "North Results", customers: 0, paid: 0, charges: 0 }], subscriptions: [], possible: [], shared: [], linked: [], partial: [], errors: [] } } });
+
+test("gatherFacts: a clean match needs no confirmation and names its sources", async () => {
+  const f = await sf.gatherFacts({ ticketId: "51667054454", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess() });
+  assert.equal(f.name, "Yvette Erger");
+  assert.equal(f.ticket.owner, "zyra@membership.io");
+  assert.equal(f.needsConfirm, false);
+  assert.deepStrictEqual(f.warnings, []);
+  assert.equal(f.correspondence[0].who, "customer");
+  assert.deepStrictEqual(f.matched, { chargebee: ["c1"], stripeProfiles: 0, hubspotContact: "77" });
+  assert.match(f.sources.join(" | "), /HubSpot: ticket 51667054454, 1 message, contact 77 \| Chargebee: 1 customer \(c1\)/);
+});
+
+test("gatherFacts: two Chargebee customers on one email need confirmation; an outage is marked, never filled in", async () => {
+  let f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb([{ id: "c1" }, { id: "c2" }]), assess: fakeAssess() });
+  assert.equal(f.needsConfirm, true);
+  assert.ok(f.verification.some((v) => /2 customers on y@example\.com \(c1, c2\)/.test(v)));
+  f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: { findCustomersByEmail: async () => { throw new Error("503"); } }, assess: fakeAssess() });
+  assert.equal(f.chargebee.ok, false);
+  assert.ok(f.warnings.some((w) => /Chargebee unavailable \(503\)/.test(w)));
+  const p = sd.templateParts({ facts: f, draft: { issue: "refund request", request: "x", reason: "y", review_requested: "z" } });
+  assert.match(p.details.join("\n"), /\*Current Plan:\* _Unknown \(Chargebee unavailable\)_/);
+  assert.match(p.billing.join("\n"), /\*Last Successful Charge:\* _Unknown \(Chargebee unavailable\)_/);
+  f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot({ getTicketEmails: async () => [] }), cb: fakeCb(), assess: fakeAssess() });
+  assert.ok(f.warnings.some((w) => /Couldn't retrieve the conversation/.test(w)));
+});
+
+test("narrative: JSON parsed and cleaned; a failed model leaves fields for the agent, flagged", async () => {
+  const r = sd.parseNarrative('noise {"issue": "refund request after renewal", "request": "The customer says they were charged — and want money back.", "reason": "r", "review_requested": "Refund $119.00 (invoice 105041)?", "request_type": "refund", "customer_asked_for_refund": true} tail');
+  assert.equal(r.issue, "refund request after renewal");
+  assert.equal(r.request, "The customer says they were charged, and want money back.");
+  assert.equal(sd.parseNarrative("not json"), null);
+  const f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess() });
+  const n = await sd.narrate({ facts: f }, { run: async () => { throw new Error("usage limit"); } });
+  assert.equal(n.aiFailed, true);
+  assert.match(n.request, /I was charged \$119 and want a refund/);
+  assert.equal(n.reason, "");
+  const prompt = sd.narrativePrompt({ facts: f, dossier: "DA: renewal on Nov 4" });
+  assert.match(prompt, /BILLING FACTS:[\s\S]*Last successful charge: \$119\.00 on Nov 4, 2026, invoice 105041/);
+  assert.match(prompt, /never attribute a refund request the customer didn't make/);
+  assert.match(prompt, /INTERNAL ANALYSIS \(our Digital Assistant's notes, not customer statements\):\nDA: renewal on Nov 4/);
+});
+
+function storeFile() { const dir = fs.mkdtempSync(path.join(os.tmpdir(), "succ-")); return { file: path.join(dir, "s.db"), dir }; }
+
+test("store: one escalation per preview, versioned decisions, notes written once", () => {
+  const { file, dir } = storeFile();
+  const s = openStore(file);
+  try {
+    const a = s.create({ id: "E1", draft_id: "d1", ticket_id: "T", initiator: "U1", created_at: 1, snapshot_at: 1, customer_email: "y@example.com", facts: { x: 1 }, draft: { issue: "i" } });
+    const b = s.create({ id: "E2", draft_id: "d1", ticket_id: "T", initiator: "U1", created_at: 2 });
+    assert.equal(a.created, true); assert.equal(b.created, false); assert.equal(b.esc.id, "E1");
+    assert.equal(s.forTicket("T").id, "E1");
+    let t = s.transition("E1", 0, "refund_denied", { actor: "K", action: "deny", comment: "no" });
+    assert.equal(t.ok, true); assert.equal(t.esc.version, 1);
+    t = s.transition("E1", 0, "refund_approved", { actor: "K2", action: "approve" });
+    assert.equal(t.ok, false, "a stale version is refused");
+    assert.deepStrictEqual(s.decisions("E1").map((d) => [d.action, d.status_from, d.status_to]), [["deny", "pending_review", "refund_denied"]]);
+    assert.equal(s.queueNote({ key: "E1:posted", escalation_id: "E1", ticket_id: "T", body: "b" }), true);
+    assert.equal(s.queueNote({ key: "E1:posted", escalation_id: "E1", ticket_id: "T", body: "b" }), false);
+    s.create({ id: "E3", draft_id: "d3", ticket_id: "T", initiator: "U1", created_at: 3, replaces: "E1" });
+    assert.equal(s.forTicket("T").id, "E3", "a replaced escalation isn't the live one");
+  } finally { s.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+const ESC = { id: "E1", status: "pending_review", version: 0, initiator: "UZYRA", test: false, facts: { chargebee: { invoices: [{ id: "105041", amount: 119, currency: "USD", date: day("2026-11-04T15:00:00Z") }], last: { invoice: "105041" } }, name: "Yvette" }, draft: { issue: "refund request" } };
+const vals = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { v: typeof v === "object" ? v : { value: v } }]));
+
+test("decision modals: charge + full/partial amount, required reasons, and an override reason to change a decision", () => {
+  let r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "cb|105041|119|USD" } }, f_amount_mode: { selected_option: { value: "full" } } }), ESC);
+  assert.deepStrictEqual([r.decision.amount, r.decision.charge_ref, r.decision.status_to], [119, "invoice 105041 ($119.00)", "refund_approved"]);
+  r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "cb|105041|119|USD" } }, f_amount_mode: { selected_option: { value: "partial" } }, f_amount: "200" }), ESC);
+  assert.match(r.errors.f_amount, /More than the charge/);
+  r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "other" } }, f_amount_mode: { selected_option: { value: "full" } } }), ESC);
+  assert.ok(r.errors.f_ref && r.errors.f_amount);
+  assert.match(sd.readDecision("deny", vals({ f_reason: "" }), ESC).errors.f_reason, /required/);
+  r = sd.readDecision("other", vals({ f_response: "Need their invoice", f_category: { selected_option: { value: "Need More Information" } } }), ESC);
+  assert.equal(r.decision.status_to, "more_info");
+  assert.match(sd.readDecision("deny", vals({ f_reason: "policy" }), { ...ESC, status: "refund_approved" }).errors.f_override, /why/i);
+  const view = sd.decisionView({ kind: "approve", esc: ESC, version: 0 });
+  assert.equal(view.blocks.find((b) => b.block_id === "f_charge").element.initial_option.value, "cb|105041|119|USD");
+  assert.match(JSON.stringify(view), /No money moves/);
+});
+
+test("who decides: approvers only, never their own escalation (unless allowed); the tester decides a test", () => {
+  process.env.SUCCESS_APPROVERS = "UKARLEIGH,UBRANDON";
+  try {
+    assert.equal(se.canDecide({ ...ESC, initiator: "UZYRA" }, "UKARLEIGH"), null);
+    assert.match(se.canDecide({ ...ESC, initiator: "UZYRA" }, "UZYRA"), /Only Success approvers/);
+    assert.match(se.canDecide({ ...ESC, initiator: "UBRANDON" }, "UBRANDON"), /another Success approver/);
+    process.env.SUCCESS_SELF_APPROVE = "UBRANDON";
+    assert.equal(se.canDecide({ ...ESC, initiator: "UBRANDON" }, "UBRANDON"), null);
+    assert.equal(se.canDecide({ ...ESC, test: true, initiator: "UTESTER" }, "UTESTER"), null);
+    assert.match(se.canReopen({ ...ESC, status: "pending_review" }, "UZYRA"), /waiting on more information/);
+    assert.equal(se.canReopen({ ...ESC, status: "more_info" }, "UZYRA"), null);
+  } finally { delete process.env.SUCCESS_APPROVERS; delete process.env.SUCCESS_SELF_APPROVE; }
+});
+
+test("post: the Success template, three buttons (plus re-open on more info), a header within Slack's limit", async () => {
+  const f = await sf.gatherFacts({ ticketId: "51667054454", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess() });
+  const esc = { id: "E1", status: "pending_review", initiator: "UZYRA", created_at: Date.now(), snapshot_at: f.at, facts: f, draft: { issue: "refund request after the first full-price month", request: "The customer asks for a refund of $119.", reason: "Coupon ended.", review_requested: "Refund $119.00 (invoice 105041)?" } };
+  const blocks = sd.postBlocks(esc, []);
+  const txt = JSON.stringify(blocks);
+  for (const s of ["Hi Karleigh and Success Team", "Customer Details:", "*TME+ Status:* Not found", "Membership.io Lifetime Net Paid:* $119.00 net", "Last Successful Charge:* $119.00 on Nov 4, 2026, invoice 105041 (invoiced Nov 4, 2026)", "Relevant Billing History", "Success Team Review Requested", "Source / Verification Notes"]) assert.ok(txt.includes(s), s);
+  const actions = blocks.find((b) => b.type === "actions").elements.map((e) => e.action_id);
+  assert.deepStrictEqual(actions, ["succ_approve", "succ_deny", "succ_other"]);
+  assert.ok(blocks.find((b) => b.type === "header").text.text.length <= 150);
+  assert.ok(sd.postBlocks({ ...esc, status: "more_info" }, []).find((b) => b.type === "actions").elements.some((e) => e.action_id === "succ_reopen"));
+  const pv = sd.previewView({ draftId: "d", esc: { ...esc, facts: { ...f, needsConfirm: true } }, where: "<#C1>" });
+  assert.ok(pv.blocks.some((b) => b.block_id === "f_confirm" && !b.optional), "an ambiguous match must be confirmed");
+  assert.equal(pv.submit.text, "Post escalation");
+});
+
+test("card status block goes right above the card's buttons and replaces an older one", () => {
+  const blocks = [{ type: "section" }, { type: "context", block_id: "succ_status", elements: [] }, { type: "actions", elements: [] }];
+  const out = se.withStatusBlock(blocks, "🚨 new");
+  assert.deepStrictEqual(out.map((b) => b.block_id || b.type), ["section", "succ_status", "actions"]);
+  assert.equal(out[1].elements[0].text, "🚨 new");
+});
+
+// A fake Slack Web API that records calls.
+function fakeClient() {
+  const calls = [];
+  const rec = (name, ret) => async (a) => { calls.push([name, a]); return typeof ret === "function" ? ret(a) : ret; };
+  return {
+    calls,
+    chat: { postMessage: rec("post", (a) => ({ channel: a.channel, ts: String(1000 + calls.length) })), update: rec("update", {}), getPermalink: rec("permalink", { permalink: "https://slack/p/1" }), postEphemeral: rec("ephemeral", {}) },
+    conversations: { open: rec("open", { channel: { id: "D1" } }), history: rec("history", { messages: [{ text: "card", attachments: [{ color: "#16A34A", fallback: "f", blocks: [{ type: "section" }, { type: "actions", elements: [] }] }] }] }), replies: rec("replies", { messages: [] }) },
+    users: { info: rec("users", { user: { profile: { real_name: "Brandon B" } } }) },
+    auth: { test: rec("auth", { user_id: "UDA", bot_id: "BDA" }) },
+  };
+}
+
+test("live flow: post once, sync the card and thread, note written once and retried on failure", async () => {
+  const { file, dir } = storeFile();
+  const s = openStore(file);
+  se.useStore(s);
+  try {
+    const f = await sf.gatherFacts({ ticketId: "T1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess() });
+    let fail = true;
+    const notes = [];
+    const d = { log: () => {}, alert: () => {}, createNote: async (o) => { notes.push(o); if (fail) throw new Error("HubSpot 502"); return { id: "N1" }; } };
+    const client = fakeClient();
+    const { esc } = s.create({ id: "E1", draft_id: "d1", ticket_id: "T1", initiator: "UZYRA", created_at: Date.now(), snapshot_at: f.at, source_channel: "C0BER0XHD2S", source_ts: "9.1", card_channel: "C0BER0XHD2S", card_ts: "9.1", customer_email: f.email, facts: f, draft: { issue: "refund request", request: "r", reason: "x", review_requested: "y" } });
+    const posted = await se.postEscalation(client, esc, d);
+    assert.equal(posted.target_channel, "C075KKQHSHW");
+    assert.equal(posted.permalink, "https://slack/p/1");
+    const posts = client.calls.filter((c) => c[0] === "post");
+    assert.equal(posts[0][1].channel, "C075KKQHSHW");
+    assert.match(posts[1][1].text, /Success escalation E1: 🟡 \*Pending review\* · <https:\/\/slack\/p\/1\|View escalation>/);
+    assert.equal(posts[1][1].thread_ts, "9.1");
+    const cardUpdate = client.calls.find((c) => c[0] === "update" && c[1].attachments);
+    assert.equal(cardUpdate[1].attachments[0].color, "#16A34A");
+    assert.deepStrictEqual(cardUpdate[1].attachments[0].blocks.map((b) => b.block_id || b.type), ["section", "succ_status", "actions"]);
+    assert.equal(notes.length, 1);
+    assert.equal(notes[0].ticketId, "T1");
+    assert.equal(s.note("E1:posted").status, "pending");
+    fail = false;
+    await se.retryNotes(d);
+    await se.retryNotes(d);
+    assert.equal(notes.length, 2, "retried once, then done");
+    assert.equal(s.note("E1:posted").status, "done");
+    // a decision updates the post, replies in the thread (notifying the agent), updates the status line, notes it once
+    const t = s.transition("E1", 0, "refund_approved", { actor: "UKARLEIGH", action: "approve", charge_ref: "invoice 105041 ($119.00)", amount: 119, currency: "USD" });
+    await se.afterDecision(client, t.esc, s.decisions("E1").slice(-1)[0], d);
+    const reply = client.calls.filter((c) => c[0] === "post").pop()[1];
+    assert.match(reply.text, /🟢 <@UKARLEIGH> approved a refund of \$119\.00 for invoice 105041 \(\$119\.00\)\. Status: refund approved, pending processing\. No money has moved.* <@UZYRA>$/);
+    assert.ok(client.calls.some((c) => c[0] === "update" && c[1].ts === s.get("E1").status_ts && /Refund approved, pending processing/.test(c[1].text)));
+    assert.equal(notes.length, 3);
+    assert.match(notes[2].body, /Success decision on escalation E1:<\/b> Refund approved, pending processing/);
+  } finally { s.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("test flow: posts in the tester's DM and shows HubSpot notes instead of writing them", async () => {
+  const { file, dir } = storeFile();
+  const s = openStore(file);
+  se.useStore(s);
+  try {
+    const f = await sf.gatherFacts({ ticketId: "T1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess() });
+    let wrote = 0;
+    const d = { log: () => {}, alert: () => {}, createNote: async () => { wrote++; return { id: "N" }; } };
+    const client = fakeClient();
+    const { esc } = s.create({ id: "E9", draft_id: "d9", ticket_id: "T1", test: true, initiator: "UBRANDON", created_at: Date.now(), snapshot_at: f.at, facts: f, draft: { issue: "refund request", request: "r", reason: "x", review_requested: "y" } });
+    const posted = await se.postEscalation(client, esc, d);
+    assert.equal(posted.target_channel, "D1");
+    assert.equal(wrote, 0);
+    const note = client.calls.filter((c) => c[0] === "post").pop()[1];
+    assert.match(note.text, /HubSpot note \(test: NOT written to ticket T1\)/);
+    assert.match(JSON.stringify(client.calls.find((c) => c[0] === "post")[1].blocks), /TEST escalation in your DMs/);
+  } finally { s.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a failed post leaves no record behind, so the next click isn't a duplicate", async () => {
+  const { file, dir } = storeFile();
+  const s = openStore(file);
+  se.useStore(s);
+  try {
+    const client = fakeClient();
+    client.chat.postMessage = async (a) => { if (a.blocks) throw Object.assign(new Error("x"), { data: { error: "not_in_channel" } }); client.calls.push(["post", a]); return { ts: "1" }; };
+    const f = await sf.gatherFacts({ ticketId: "T1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess() });
+    const { esc } = s.create({ id: "E5", draft_id: "d5", ticket_id: "T1", initiator: "U1", created_at: 1, source_channel: "C1", source_ts: "1.1", facts: f, draft: { issue: "i" } });
+    assert.equal(await se.postEscalation(client, esc, { log: () => {} }), null);
+    assert.equal(s.forTicket("T1"), null);
+    assert.match(client.calls.find((c) => c[0] === "post")[1].text, /I'm not a member of <#C075KKQHSHW>/);
+  } finally { s.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

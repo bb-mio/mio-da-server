@@ -169,7 +169,71 @@ function createChargebeeClient({ apiKey, site } = {}) {
     };
   }
 
-  return { lookup, summarize, findCustomersByEmail, getCustomer, isCustomer, consoleUrl, site, recentBilling, valueByEmail, valueByCustomerIds, findCustomersByName, customerCards };
+  // Everything a Success escalation states about some customers (successFacts.js, PRD 5.3,
+  // 2026-11-23): every invoice (invoice date, paid date, payment date, coupon discounts), credit
+  // notes (refunds), subscriptions with their coupons, each coupon's term (one-time or recurring)
+  // and the plan/add-on names. Amounts in major units. A coupon or price that can't be read is
+  // recorded with its error, never guessed.
+  async function billingSnapshot(customerIds) {
+    const out = { customers: [], subscriptions: [], invoices: [], credits: [], coupons: {}, itemPrices: {}, errors: [] };
+    const major = (c) => (c || 0) / 100;
+    for (const id of [...new Set(customerIds)].filter(Boolean)) {
+      const c = await getCustomer(id);
+      if (!c) { out.errors.push(`customer ${id} not found`); continue; }
+      out.customers.push({ id: c.id, email: c.email || "", name: [c.first_name, c.last_name].filter(Boolean).join(" ") || c.company || "", createdAt: c.created_at || null, url: consoleUrl(c.id) });
+      let offset, pages = 0;
+      do {
+        const d = await get("invoices", { "customer_id[is]": c.id, limit: 100, offset, "sort_by[desc]": "date" });
+        for (const { invoice: i } of d.list || []) {
+          const pay = (i.linked_payments || []).filter((p) => p.txn_status === "success").sort((a, b) => (b.txn_date || 0) - (a.txn_date || 0))[0];
+          out.invoices.push({
+            id: i.id, customerId: c.id, subscriptionId: i.subscription_id || null, status: i.status, currency: i.currency_code || "USD",
+            date: i.date || null, paidAt: i.paid_at || null, paymentDate: pay ? pay.txn_date : null,
+            total: major(i.total), paid: major(i.amount_paid), due: major(i.amount_due), credits: major(i.credits_applied), writeOff: major(i.write_off_amount),
+            discounts: (i.discounts || []).map((x) => ({ amount: major(x.amount), type: x.entity_type || "", coupon: /coupon/.test(x.entity_type || "") ? x.entity_id || null : null, description: x.description || "" })),
+            lines: (i.line_items || []).map((l) => ({ description: l.description || "", amount: major(l.amount), entityType: l.entity_type || "", entityId: l.entity_id || "", from: l.date_from || null, to: l.date_to || null })),
+          });
+        }
+        offset = d.next_offset; pages++;
+      } while (offset && pages < 20);
+      const cn = await get("credit_notes", { "customer_id[is]": c.id, limit: 100 });
+      for (const { credit_note: n } of cn.list || []) {
+        out.credits.push({ id: n.id, customerId: c.id, date: n.date || null, total: major(n.total), refunded: major(n.amount_refunded), status: n.status, type: n.type || "", reason: n.create_reason_code || "", invoice: n.reference_invoice_id || null, currency: n.currency_code || "USD" });
+      }
+      for (const { subscription: s } of (await get("subscriptions", { "customer_id[is]": c.id, limit: 50 })).list || []) {
+        const items = s.subscription_items || [];
+        const plan = items.find((x) => x.item_type === "plan");
+        out.subscriptions.push({
+          id: s.id, customerId: c.id, status: s.status, currency: s.currency_code || "USD",
+          planItemPriceId: plan ? plan.item_price_id : null, planUnitPrice: plan ? major(plan.unit_price) : null, planAmount: plan ? major(plan.amount) : null,
+          billingPeriod: s.billing_period || null, billingPeriodUnit: s.billing_period_unit || null,
+          addons: items.filter((x) => x.item_type === "addon").map((x) => ({ id: x.item_price_id, quantity: x.quantity || 1, amount: major(x.amount) })),
+          coupons: (s.coupons || []).map((k) => ({ id: k.coupon_id, applyTill: k.apply_till || null, appliedCount: k.applied_count || 0 })),
+          createdAt: s.created_at || null, startedAt: s.started_at || null, activatedAt: s.activated_at || null,
+          currentTermStart: s.current_term_start || null, currentTermEnd: s.current_term_end || null, nextBillingAt: s.next_billing_at || null,
+          cancelledAt: s.cancelled_at || null, cancelReason: s.cancel_reason || null, pauseDate: s.pause_date || null, resumeDate: s.resume_date || null,
+          dues: major(s.total_dues),
+        });
+      }
+    }
+    const couponIds = new Set([...out.subscriptions.flatMap((s) => s.coupons.map((k) => k.id)), ...out.invoices.flatMap((i) => i.discounts.map((x) => x.coupon))].filter(Boolean));
+    for (const id of couponIds) {
+      try {
+        const k = (await get(`coupons/${encodeURIComponent(id)}`)).coupon;
+        out.coupons[id] = { id, name: k.name || id, durationType: k.duration_type || null, durationMonths: k.duration_month || null, discountType: k.discount_type || null, percent: k.discount_percentage == null ? null : k.discount_percentage, amount: k.discount_amount == null ? null : major(k.discount_amount), status: k.status || null };
+      } catch (e) { out.coupons[id] = { id, error: e.response ? `HTTP ${e.response.status}` : e.message }; }
+    }
+    const priceIds = new Set(out.subscriptions.flatMap((s) => [s.planItemPriceId, ...s.addons.map((a) => a.id)]).filter(Boolean));
+    for (const id of priceIds) {
+      try {
+        const p = (await get(`item_prices/${encodeURIComponent(id)}`)).item_price;
+        out.itemPrices[id] = { id, name: p.external_name || p.name || id, price: p.price == null ? null : major(p.price), currency: p.currency_code || null, period: p.period || null, periodUnit: p.period_unit || null };
+      } catch (e) { out.itemPrices[id] = { id, name: id, error: e.response ? `HTTP ${e.response.status}` : e.message }; }
+    }
+    return out;
+  }
+
+  return { lookup, summarize, findCustomersByEmail, getCustomer, isCustomer, consoleUrl, site, recentBilling, valueByEmail, valueByCustomerIds, findCustomersByName, customerCards, billingSnapshot };
 }
 
 module.exports = { createChargebeeClient, summarizeSub, DEFAULT_SITE };

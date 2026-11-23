@@ -1,0 +1,231 @@
+"use strict";
+// successFacts: what a Success escalation states, from HubSpot, Chargebee and the TME / North
+// Results Stripe accounts (PRD "Digital Assistant | Success Escalation Workflow" v1.0, sections
+// 5.1-5.4). Every financial field is computed here from billing records, never written by the
+// model. Anything missing or ambiguous is marked (Unknown / Not found / Needs verification).
+const PORTAL = process.env.HUBSPOT_PORTAL_ID || "23365482";
+const STAFF = /@(membership\.io|searchie\.io)\s*$/i;
+const LIVE = ["active", "in_trial", "future", "paused", "non_renewing"];
+const STRIPE_LIVE = ["active", "trialing", "past_due"];
+
+const fmtDate = (unix) => (unix ? new Date(Number(unix) * 1000).toLocaleDateString("en-US", { timeZone: "America/New_York", year: "numeric", month: "short", day: "numeric" }) : null);
+const fmtMs = (ms) => (ms ? fmtDate(Math.floor(Number(ms) / 1000)) : null);
+const round2 = (n) => Math.round(Number(n || 0) * 100) / 100;
+function money(n, cur = "USD") {
+  const s = Math.abs(Number(n || 0)).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const sign = Number(n) < 0 ? "-" : "";
+  return String(cur || "USD").toUpperCase() === "USD" ? `${sign}$${s}` : `${sign}${s} ${String(cur).toUpperCase()}`;
+}
+const periodLabel = (n, unit) => (!unit ? null : Number(n) > 1 ? `every ${n} ${unit}s` : ({ year: "Yearly", month: "Monthly", week: "Weekly", day: "Daily" }[unit] || unit));
+
+function couponTerm(k) {
+  if (!k || k.error) return "term unknown";
+  if (k.durationType === "one_time") return "one-time";
+  if (k.durationType === "forever") return "recurring, no end";
+  if (k.durationType === "limited_period") return `recurring for ${k.durationMonths || "?"} month${Number(k.durationMonths) === 1 ? "" : "s"}`;
+  return k.durationType || "term unknown";
+}
+function couponLabel(k, id) {
+  if (!k || k.error) return `coupon ${id} (details unavailable${k && k.error ? `: ${k.error}` : ""})`;
+  const off = k.discountType === "percentage" && k.percent != null ? `${k.percent}% off` : k.amount != null ? `${money(k.amount)} off` : "discount";
+  return `coupon "${k.name}" (${off}, ${couponTerm(k)})`;
+}
+
+// ---- Chargebee (PRD 5.3) ----
+function chargebeeFacts(snap) {
+  const subs = [...(snap.subscriptions || [])].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const current = subs.find((s) => LIVE.includes(s.status)) || subs[0] || null;
+  const others = subs.filter((s) => s !== current);
+  const invoices = [...(snap.invoices || [])].sort((a, b) => (a.date || 0) - (b.date || 0));
+  const paid = invoices.filter((i) => i.status === "paid");
+  const refunds = (snap.credits || []).filter((c) => c.refunded > 0);
+
+  // Lifetime net per currency: payments on paid invoices minus refunds (credit notes refunded).
+  const net = {}, gross = {}, refunded = {};
+  for (const i of paid) { gross[i.currency] = round2((gross[i.currency] || 0) + i.paid); net[i.currency] = round2((net[i.currency] || 0) + i.paid); }
+  for (const c of refunds) { refunded[c.currency] = round2((refunded[c.currency] || 0) + c.refunded); net[c.currency] = round2((net[c.currency] || 0) - c.refunded); }
+
+  const charged = paid.filter((i) => i.paid > 0);
+  const when = (i) => i.paymentDate || i.paidAt || i.date || 0;
+  const last = charged.slice().sort((a, b) => when(b) - when(a))[0] || null;
+
+  const price = (id) => (snap.itemPrices || {})[id] || null;
+  const coupon = (id) => (snap.coupons || {})[id] || null;
+  let plan = null, renewal = null;
+  if (current) {
+    const ip = price(current.planItemPriceId);
+    const name = (ip && ip.name) || current.planItemPriceId || "Unknown plan";
+    const per = periodLabel(current.billingPeriod, current.billingPeriodUnit);
+    const regular = ip && ip.price != null ? ip.price : current.planUnitPrice;
+    plan = { name, period: per, status: current.status, regularPrice: regular, currency: current.currency, label: `${name}${per ? `, ${per}` : ""}, ${current.status.replace(/_/g, "-")}${regular != null ? ` (plan price ${money(regular, current.currency)})` : ""}` };
+    const recurring = current.coupons.map((c) => ({ ...c, k: coupon(c.id) })).filter((c) => c.k && !c.k.error && c.k.durationType !== "one_time" && !(c.k.durationType === "limited_period" && c.appliedCount >= (c.k.durationMonths || 0)));
+    if (current.status === "non_renewing") renewal = `Set to cancel at the end of the term on ${fmtDate(current.currentTermEnd) || "an unknown date"}; no further renewal is scheduled`;
+    else if (current.status === "cancelled") renewal = `Cancelled ${fmtDate(current.cancelledAt) || "(date unknown)"}${current.cancelReason ? ` (${current.cancelReason.replace(/_/g, " ")})` : ""}`;
+    else if (current.status === "paused") renewal = `Paused${current.pauseDate ? ` since ${fmtDate(current.pauseDate)}` : ""}${current.resumeDate ? `, resumes ${fmtDate(current.resumeDate)}` : ""}`;
+    else if (current.nextBillingAt) {
+      renewal = `Next billing ${fmtDate(current.nextBillingAt)}`;
+      if (recurring.length) renewal += `; ${recurring.map((c) => couponLabel(c.k, c.id)).join(", ")} still applies, so check the renewal amount in Chargebee`;
+      else if (regular != null) renewal += ` at the plan price ${money(regular, current.currency)} (no recurring coupon on the subscription)`;
+    } else renewal = `No next billing date (status ${current.status})`;
+  }
+
+  // Coupons seen on the subscription or on invoices, with where they were applied.
+  const couponUse = {};
+  for (const i of invoices) for (const d of i.discounts) if (d.coupon) {
+    const u = couponUse[d.coupon] || (couponUse[d.coupon] = { id: d.coupon, invoices: 0, first: null, last: null, total: 0 });
+    u.invoices++; u.total = round2(u.total + d.amount);
+    if (!u.first || i.date < u.first) u.first = i.date;
+    if (!u.last || i.date > u.last) u.last = i.date;
+  }
+  for (const s of subs) for (const c of s.coupons) if (!couponUse[c.id]) couponUse[c.id] = { id: c.id, invoices: 0, first: null, last: null, total: 0, onSubscription: true };
+  const coupons = Object.values(couponUse).map((u) => {
+    const k = coupon(u.id);
+    const where = u.invoices ? `applied on ${u.invoices} invoice${u.invoices === 1 ? "" : "s"} (${fmtDate(u.first)}${u.first !== u.last ? ` to ${fmtDate(u.last)}` : ""}), ${money(u.total)} off in total` : "on the subscription, not applied to an invoice yet";
+    return { id: u.id, oneTime: !!(k && k.durationType === "one_time"), term: couponTerm(k), line: `${couponLabel(k, u.id)}: ${where}` };
+  });
+
+  // History, newest first, consecutive look-alike invoices grouped ("Jun 4 to Oct 4: 5 invoices, $0.00 each").
+  const sig = (i) => `${i.status}|${i.paid}|${i.total}|${i.discounts.map((d) => d.coupon || d.type).sort().join(",")}`;
+  const groups = [];
+  for (const i of invoices) {
+    const g = groups[groups.length - 1];
+    if (g && g.sig === sig(i)) g.items.push(i); else groups.push({ sig: sig(i), items: [i] });
+  }
+  const invLine = (g) => {
+    const a = g.items[0], z = g.items[g.items.length - 1];
+    const disc = a.discounts.filter((d) => d.coupon).map((d) => couponLabel(coupon(d.coupon), d.coupon));
+    const status = a.status === "paid" ? (a.paid > 0 ? "paid" : "invoiced, nothing charged") : a.status.replace(/_/g, " ");
+    if (g.items.length > 1) return `${fmtDate(a.date)} to ${fmtDate(z.date)}: ${g.items.length} invoices, ${money(a.paid, a.currency)} ${status} each${disc.length ? `, ${disc.join(", ")}` : ""} (invoices ${a.id} to ${z.id})`;
+    const dates = [`invoiced ${fmtDate(a.date)}`];
+    if (a.paidAt && fmtDate(a.paidAt) !== fmtDate(a.date)) dates.push(`paid ${fmtDate(a.paidAt)}`);
+    if (a.paymentDate && fmtDate(a.paymentDate) !== fmtDate(a.paidAt || a.date)) dates.push(`payment ${fmtDate(a.paymentDate)}`);
+    return `${fmtDate(a.paymentDate || a.paidAt || a.date)}: ${money(a.status === "paid" ? a.paid : a.total, a.currency)} ${status}${a.status !== "paid" && a.due ? ` (${money(a.due, a.currency)} due)` : ""}${disc.length ? `, ${disc.join(", ")}` : ""}, invoice ${a.id} (${dates.join(", ")})`;
+  };
+  const history = [
+    ...groups.slice().reverse().slice(0, 6).map((g) => ({ at: g.items[g.items.length - 1].date, line: invLine(g) })),
+    ...refunds.map((c) => ({ at: c.date, line: `${fmtDate(c.date)}: refund ${money(c.refunded, c.currency)}, credit note ${c.id}${c.invoice ? ` against invoice ${c.invoice}` : ""}${c.reason ? ` (${c.reason.replace(/_/g, " ")})` : ""}` })),
+  ].sort((a, b) => (b.at || 0) - (a.at || 0)).map((x) => x.line);
+
+  return {
+    ok: true,
+    customers: snap.customers || [],
+    plan, renewal,
+    addons: current ? current.addons.map((a) => `${(price(a.id) || {}).name || a.id}${a.quantity > 1 ? ` x${a.quantity}` : ""}`) : [],
+    dues: current && current.dues > 0 ? money(current.dues, current.currency) : null,
+    otherSubscriptions: others.map((s) => `${(price(s.planItemPriceId) || {}).name || s.planItemPriceId || s.id} (${s.status.replace(/_/g, " ")}, ${s.id})`),
+    net, gross, refunded,
+    last: last ? { invoice: last.id, amount: last.paid, currency: last.currency, invoiceDate: last.date, paidAt: last.paidAt, paymentDate: last.paymentDate, subscriptionId: last.subscriptionId } : null,
+    coupons, history,
+    invoices: charged.slice().sort((a, b) => when(b) - when(a)).slice(0, 10).map((i) => ({ id: i.id, amount: i.paid, currency: i.currency, date: when(i) })),
+    errors: snap.errors || [],
+  };
+}
+
+// ---- Stripe across TME and North Results (PRD 5.2), from clientValue's lookup ----
+function stripeFacts(self) {
+  const s = (self && self.stripe) || null;
+  if (!s) return { ok: false, accounts: [], subscriptions: [], tme: { status: "Unverified", evidence: "Stripe lookup unavailable" }, products: [], notes: [], partial: [], errors: [] };
+  const accounts = (s.accounts || []).map((a) => ({ key: a.key, label: a.label, net: round2(a.paid), charges: a.charges || 0, customers: a.customers || 0, lastAt: a.lastAt || null, otherCurrency: a.otherCurrency || 0 }));
+  const subs = s.subscriptions || [];
+  const isTme = (x) => /^(tme|TME)$/.test(String(x.account)) || /membership experience/i.test(String(x.account));
+  const mastermind = (x) => /mastermind/i.test(x.product || "");
+  const tmeSubs = subs.filter((x) => isTme(x) && !mastermind(x)).sort((a, b) => (b.since || 0) - (a.since || 0));
+  const partial = [...(s.partial || [])], errors = [...(s.errors || [])].map(String);
+  const incomplete = partial.length || errors.length;
+  let tme;
+  const live = tmeSubs.find((x) => STRIPE_LIVE.includes(x.status));
+  if (live) tme = { status: "Verified active", evidence: `TME Stripe subscription "${live.product}" (${live.status}${live.since ? `, since ${fmtMs(live.since)}` : ""})` };
+  else if (tmeSubs.length) tme = { status: "Historical", evidence: `TME Stripe subscription "${tmeSubs[0].product}" (${tmeSubs[0].status}${tmeSubs[0].endedAt ? `, ended ${fmtMs(tmeSubs[0].endedAt)}` : ""})` };
+  else if (incomplete) tme = { status: "Unverified", evidence: "the Stripe lookup was incomplete" };
+  else tme = { status: "Not found", evidence: "no TME Stripe subscription on the matched profiles" };
+  const products = [...new Set(subs.filter((x) => !(live && x === live)).map((x) => `${x.product}${x.status ? ` (${x.status}${STRIPE_LIVE.includes(x.status) ? "" : x.endedAt ? `, ended ${fmtMs(x.endedAt)}` : ""})` : ""}`))];
+  const notes = [];
+  for (const l of s.linked || []) notes.push(`Stripe ${l.account}: counted a linked profile ${l.email} (${l.reason || "linked"}${l.paid ? `, ${money(l.paid)} net` : ""})`);
+  for (const p of s.possible || []) notes.push(`Stripe ${p.account}: possible other profile ${p.email}${p.paid != null ? ` (${money(p.paid)} net)` : ""}, same name only, NOT counted. Needs verification.`);
+  for (const c of s.shared || []) notes.push(`Stripe ${c.account}: the card ending ${c.last4} is used by ${c.emails} emails (an agency or VA card?), so its charges were NOT counted`);
+  for (const a of accounts) if (a.otherCurrency) notes.push(`Stripe ${a.label}: ${a.otherCurrency} non-USD charge(s) not included in the USD total`);
+  return { ok: true, accounts, subscriptions: subs, tme, products, notes, partial, errors, emails: s.emails || [] };
+}
+
+// ---- gather everything for one ticket (PRD 4, steps 3-5) ----
+async function gatherFacts({ ticketId, hubspot, cb, assess, priorEscalations = () => [], log = () => {}, now = Date.now }) {
+  const f = { at: now(), ticket: { id: String(ticketId), url: `https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${ticketId}` }, contact: null, name: null, email: null, correspondence: [], chargebee: null, stripe: null, deals: null, warnings: [], verification: [], sources: [], needsConfirm: false, matched: {} };
+  const warn = (m) => { f.warnings.push(m); log(`success facts ${ticketId}: ${m}`); };
+  let t = null;
+  try {
+    t = await hubspot.fetchTicket(ticketId);
+    f.ticket = { ...f.ticket, subject: t.subject || "", stage: t.stageName || null, pipeline: t.pipelineName || null, createdAt: t.createdAt || null, lastCustomerAt: t.lastCustomerResponseAt || null, ownerId: t.ownerId || null, senderEmail: t.senderEmail || null, senderName: t.senderName || null, body: String(t.body || "").slice(0, 4000) };
+  } catch (e) { warn(`HubSpot ticket unavailable (${e.message}); add the customer's request yourself before posting`); }
+  const email = String((t && t.senderEmail) || "").trim().toLowerCase() || null;
+  f.email = email;
+  if (!email) warn("No customer email on the ticket, so Chargebee and Stripe weren't checked");
+
+  const soft = (p, what) => Promise.resolve(p).catch((e) => { warn(`${what} unavailable (${e.message})`); return null; });
+  const [emails, contact, owners, value, cbCustomers] = await Promise.all([
+    soft(hubspot.getTicketEmails(ticketId, 12), "HubSpot conversation"),
+    email && hubspot.contactByEmail ? soft(hubspot.contactByEmail(email, ["firstname", "lastname", "company"]), "HubSpot contact") : null,
+    hubspot.fetchOwners ? soft(hubspot.fetchOwners(require("axios")), "HubSpot owners") : null,
+    email ? soft(assess(email, { ticket: t, stripeBudgetMs: Number(process.env.STRIPE_BUDGET_RUN_MS || 40000) }), "Stripe and HubSpot value lookup") : null,
+    email && cb ? soft(cb.findCustomersByEmail(email), "Chargebee") : null,
+  ]);
+
+  // HubSpot (5.1)
+  f.correspondence = (emails || []).map((m) => ({ at: m.ts || null, from: m.from || "", who: m.from && !STAFF.test(m.from) ? "customer" : "us", subject: m.subject || "", text: String(m.text || "").replace(/\n{3,}/g, "\n\n").slice(0, 2500) }));
+  if (!f.correspondence.length && f.ticket.body) f.correspondence = [{ at: Date.parse(f.ticket.createdAt) || null, from: email || "", who: "customer", subject: f.ticket.subject, text: f.ticket.body.slice(0, 2500) }];
+  if (!f.correspondence.length) warn("Couldn't retrieve the conversation; write the customer's request yourself before posting");
+  if (owners && f.ticket.ownerId) f.ticket.owner = owners[String(f.ticket.ownerId)] || null;
+  if (contact) {
+    const p = contact.properties || {};
+    f.contact = { id: contact.id, name: [p.firstname, p.lastname].filter(Boolean).join(" ") || null, company: p.company || null, url: `https://app.hubspot.com/contacts/${PORTAL}/record/0-1/${contact.id}` };
+  }
+  const self = value && value.self ? value.self : null;
+  f.name = (f.contact && f.contact.name) || f.ticket.senderName || (self && self.name) || null;
+  f.sources.push(`HubSpot: ticket ${ticketId}${f.correspondence.length ? `, ${f.correspondence.length} message${f.correspondence.length === 1 ? "" : "s"}` : ""}${f.contact ? `, contact ${f.contact.id}` : ""}`);
+
+  // Chargebee (5.3, 5.4): customers on the ticket's email; if none, the contact's other HubSpot emails (flagged).
+  if (email && cb) {
+    let custs = cbCustomers || [], via = email;
+    if (cbCustomers && !custs.length && self && (self.otherEmails || []).length) {
+      for (const other of self.otherEmails) {
+        const found = (await soft(cb.findCustomersByEmail(other), "Chargebee")) || [];
+        if (found.length) { custs = found; via = other; break; }
+      }
+      if (custs.length) { f.needsConfirm = true; f.verification.push(`Chargebee: no customer on ${email}; matched on ${via}, another email on the HubSpot contact. Needs verification.`); }
+    }
+    if (cbCustomers === null) f.chargebee = { ok: false, error: null }; // the warning already says why
+    else if (!custs.length) { f.chargebee = { ok: true, notFound: true }; f.verification.push(`Chargebee: no customer found for ${[email, ...((self && self.otherEmails) || [])].join(", ")}`); }
+    else {
+      try {
+        f.chargebee = chargebeeFacts(await cb.billingSnapshot(custs.map((c) => c.id)));
+        f.chargebee.via = via;
+        if (custs.length > 1) { f.needsConfirm = true; f.verification.push(`Chargebee: ${custs.length} customers on ${via} (${custs.map((c) => c.id).join(", ")}); totals combine them. Confirm they're all this customer.`); }
+        if (f.chargebee.otherSubscriptions.length) f.verification.push(`Chargebee: other subscriptions on file: ${f.chargebee.otherSubscriptions.join("; ")}`);
+        for (const e of f.chargebee.errors) f.verification.push(`Chargebee: ${e}`);
+      } catch (e) { f.chargebee = { ok: false, error: e.message }; warn(`Chargebee billing unavailable (${e.message}); billing fields are Unknown. Retry before posting.`); }
+    }
+    f.matched.chargebee = (f.chargebee && f.chargebee.customers ? f.chargebee.customers.map((c) => c.id) : []);
+    if (f.chargebee && f.chargebee.ok && !f.chargebee.notFound) f.sources.push(`Chargebee: ${f.chargebee.customers.length} customer${f.chargebee.customers.length === 1 ? "" : "s"} (${f.matched.chargebee.join(", ")}), ${f.chargebee.history.length ? "invoices and credit notes" : "no invoices"}`);
+  }
+
+  // Stripe (5.2) and HubSpot deals, with discrepancies shown rather than resolved.
+  if (email) {
+    f.stripe = stripeFacts(self);
+    if (!self) warn("Stripe lookup unavailable; TME figures are Unknown");
+    else {
+      if (f.stripe.partial.length || f.stripe.errors.length) warn(`Stripe lookup incomplete (${[...f.stripe.partial, ...f.stripe.errors].join("; ")}); TME totals are partial`);
+      for (const n of f.stripe.notes) f.verification.push(n);
+      f.sources.push(`Stripe: ${f.stripe.accounts.map((a) => `${a.label} (${a.customers} profile${a.customers === 1 ? "" : "s"})`).join(", ")}`);
+      const stripeTme = f.stripe.accounts.reduce((s, a) => s + a.net, 0);
+      const dealsTme = Number(self.tme || 0);
+      f.deals = { tme: dealsTme, outside: (self.outside || []).map((d) => `${d.name} ${money(d.amount)} (${d.pipeline}, ${d.stage})`) };
+      if (dealsTme && Math.abs(dealsTme - stripeTme) >= 1) f.verification.push(`HubSpot won TME deals total ${money(dealsTme)}, Stripe shows ${money(stripeTme)} net. Not reconciled: the deals may not have been charged in Stripe, or were paid elsewhere.`);
+      if (self.mastermind && self.mastermind.stage) f.verification.push(`TME Mastermind Tracker: ${self.mastermind.stage}`);
+      f.matched.stripeProfiles = f.stripe.accounts.reduce((s, a) => s + a.customers, 0);
+    }
+  }
+  if (f.contact) f.matched.hubspotContact = f.contact.id;
+  for (const p of priorEscalations(email) || []) f.verification.push(`Earlier Success escalation ${p.id} (${p.status}) on ticket ${p.ticket_id}${p.permalink ? `: ${p.permalink}` : ""}`);
+  return f;
+}
+
+module.exports = { gatherFacts, chargebeeFacts, stripeFacts, money, fmtDate, fmtMs, couponTerm, couponLabel };

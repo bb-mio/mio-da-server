@@ -1626,7 +1626,10 @@ async function main() {
           await escalate.openModal({ client, trigger_id: body.trigger_id, sourceChannel: body.channel.id, thread_ts, user: body.user.id, log });
         } catch (e) { log("escalate open error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
-      boltApp.view("escalate_submit", async ({ ack, view, client }) => {
+      boltApp.view("escalate_submit", async ({ ack, view, body, client }) => {
+        // Picking #8-mio-success-questions runs the Success escalation workflow instead (when live).
+        try { if (await require("./successEscalation").interceptOldEscalate({ ack, body, view, client, hubspot, log })) return; }
+        catch (e) { log("success escalation intercept error: " + (e.data ? JSON.stringify(e.data) : e.message)); return; }
         await ack();
         try {
           const escalate = require("./escalate");
@@ -1637,6 +1640,10 @@ async function main() {
           try { const meta = JSON.parse(view.private_metadata || "{}"); if (meta.sourceChannel && meta.thread_ts) await client.chat.postMessage({ channel: meta.sourceChannel, thread_ts: meta.thread_ts, text: `🚨 Escalation failed: ${e.message}` }); } catch {}
         }
       });
+
+      // Success escalation workflow: card button, preview, post, decisions, HubSpot notes
+      // (src/successEscalation.js; PRD "Digital Assistant | Success Escalation Workflow", 2026-11-23).
+      try { require("./successEscalation").register(boltApp, { hubspot, log }); } catch (e) { log("success escalation failed to register: " + e.message); }
 
       // "🧪 Second opinion" → force a Codex review of a DA answer, with one revision
       // round (src/secondOpinion.js; the worker runs it, this only handles the click).
