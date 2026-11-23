@@ -256,4 +256,4 @@ async function buildAdminMap({ gh, outFile, now = Date.now }) {
   return { sha: short, platform: areas.platform.length, hub: areas.hub.length };
 }
 
-module.exports = { parseAreas, parseAccount, parseSettingsPages, renderAdminMap, makeGh, prodSha, buildAdminMap, REPO };
+module.exports = { parseAreas, parseAccount, parseSettingsPages, renderAdminMap, makeGh, prodSha, buildAdminMap, REPO, FILES, MESSAGES };
