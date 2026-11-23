@@ -123,6 +123,13 @@ test("gatherFacts: two Chargebee customers on one email need confirmation; an ou
   assert.ok(f.warnings.some((w) => /Couldn't retrieve the conversation/.test(w)));
 });
 
+test("the title never contradicts the plan's billing period", () => {
+  const monthly = { chargebee: { plan: { period: "Monthly" } } };
+  assert.equal(sd.fixPeriod("refund request after the annual renewal", monthly), "refund request after the renewal");
+  assert.equal(sd.fixPeriod("refund request after the monthly renewal", { chargebee: { plan: { period: "Yearly" } } }), "refund request after the renewal");
+  assert.equal(sd.fixPeriod("annual plan refund", {}), "annual plan refund");
+});
+
 test("narrative: JSON parsed and cleaned; a failed model leaves fields for the agent, flagged", async () => {
   const r = sd.parseNarrative('noise {"issue": "refund request after renewal", "request": "The customer says they were charged — and want money back.", "reason": "r", "review_requested": "Refund $119.00 (invoice 105041)?", "request_type": "refund", "customer_asked_for_refund": true} tail');
   assert.equal(r.issue, "refund request after renewal");

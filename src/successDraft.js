@@ -96,11 +96,20 @@ function defaultRun(prompt) {
   });
 }
 
+// The title is ours, not the customer's words: it must not contradict the plan's billing period (the
+// model called a monthly plan's renewal "annual" on 2026-11-23, prompt rule notwithstanding).
+function fixPeriod(issue, facts) {
+  const per = facts && facts.chargebee && facts.chargebee.plan && facts.chargebee.plan.period;
+  if (per === "Monthly") return issue.replace(/\b(annual|yearly)\s+/gi, "");
+  if (per === "Yearly") return issue.replace(/\bmonthly\s+/gi, "");
+  return issue;
+}
+
 // The model's fields, or a plain fallback the agent must complete (marked).
 async function narrate({ facts, dossier = "", note = "" }, { run = defaultRun, log = () => {} } = {}) {
   try {
     const r = parseNarrative(await run(narrativePrompt({ facts, dossier, note })));
-    if (r) return r;
+    if (r) return { ...r, issue: fixPeriod(r.issue, facts) };
     log("success draft: the model's reply wasn't usable JSON");
   } catch (e) { log(`success draft: model failed: ${e.message}`); }
   const lastCustomer = [...facts.correspondence].reverse().find((m) => m.who === "customer");
@@ -342,4 +351,4 @@ function noteHtml(kind, esc, { decision = null, names = {}, permalink = null } =
   return parts.join("");
 }
 
-module.exports = { narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postBlocks, decisionView, readDecision, decisionLine, noteHtml, etTime, clip };
+module.exports = { fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postBlocks, decisionView, readDecision, decisionLine, noteHtml, etTime, clip };
