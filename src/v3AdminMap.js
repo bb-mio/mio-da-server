@@ -12,6 +12,7 @@ const FILES = {
   account: "src/features/account/account-sections.ts",
   hubNav: "src/features/hubs/hub-nav-config.ts",
 };
+const MESSAGES = "src/lib/i18n/messages/en.json"; // English copy for t('key') labels
 
 // ---- string-aware scanner (skips '…', "…" and `…` with backslash escapes) ----
 function skipString(src, i) {
@@ -42,13 +43,8 @@ function stripComments(src) {
 
 const decl = (name) => new RegExp(`(?:export\\s+)?const\\s+${name}(?![\\w$])`);
 
-// The text inside the first open/close pair after "<declaration> … =".
-function sliceAfter(src, name, open, close, file) {
-  const m = decl(name).exec(src);
-  if (!m) throw new Error(`admin map: ${file}: "${name}" not found`);
-  const eq = src.indexOf("=", m.index);
-  const start = eq < 0 ? -1 : src.indexOf(open, eq);
-  if (start < 0) throw new Error(`admin map: ${file}: "${name}" has no ${open}`);
+// The text between src[start] (an open char) and its matching close.
+function balanced(src, start, open, close, file, name) {
   let depth = 0;
   for (let j = start; j < src.length; j++) {
     if (isQuote(src[j])) { j = skipString(src, j) - 1; continue; }
@@ -56,6 +52,37 @@ function sliceAfter(src, name, open, close, file) {
     else if (src[j] === close && --depth === 0) return src.slice(start + 1, j);
   }
   throw new Error(`admin map: ${file}: "${name}" never closes`);
+}
+
+// The text inside the first open/close pair after "<declaration> … =".
+function sliceAfter(src, name, open, close, file) {
+  const m = decl(name).exec(src);
+  if (!m) throw new Error(`admin map: ${file}: "${name}" not found`);
+  const eq = src.indexOf("=", m.index);
+  const start = eq < 0 ? -1 : src.indexOf(open, eq);
+  if (start < 0) throw new Error(`admin map: ${file}: "${name}" has no ${open}`);
+  return balanced(src, start, open, close, file, name);
+}
+
+// The body of the first array literal assigned inside function `name` ("const x: T[] = [ … ]"),
+// skipping the parameter list and return type (MIO-7873, 2026-11-20: the account sections moved
+// into accountSectionsFor()).
+function arrayInFunction(src, name, file) {
+  const m = new RegExp(`function\\s+${name}\\s*\\(`).exec(src);
+  if (!m) return null;
+  let j = m.index + m[0].length;
+  for (let depth = 1; j < src.length && depth; j++) {
+    if (isQuote(src[j])) { j = skipString(src, j) - 1; continue; }
+    if (src[j] === "(") depth++;
+    else if (src[j] === ")") depth--;
+  }
+  const bodyAt = src.indexOf("{", j);
+  if (bodyAt < 0) throw new Error(`admin map: ${file}: function ${name} has no body`);
+  const re = /=\s*\[/g;
+  re.lastIndex = bodyAt;
+  const hit = re.exec(src);
+  if (!hit) throw new Error(`admin map: ${file}: function ${name} builds no array I can read`);
+  return balanced(src, hit.index + hit[0].length - 1, "[", "]", file, name);
 }
 
 // Top-level comma-separated elements of an array body, trimmed, empties dropped.
@@ -80,17 +107,24 @@ function objects(body, file, what) {
 }
 
 const unesc = (v) => v.replace(/\\(.)/g, "$1");
-const str = (o, k) => {
+// A string field: a literal, or t('key') looked up in the English messages (MIO-7873, 2026-11-20:
+// admin copy moved to src/lib/i18n/messages/en.json, a flat key → text file).
+const str = (o, k, msgs = null) => {
   const m = o.match(new RegExp(`\\b${k}:\\s*(?:'((?:[^'\\\\]|\\\\.)*)'|"((?:[^"\\\\]|\\\\.)*)"|`+"`((?:[^`\\\\$]|\\\\.)*)`"+`)`));
-  return m ? unesc(m[1] ?? m[2] ?? m[3]) : null;
+  if (m) return unesc(m[1] ?? m[2] ?? m[3]);
+  const t = o.match(new RegExp(`\\b${k}:\\s*t\\(\\s*['"]([\\w.-]+)['"]\\s*[,)]`));
+  if (!t) return null;
+  const text = msgs && msgs[t[1]];
+  if (typeof text !== "string") throw new Error(`admin map: "${k}" is t('${t[1]}'), which isn't in ${MESSAGES}`);
+  return text;
 };
 const bool = (o, k) => { const m = o.match(new RegExp(`\\b${k}:\\s*(true|false)\\b`)); return m ? m[1] === "true" : null; };
 const flags = (body) => Object.fromEntries([...body.matchAll(/(\w+):\s*(true|false)\b/g)].map((m) => [m[1], m[2] === "true"]));
 
-function build(o, file, what, strs, bools, optionalStr = []) {
+function build(o, file, what, strs, bools, optionalStr = [], msgs = null) {
   const r = {};
   for (const k of strs) {
-    r[k] = str(o, k);
+    r[k] = str(o, k, msgs);
     if (r[k] === null && !optionalStr.includes(k)) throw new Error(`admin map: ${file}: ${what} is missing string field "${k}": ${o.slice(0, 60).replace(/\s+/g, " ")}`);
   }
   for (const k of bools) {
@@ -104,46 +138,51 @@ function needFlags(f, keys, file, what) {
   return f;
 }
 
-function parseAreas(src) {
+// msgs: the English messages (en.json) for labels written as t('key').
+function parseAreas(src, msgs = null) {
   const f = FILES.areas;
   const s = stripComments(src);
   const hold = s.match(/HOLD_SEQUENCE_DELIVERY_IN_PRODUCTION\s*(?::\s*\w+\s*)?=\s*(true|false)\b/);
   if (!hold) throw new Error(`admin map: ${f}: HOLD_SEQUENCE_DELIVERY_IN_PRODUCTION not found`);
   return {
     // path is optional: a rail item can open something in place instead of a page ("Ask", 2026-11-11).
-    platform: objects(sliceAfter(s, "platformAreas", "[", "]", f), f, "platformAreas").map((o) => build(o, f, "platform area", ["id", "label", "path"], ["enabled"], ["path"])),
-    hub: objects(sliceAfter(s, "hubAreas", "[", "]", f), f, "hubAreas").map((o) => build(o, f, "hub area", ["id", "label", "segment", "group"], ["enabled"])),
+    platform: objects(sliceAfter(s, "platformAreas", "[", "]", f), f, "platformAreas").map((o) => build(o, f, "platform area", ["id", "label", "path"], ["enabled"], ["path"], msgs)),
+    hub: objects(sliceAfter(s, "hubAreas", "[", "]", f), f, "hubAreas").map((o) => build(o, f, "hub area", ["id", "label", "segment", "group"], ["enabled"], [], msgs)),
     subFlags: needFlags(flags(sliceAfter(s, "areaSubFlags", "{", "}", f)), ["settingsV2"], f, "areaSubFlags"),
     platformSubFlags: needFlags(flags(sliceAfter(s, "platformSubFlags", "{", "}", f)), ["accountV2", "libraryV2"], f, "platformSubFlags"),
     sequenceDeliveryHeld: hold[1] === "true",
   };
 }
 
-function parseAccount(src) {
+function parseAccount(src, msgs = null) {
   const f = FILES.account;
   const s = stripComments(src);
-  // Since MIO-6394 (2026-11-10): ACCOUNT_SECTIONS = accountSectionsFor(env.X), the literal list is
-  // ALL_ACCOUNT_SECTIONS, and a section dropped by a .filter(… .id !== '…') shows only when X is set.
+  // Since MIO-6394 (2026-11-10): ACCOUNT_SECTIONS = accountSectionsFor(env.X), and a section dropped
+  // by a .filter(… .id !== '…') shows only when X is set. The full list is ALL_ACCOUNT_SECTIONS
+  // (2026-11-10) or, since MIO-7873 (2026-11-20), an array built inside accountSectionsFor() itself.
   const gate = s.match(/const\s+ACCOUNT_SECTIONS(?![\w$])[^=]*=\s*(\w+)\(\s*env\.(\w+)\s*\)/);
   const onlyIf = {};
   if (gate) {
     for (const x of s.matchAll(/\.filter\(\s*\(?\s*(\w+)\s*\)?\s*=>\s*\1\.id\s*!==\s*['"]([\w-]+)['"]\s*\)/g)) onlyIf[x[2]] = gate[2];
     if (!Object.keys(onlyIf).length) throw new Error(`admin map: ${f}: ACCOUNT_SECTIONS = ${gate[1]}(env.${gate[2]}) but I can't read which sections its filter drops`);
   }
-  const body = sliceAfter(s, gate ? "ALL_ACCOUNT_SECTIONS" : "ACCOUNT_SECTIONS", "[", "]", f);
+  const body = !gate ? sliceAfter(s, "ACCOUNT_SECTIONS", "[", "]", f)
+    : decl("ALL_ACCOUNT_SECTIONS").test(s) ? sliceAfter(s, "ALL_ACCOUNT_SECTIONS", "[", "]", f)
+    : arrayInFunction(s, gate[1], f);
+  if (body == null) throw new Error(`admin map: ${f}: ACCOUNT_SECTIONS = ${gate[1]}(…) but neither ALL_ACCOUNT_SECTIONS nor function ${gate[1]} is there`);
   const objs = elements(body).map((e) => {
     if (e[0] === "{") return e;
     if (/^[A-Z][A-Z0-9_]*$/.test(e)) return `{${sliceAfter(s, e, "{", "}", f)}}`;
     throw new Error(`admin map: ${f}: ACCOUNT_SECTIONS has an element I cannot resolve: ${e.slice(0, 40)}`);
   });
-  const out = objs.map((o) => { const r = build(o, f, "account section", ["id", "label", "to", "sub"], [], ["sub"]); return onlyIf[r.id] ? { ...r, onlyIf: onlyIf[r.id] } : r; });
+  const out = objs.map((o) => { const r = build(o, f, "account section", ["id", "label", "to", "sub"], [], ["sub"], msgs); return onlyIf[r.id] ? { ...r, onlyIf: onlyIf[r.id] } : r; });
   if (!out.length) throw new Error(`admin map: ${f}: no account sections parsed`);
   return out;
 }
 
-function parseSettingsPages(src) {
+function parseSettingsPages(src, msgs = null) {
   const f = FILES.hubNav;
-  const out = objects(sliceAfter(stripComments(src), "SETTINGS_PAGES", "[", "]", f), f, "SETTINGS_PAGES").map((o) => build(o, f, "settings page", ["id", "label"], []));
+  const out = objects(sliceAfter(stripComments(src), "SETTINGS_PAGES", "[", "]", f), f, "SETTINGS_PAGES").map((o) => build(o, f, "settings page", ["id", "label"], [], [], msgs));
   if (!out.length) throw new Error(`admin map: ${f}: no settings pages parsed`);
   return out;
 }
@@ -204,11 +243,14 @@ async function prodSha(gh) {
 async function buildAdminMap({ gh, outFile, now = Date.now }) {
   const sha = await prodSha(gh);
   const get = (p) => gh(`/repos/${REPO}/contents/${p}?ref=${sha}`, { raw: true });
-  const [areasSrc, accountSrc, navSrc] = await Promise.all([get(FILES.areas), get(FILES.account), get(FILES.hubNav)]);
-  const areas = parseAreas(areasSrc);
+  // The English messages: a commit from before the i18n catalog has none (404), and then any t('…')
+  // label fails loudly in str().
+  const messages = get(MESSAGES).then((t) => JSON.parse(t)).catch((e) => { if (e.status === 404) return null; throw new Error(`admin map: ${MESSAGES}: ${e.message}`); });
+  const [areasSrc, accountSrc, navSrc, msgs] = await Promise.all([get(FILES.areas), get(FILES.account), get(FILES.hubNav), messages]);
+  const areas = parseAreas(areasSrc, msgs);
   if (!areas.platform.length || !areas.hub.length) throw new Error("admin map: no areas parsed");
   const short = sha.slice(0, 9);
-  fs.writeFileSync(outFile, renderAdminMap({ areas, account: parseAccount(accountSrc), settingsPages: parseSettingsPages(navSrc), sha: short, generatedAt: new Date(now()).toISOString() }));
+  fs.writeFileSync(outFile, renderAdminMap({ areas, account: parseAccount(accountSrc, msgs), settingsPages: parseSettingsPages(navSrc, msgs), sha: short, generatedAt: new Date(now()).toISOString() }));
   return { sha: short, platform: areas.platform.length, hub: areas.hub.length };
 }
 

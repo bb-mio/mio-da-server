@@ -85,6 +85,7 @@ test("buildAdminMap reads the Production deployment's commit and writes the file
     if (p.includes("areas.ts")) return AREAS;
     if (p.includes("account-sections.ts")) return ACCOUNT;
     if (p.includes("hub-nav-config.ts")) return HUBNAV;
+    if (p.includes("messages/en.json")) throw Object.assign(new Error("GitHub 404"), { status: 404 }); // a commit before the i18n catalog
     throw new Error("unexpected " + p);
   };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "v3am-"));
@@ -211,4 +212,166 @@ test("makeGh fails fast on a 404 with .status", async () => {
   const gh = am.makeGh({ token: "x", fetchImpl, sleep: async () => {} });
   await assert.rejects(gh("/a"), (e) => e.status === 404);
   assert.equal(n, 1);
+});
+
+// mio-platform a554e36a6 (MIO-7873, 2026-11-20): the list is built inside accountSectionsFor() and every
+// label is t('key') from src/lib/i18n/messages/en.json. The refresh failed on 2026-11-23 with
+// "ALL_ACCOUNT_SECTIONS" not found.
+const ACCOUNT_I18N = `import type { PlatformIconName } from '@/components/ui/icon'
+import { env } from '@/lib/env'
+import { defaultT, type TFunction } from '@/lib/i18n'
+
+export type AccountSectionId =
+  | 'team'
+  | 'profile'
+  | 'payments'
+  | 'text-agent'
+  | 'developer'
+  | 'billing'
+
+export type AccountSectionPath =
+  | '/account/team'
+  | '/account/profile'
+  | '/account/payments'
+  | '/account/text-agent'
+  | '/account/developer'
+  | '/account/billing'
+
+export interface AccountSection {
+  id: AccountSectionId
+  label: string
+  icon: PlatformIconName
+  to: AccountSectionPath
+  title: string
+  sub: string
+}
+
+export function accountAreaSub(t: TFunction = defaultT): string {
+  return t('account.sections.areaSub')
+}
+
+export function isTextAgentEnabled(): boolean {
+  return !!env.VITE_TEXT_AGENT_URL
+}
+
+export function accountSectionsFor(
+  textAgentUrl: string | undefined,
+  t: TFunction = defaultT
+): readonly AccountSection[] {
+  const sections: readonly AccountSection[] = [
+    {
+      id: 'team',
+      label: t('account.sections.team'),
+      icon: 'user-multiple',
+      to: '/account/team',
+      title: t('account.sections.team'),
+      sub: t('account.sections.teamSub'),
+    },
+    {
+      id: 'profile',
+      label: t('account.sections.profile'),
+      icon: 'user-circle',
+      to: '/account/profile',
+      title: t('account.sections.profile'),
+      sub: t('account.sections.profileSub'),
+    },
+    {
+      id: 'payments',
+      label: t('account.sections.payments'),
+      icon: 'money',
+      to: '/account/payments',
+      title: t('account.sections.payments'),
+      sub: t('account.sections.paymentsSub'),
+    },
+    {
+      id: 'text-agent',
+      label: t('account.textAgent.title'),
+      icon: 'chat',
+      to: '/account/text-agent',
+      title: t('account.textAgent.title'),
+      sub: t('account.sections.textAgentSub'),
+    },
+    {
+      id: 'developer',
+      label: t('account.sections.developer'),
+      icon: 'code',
+      to: '/account/developer',
+      title: t('account.sections.developer'),
+      sub: t('account.sections.developerSub'),
+    },
+    {
+      id: 'billing',
+      label: t('account.sections.billing'),
+      icon: 'credit-card-single',
+      to: '/account/billing',
+      title: t('account.sections.billing'),
+      sub: t('account.sections.billingSub'),
+    },
+  ]
+  return textAgentUrl ? sections : sections.filter((section) => section.id !== 'text-agent')
+}
+
+export const ACCOUNT_SECTIONS: readonly AccountSection[] = accountSectionsFor(
+  env.VITE_TEXT_AGENT_URL
+)
+
+export function accountSectionById(id: AccountSectionId, t: TFunction = defaultT): AccountSection {
+  const sections = accountSectionsFor('enabled', t)
+  const section = sections.find((candidate) => candidate.id === id)
+  if (section) return section
+  const fallback = sections[0]
+  if (fallback) return fallback
+  throw new Error('Account sections must include at least one section')
+}
+`;
+const EN = {
+  "account.sections.team": "Team", "account.sections.teamSub": "People who run the account. Not hub members.",
+  "account.sections.profile": "Profile & security", "account.sections.profileSub": "Your own sign-in",
+  "account.sections.payments": "Payment accounts", "account.sections.paymentsSub": "The Stripe account every hub pays into",
+  "account.textAgent.title": "Text Mio", "account.sections.textAgentSub": "Chat with Mio from your phone by text message",
+  "account.sections.developer": "Developer tools", "account.sections.developerSub": "API keys, webhook endpoints, external login, verified domains, OAuth clients",
+  "account.sections.billing": "Billing", "account.sections.billingSub": "Your Membership.io plan. Hub revenue is under each hub’s Payments.",
+};
+test("account sections built inside accountSectionsFor() with t('key') labels (MIO-7873)", () => {
+  const acc = am.parseAccount(ACCOUNT_I18N, EN);
+  assert.deepStrictEqual(acc.map((x) => [x.label, x.to, x.onlyIf || null]), [
+    ["Team", "/account/team", null], ["Profile & security", "/account/profile", null], ["Payment accounts", "/account/payments", null],
+    ["Text Mio", "/account/text-agent", "VITE_TEXT_AGENT_URL"], ["Developer tools", "/account/developer", null], ["Billing", "/account/billing", null],
+  ]);
+  assert.equal(acc[0].sub, "People who run the account. Not hub members.");
+  const md = am.renderAdminMap({ areas: am.parseAreas(AREAS), account: acc, settingsPages: am.parseSettingsPages(HUBNAV), sha: "x", generatedAt: "t" });
+  assert.match(md, /\| Account → Text Mio \| `\/account\/text-agent` \| Chat with Mio from your phone by text message \(shown only when the deployment sets VITE_TEXT_AGENT_URL\) \|/);
+  // the return type's [] and the t = defaultT parameter default aren't mistaken for the list
+  assert.equal(acc.length, 6);
+});
+
+test("a t('key') label missing from en.json, or with no messages at all, fails loudly", () => {
+  const { "account.sections.billing": _, ...noBilling } = EN;
+  assert.throws(() => am.parseAccount(ACCOUNT_I18N, noBilling), /t\('account\.sections\.billing'\), which isn't in src\/lib\/i18n\/messages\/en\.json/);
+  assert.throws(() => am.parseAccount(ACCOUNT_I18N), /t\('account\.sections\.team'\)/);
+});
+
+test("t('key') labels work in the rail and hub-nav files too", () => {
+  const areas = am.parseAreas(AREAS.replace("label: 'API keys',", "label: t('nav.apiKeys'),"), { "nav.apiKeys": "API keys" });
+  assert.ok(areas.platform.some((a) => a.label === "API keys"));
+});
+
+test("buildAdminMap reads en.json at the deployed commit and resolves t() labels", async () => {
+  const gh = async (p) => {
+    if (p.includes("/statuses")) return [{ state: "success" }];
+    if (p.includes("/deployments")) return [{ id: 7, sha: "a554e36a611df451" }];
+    if (p.includes("areas.ts")) return AREAS;
+    if (p.includes("account-sections.ts")) return ACCOUNT_I18N;
+    if (p.includes("hub-nav-config.ts")) return HUBNAV;
+    if (p.includes("messages/en.json")) { assert.ok(p.endsWith("?ref=a554e36a611df451")); return JSON.stringify(EN); }
+    throw new Error("unexpected " + p);
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "v3am-"));
+  try {
+    const out = path.join(dir, "admin-map.md");
+    await am.buildAdminMap({ gh, outFile: out });
+    assert.match(fs.readFileSync(out, "utf8"), /\| Account → Payment accounts \| `\/account\/payments` \| The Stripe account every hub pays into \|/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
