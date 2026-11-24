@@ -711,7 +711,7 @@ async function main() {
   // Reads any Slack thread pasted as a permalink. Deliberately uses the USER
   // token: the bot only sees channels it was invited to. See src/slackReader.js.
   const slackReader = process.env.SLACK_USER_TOKEN ? createSlackReader({ log }) : null;
-  const chargebee = process.env.CHARGEBEE_API_KEY ? createChargebeeClient() : null;
+  const chargebee = require("./billingVault").hasChargebee() ? createChargebeeClient() : null;
   const ticketSlack = createSlackClient({ channel: process.env.SLACK_TICKET_CHANNEL, dryRun: DRY_RUN, log });
 
   // Lessons loop (docs/lessons-loop.md): distill a correction into a one-sentence

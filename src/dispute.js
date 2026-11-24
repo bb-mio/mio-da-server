@@ -264,7 +264,8 @@ const table = (head, rows) => `<table>${head.some(Boolean) ? `<tr>${head.map((h)
 
 function cbGet(p, params) {
   const axios = require("axios");
-  return axios.get(`https://${CB_SITE}/api/v2/${p}`, { auth: { username: process.env.CHARGEBEE_API_KEY, password: "" }, params, timeout: 30000 }).then((r) => r.data);
+  const vault = require("./billingVault");
+  return axios.get(vault.on() ? `${vault.chargebeeBase()}/${p}` : `https://${CB_SITE}/api/v2/${p}`, { ...(vault.on() ? {} : { auth: { username: process.env.CHARGEBEE_API_KEY, password: "" } }), params, timeout: 30000 }).then((r) => r.data);
 }
 // Every page up to `cap` rows; `.more` says rows were left behind.
 async function cbAll(p, params, key, cap = 300) {
@@ -283,7 +284,8 @@ async function cbAll(p, params, key, cap = 300) {
 // is accepted for it (checked 2026-10-28). Nothing is written.
 async function chargebeePdfLink(id) {
   const axios = require("axios");
-  const r = await axios.post(`https://${CB_SITE}/api/v2/invoices/${encodeURIComponent(id)}/pdf`, null, { auth: { username: process.env.CHARGEBEE_API_KEY, password: "" }, timeout: 30000 });
+  const vault = require("./billingVault");
+  const r = await axios.post(vault.on() ? `${vault.chargebeeBase()}/invoices/${encodeURIComponent(id)}/pdf` : `https://${CB_SITE}/api/v2/invoices/${encodeURIComponent(id)}/pdf`, null, { ...(vault.on() ? {} : { auth: { username: process.env.CHARGEBEE_API_KEY, password: "" } }), timeout: 30000 });
   return r.data && r.data.download && r.data.download.download_url;
 }
 const soft = (p) => p.catch((e) => ({ error: (e.response && e.response.data && (e.response.data.message || e.response.data.api_error_code)) || e.message }));
@@ -391,7 +393,7 @@ async function policyPdf(out) {
 // dispute was filed (Stripe refuses with charge_disputed). A partial list, never all disputes; 5 charges
 // back to 2024 when first run (2026-10-28).
 async function knownDisputes() {
-  if (!process.env.CHARGEBEE_API_KEY) return fail("CHARGEBEE_API_KEY isn't set");
+  if (!require("./billingVault").hasChargebee()) return fail("CHARGEBEE_API_KEY isn't set");
   const refused = (await cbAll("transactions", { "type[is]": "refund", "status[is]": "failure", "sort_by[desc]": "date" }, "transaction", 1000)).filter((t) => t.error_code === "charge_disputed");
   const first = new Map();
   for (const t of [...refused].sort((a, b) => a.date - b.date)) if (!first.has(t.refunded_txn_id)) first.set(t.refunded_txn_id, t);
@@ -676,12 +678,12 @@ async function main(argv) {
 
   if (argv.includes("--known")) return knownDisputes();
   if (argv.includes("--intake")) {
-    if (!process.env.CHARGEBEE_API_KEY) return fail("CHARGEBEE_API_KEY isn't set");
+    if (!require("./billingVault").hasChargebee()) return fail("CHARGEBEE_API_KEY isn't set");
     return intake({ charge, email: emailArg, cents, at, currency, reason, product, deadline, receipt, claim });
   }
   if (!reason) return fail(`--reason is needed: one of ${Object.keys(PLAN).join(", ")} (or the words on the Stripe screen, e.g. "Subscription canceled")`);
   if (!charge && !(emailArg && cents && at)) return fail("give --charge ch_… (the payment id on the Stripe dispute), or --email, --amount and --date");
-  if (!process.env.CHARGEBEE_API_KEY) return fail("CHARGEBEE_API_KEY isn't set");
+  if (!require("./billingVault").hasChargebee()) return fail("CHARGEBEE_API_KEY isn't set");
 
   // 1. The charge.
   let tx = null, why = "";

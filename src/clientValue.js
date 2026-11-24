@@ -482,7 +482,7 @@ async function assess(email, { ticket = null, hs, cb, nova, teams, audienceTeams
     stripe = live && ss.accountsFrom().length ? (args) => ss.stripeSpend({ ...args, ...(stripeBudgetMs ? { budgetMs: stripeBudgetMs } : {}) }) : null;
   }
   if (nova === undefined) nova = require("./lookup").novaRo;
-  if (cb === undefined) cb = process.env.CHARGEBEE_API_KEY ? require("./chargebeeClient").createChargebeeClient() : null;
+  if (cb === undefined) cb = require("./billingVault").hasChargebee() ? require("./chargebeeClient").createChargebeeClient() : null;
 
   const [meta, pipes] = hs ? await Promise.all([soft(propertyMeta(hs), "HubSpot properties"), soft(dealPipelines(hs), "HubSpot deal pipelines")]) : [null, null];
   const teamsP = teams ? Promise.resolve(teams) : nova ? soft(novaTeams(email, nova), "Nova teams") : Promise.resolve(null);

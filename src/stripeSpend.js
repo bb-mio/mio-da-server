@@ -32,10 +32,13 @@ const quote = (s) => String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 const OUT_OF_TIME = "Stripe: out of time, totals are partial";
 
 function accountsFrom(env = process.env) {
-  return [
+  const list = [
     { key: "tme", label: "TME", token: env.STRIPE_RK_TME },
     { key: "nr", label: "North Results", token: env.STRIPE_RK_NORTHRESULTS },
-  ].filter((a) => a.token);
+  ];
+  // Through the key vault (BILLING_VAULT_URL): the DA holds no Stripe key at all.
+  if (require("./billingVault").on(env)) return list.map((a) => ({ key: a.key, label: a.label, vault: require("./billingVault").url(env) }));
+  return list.filter((a) => a.token);
 }
 
 // GET only. deadline: a time after which calls stop and the result is partial (the ticket card waits
@@ -46,8 +49,8 @@ function makeApi({ fetchImpl = fetch, timeoutMs = 8000, deadline = null } = {}) 
       if (deadline && Date.now() > deadline) throw new Error(OUT_OF_TIME);
       let r;
       try {
-        r = await fetchImpl(`https://api.stripe.com/v1/${path}`, {
-          headers: { Authorization: `Bearer ${acct.token}`, "Stripe-Version": VERSION }, signal: AbortSignal.timeout(timeoutMs),
+        r = await fetchImpl(acct.vault ? `${acct.vault}/stripe/${acct.key}/v1/${path}` : `https://api.stripe.com/v1/${path}`, {
+          headers: acct.vault ? { "Stripe-Version": VERSION } : { Authorization: `Bearer ${acct.token}`, "Stripe-Version": VERSION }, signal: AbortSignal.timeout(timeoutMs),
         });
       } catch (e) {
         // Node's network errors can have an empty message: name the code. One retry, unless it timed out.

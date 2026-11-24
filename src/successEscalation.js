@@ -48,7 +48,7 @@ function parseValue(v) {
 function makeDeps({ hubspot, log = () => {} } = {}) {
   return {
     hubspot, log,
-    cb: process.env.CHARGEBEE_API_KEY ? require("./chargebeeClient").createChargebeeClient() : null,
+    cb: require("./billingVault").hasChargebee() ? require("./chargebeeClient").createChargebeeClient() : null,
     assess: (email, o) => require("./clientValue").assess(email, o),
     narrate: (args) => draft.narrate(args, { log }),
     createNote: hubspot && hubspot.createNote ? (o) => hubspot.createNote(o) : null,

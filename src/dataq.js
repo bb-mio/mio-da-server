@@ -120,14 +120,15 @@ function groupCount(rows, path) {
 // --- chargebee -------------------------------------------------------------
 
 async function cbPage(resource, params) {
-  const r = await axios.get(`https://${CB_SITE}/api/v2/${resource}`, {
-    auth: { username: CB_KEY, password: "" }, params, timeout: 20000,
+  const vault = require("./billingVault");
+  const r = await axios.get(vault.on() ? `${vault.chargebeeBase()}/${resource}` : `https://${CB_SITE}/api/v2/${resource}`, {
+    ...(vault.on() ? {} : { auth: { username: CB_KEY, password: "" } }), params, timeout: 20000,
   });
   return r.data;
 }
 
 async function chargebee(resource, filters, flags) {
-  if (!CB_KEY) throw new Error("CHARGEBEE_API_KEY not set on this server");
+  if (!CB_KEY && !require("./billingVault").on()) throw new Error("CHARGEBEE_API_KEY not set on this server");
   if (!CB_RESOURCES[resource]) throw new Error(`resource "${resource}" is not allowed. Allowed: ${Object.keys(CB_RESOURCES).join(", ")}`);
 
   const params = {};

@@ -24,15 +24,17 @@ function summarizeSub(subs) {
 }
 
 function createChargebeeClient({ apiKey, site } = {}) {
-  apiKey = apiKey || process.env.CHARGEBEE_API_KEY;
+  // Through the key vault when BILLING_VAULT_URL is set (no key in the DA); an explicit apiKey still goes direct.
+  const vault = !apiKey && require("./billingVault").on();
+  apiKey = apiKey || (vault ? null : process.env.CHARGEBEE_API_KEY);
   site = site || DEFAULT_SITE;
-  const base = `https://${site}/api/v2`;
+  const base = vault ? require("./billingVault").chargebeeBase() : `https://${site}/api/v2`;
   const consoleUrl = (id) => `https://${site}/d/customers/${id}`;
 
   async function get(path, params) {
-    if (!apiKey) throw new Error("CHARGEBEE_API_KEY not set");
+    if (!apiKey && !vault) throw new Error("CHARGEBEE_API_KEY not set");
     const axios = require("axios");
-    const r = await axios.get(`${base}/${path}`, { auth: { username: apiKey, password: "" }, params, timeout: 15000 });
+    const r = await axios.get(`${base}/${path}`, { ...(vault ? {} : { auth: { username: apiKey, password: "" } }), params, timeout: 15000 });
     return r.data;
   }
 
