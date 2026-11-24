@@ -914,7 +914,7 @@ sapi POST /api/internal/v2/segments -H 'content-type: application/json' -d '{
 
 🛑 **The failure is SILENT.** Webhook delivered, processed, **no exception**, nothing in Horizon/`failed_jobs`, member count unchanged. Money moves, nothing else does. This is why it reaches support as "my client adds users manually", never as an error.
 
-**Fix: `customer_creation=always` on the payment link. API ONLY — there is no toggle in the Stripe Payment Links dashboard**, so a customer cannot self-serve it. (Same shape as the trial `end_behavior` gap.)
+**Fix: `customer_creation=always` on the payment link. API ONLY — there is no toggle in the Stripe Payment Links dashboard**, so a customer cannot self-serve it. (The DA can build it only with a TEST-mode key; on live money, hand a person this call: billing is read-only for the DA, 2026-11-24.) (Same shape as the trial `end_behavior` gap.)
 ```bash
 curl -s -X POST https://api.stripe.com/v1/payment_links -u "$STRIPE_RK:" \
   -d "line_items[0][price]=<syncedStripePriceId>" -d "line_items[0][quantity]=1" \
@@ -978,7 +978,8 @@ Both run; last writer wins.
 - **Recommended default for customers: COLLECT THE CARD.** Converts to paid on day N+1, no pause/cancel ambiguity, no lapsed-trialist cleanup on our side.
 - **✅ API form of the same thing** (for building a link on Brandon's behalf):
   ```bash
-  # $STRIPE_RK = restricted live key from MIO_STRIPE_TEST in KibanaToolUI/.env (see key note below)
+  # $STRIPE_RK must be a TEST-mode key (sk_test_). Live Stripe writes are BLOCKED for the DA (billing is
+  # read-only, 2026-11-24): for a live customer's link, hand a person these exact steps instead.
   curl -s -X POST https://api.stripe.com/v1/payment_links -u "$STRIPE_RK:" \
     -d "line_items[0][price]=<syncedStripePriceId>" -d "line_items[0][quantity]=1" \
     -d "subscription_data[trial_period_days]=7" -d "allow_promotion_codes=true"

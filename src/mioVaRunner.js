@@ -578,6 +578,7 @@ function buildSpawnEnv({ thinkTokens = MAX_THINKING, configDir, devOnly = false,
   // zapBrowser (Zapier's editor; its step tests write to Membership.io) only runs
   // on write-enabled Zapier runs; set explicitly so it's never inherited.
   e.ZAPB_ALLOWED = zapMode === "write" ? "1" : "";
+  require("./billingEnv").scrubBillingEnv(e); // billing keys never reach the agent (2026-11-24)
   return filterEnv(e, envAllow);
 }
 

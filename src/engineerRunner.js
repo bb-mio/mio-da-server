@@ -51,7 +51,7 @@ function spawnOnce(promptString, { onProgress, onTool, onEvidence, onSessionId, 
     const child = spawn(
       "claude",
       ["-p", ...resumeArgs, "--dangerously-skip-permissions", "--model", MODEL, "--output-format", "stream-json", "--verbose", "--include-partial-messages", ...extraArgs],
-      { cwd: ENGINEER_DIR, shell: true, env: (() => { const e = { ...process.env, MAX_THINKING_TOKENS: String(thinkTokens), ...(CLAUDE_CONFIG_DIR_ENG ? { CLAUDE_CONFIG_DIR: CLAUDE_CONFIG_DIR_ENG } : {}) }; require("./claudeAuthEnv")(e, { configDir: CLAUDE_CONFIG_DIR_ENG }); e.HOME = process.env.MIODA_CLAUDE_HOME || "/Users/brandon/.mioda-home"; e.PATH = "/Users/brandon/nova-tools/da-shims:" + (e.PATH || process.env.PATH || ""); require("../egress-proxy/egress-env")(e); return e; })() }
+      { cwd: ENGINEER_DIR, shell: true, env: (() => { const e = { ...process.env, MAX_THINKING_TOKENS: String(thinkTokens), ...(CLAUDE_CONFIG_DIR_ENG ? { CLAUDE_CONFIG_DIR: CLAUDE_CONFIG_DIR_ENG } : {}) }; require("./claudeAuthEnv")(e, { configDir: CLAUDE_CONFIG_DIR_ENG }); e.HOME = process.env.MIODA_CLAUDE_HOME || "/Users/brandon/.mioda-home"; e.PATH = "/Users/brandon/nova-tools/da-shims:" + (e.PATH || process.env.PATH || ""); require("../egress-proxy/egress-env")(e); require("./billingEnv").scrubBillingEnv(e); return e; })() }
     );
 
     let buf = "", err = "", result = null, curTool = null, done = false, sessionSeen = false;

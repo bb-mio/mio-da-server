@@ -148,7 +148,7 @@ function runGemini(prompt, GEMINI_MODEL, { onProgress, log }) {
     const PATH = [...curPath, ...sysPath.filter((p) => !curPath.includes(p))].join(":");
     const child = spawn("gemini", ["--skip-trust", "-m", GEMINI_MODEL, "-p", prompt], {
       cwd: MIOVA_DIR,
-      env: { ...process.env, PATH, GEMINI_API_KEY: GEMINI_KEY, GEMINI_CLI_TRUST_WORKSPACE: "true" },
+      env: require("./billingEnv").scrubBillingEnv({ ...process.env, PATH, GEMINI_API_KEY: GEMINI_KEY, GEMINI_CLI_TRUST_WORKSPACE: "true" }), // no billing keys (2026-11-24)
     });
     let out = "", err = "", done = false;
     const finish = (fn, arg) => {

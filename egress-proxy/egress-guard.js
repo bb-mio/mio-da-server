@@ -1,18 +1,22 @@
-// egress-guard — local forward proxy for the DA's claude spawns. It MITM-inspects two
+// egress-guard — local forward proxy for the DA's claude spawns. It MITM-inspects these
 // hosts, tool-agnostically (curl, python, anything honoring HTTPS_PROXY; node is
 // covered by the nova-write-guard preload):
 //   - app.membership.io: BLOCKS write verbs (POST/PUT/PATCH/DELETE) to /nova and
 //     /nova-api. Nova is the DA's cross-team read DB; a Nova mutation is always an
-//     escalation, never a direct write.
+//     escalation, never a direct write. Also blocks billing writes (billing-policy.js).
 //   - api.member.dev (Creator Lab): BLOCKS everything but GET/HEAD/OPTIONS, except
 //     POST /api/v1/teams/{uuid}/segments/search (a read-only preview). The only key
 //     there is full-owner, so the DA is read-only by construction.
+//   - Billing: api.stripe.com, files.stripe.com and *.chargebee.com are STRICTLY
+//     READ-ONLY (billing-policy.js; Brandon, 2026-11-24: "Heavy, heavy guardrails,
+//     strictly read only"). Leaf cert certs/billing.crt.
 // Every OTHER host is a blind TCP tunnel (no interception, no cert needed).
 const net = require("net");
 const http = require("http");
 const https = require("https");
 const fs = require("fs");
 const { execFile } = require("child_process");
+const { billingVerdict } = require("./billing-policy");
 
 const D = __dirname + "/certs";
 const PORT = Number(process.env.EGRESS_PORT || 8899);
@@ -20,38 +24,55 @@ const ALERT = process.env.EGRESS_ALERT || "/Users/brandon/nova-tools/da-shims/_a
 const WRITE = /^(POST|PUT|PATCH|DELETE)$/i;
 const NOVA_PATH = /^\/nova(\/|-api(\/|$)|$)/i; // /nova, /nova/*, /nova-api, /nova-api/*
 const MD_SEARCH = /^\/api\/v1\/teams\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/segments\/search$/i;
+const NOVA_REASON = "Nova is READ-ONLY. Write verbs to /nova and /nova-api are blocked at the network layer. A Nova mutation is an escalation, never a direct write.";
+const MD_REASON = "Creator Lab (member.dev) is READ-ONLY for the DA. Only reads and the segment-search preview are allowed. Tag edits and emails are never done by the DA.";
 
-const HOSTS = {
-  "app.membership.io": {
+// verdict(host, method, path, headers) → null (pass) or { kind, reason } (block).
+const bill = (host, method, path, headers) => {
+  const v = billingVerdict({ host, method, path, auth: headers && headers.authorization });
+  return v && !v.allow ? { kind: v.kind, reason: v.reason } : null;
+};
+const RULES = {
+  mio: {
     leaf: { key: fs.readFileSync(D + "/leaf.key"), cert: fs.readFileSync(D + "/leaf.crt") },
-    blocked: (method, path) => WRITE.test(method || "") && NOVA_PATH.test(path || ""),
-    kind: "nova-write",
-    reason: "Nova is READ-ONLY. Write verbs to /nova and /nova-api are blocked at the network layer. A Nova mutation is an escalation, never a direct write.",
+    verdict: (host, method, path, headers) => (WRITE.test(method || "") && NOVA_PATH.test(String(path || "").split("?")[0]) ? { kind: "nova-write", reason: NOVA_REASON } : bill(host, method, path, headers)),
   },
-  "api.member.dev": {
+  memberdev: {
     leaf: { key: fs.readFileSync(D + "/memberdev.key"), cert: fs.readFileSync(D + "/memberdev.crt") },
     // The raw request path must match exactly: no query, no dot segments.
-    blocked: (method, path) => !/^(GET|HEAD|OPTIONS)$/i.test(method || "") && !(/^POST$/i.test(method || "") && MD_SEARCH.test(path || "")),
-    kind: "memberdev-write",
-    reason: "Creator Lab (member.dev) is READ-ONLY for the DA. Only reads and the segment-search preview are allowed. Tag edits and emails are never done by the DA.",
+    verdict: (host, method, path) => (!/^(GET|HEAD|OPTIONS)$/i.test(method || "") && !(/^POST$/i.test(method || "") && MD_SEARCH.test(path || "")) ? { kind: "memberdev-write", reason: MD_REASON } : null),
+  },
+  billing: {
+    leaf: { key: fs.readFileSync(D + "/billing.key"), cert: fs.readFileSync(D + "/billing.crt") },
+    verdict: bill,
   },
 };
-const hostOf = (h) => String(h || "").toLowerCase().replace(/\.$/, "");
-
-const log = (s) => process.stdout.write(new Date().toISOString() + " " + s + "\n");
-function block(res, rule, via) {
-  try { execFile(ALERT, ["write", `egress(${rule.kind}:${via})`], () => {}); } catch {}
-  res.writeHead(403, { "content-type": "application/json" });
-  res.end(JSON.stringify({ error: "blocked_by_egress_guard", reason: rule.reason }));
+const hostOf = (h) => String(h || "").toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
+function ruleFor(host) {
+  const h = hostOf(host);
+  if (h === "app.membership.io") return "mio";
+  if (h === "api.member.dev") return "memberdev";
+  if (h === "api.stripe.com" || h === "files.stripe.com" || h === "chargebee.com" || h.endsWith(".chargebee.com")) return "billing";
+  return null;
 }
 
-// HTTPS inspectors: one per MITM host. Each terminates TLS with its own leaf cert,
-// inspects each request, blocks per the host's rule, forwards the rest to the origin.
+const log = (s) => process.stdout.write(new Date().toISOString() + " " + s + "\n");
+function block(res, v, via) {
+  try { execFile(ALERT, ["write", `egress(${v.kind}:${via})`], () => {}); } catch {}
+  res.writeHead(403, { "content-type": "application/json" });
+  res.end(JSON.stringify({ error: "blocked_by_egress_guard", reason: v.reason }));
+}
+
+// HTTPS inspectors: one per rule, each terminating TLS with its own leaf cert. The upstream host is
+// the request's Host header (one inspector serves every chargebee subdomain), checked against the rule.
 const inspectors = {};
-for (const [host, rule] of Object.entries(HOSTS)) {
+for (const [name, rule] of Object.entries(RULES)) {
   const ins = https.createServer({ key: rule.leaf.key, cert: rule.leaf.cert }, (req, res) => {
+    const host = hostOf(req.headers.host);
+    if (ruleFor(host) !== name) { res.writeHead(421); return res.end("misdirected request"); }
     const method = req.method, path = req.url;
-    if (rule.blocked(method, path)) { log(`BLOCK ${method} https://${host}${path}`); return block(res, rule, "https"); }
+    const v = rule.verdict(host, method, path, req.headers);
+    if (v) { log(`BLOCK ${method} https://${host}${String(path).split("?")[0]} (${v.kind})`); return block(res, v, "https"); }
     const up = https.request({ host, port: 443, method, path, headers: { ...req.headers }, servername: host }, (ur) => {
       res.writeHead(ur.statusCode, ur.headers); ur.pipe(res);
     });
@@ -60,14 +81,17 @@ for (const [host, rule] of Object.entries(HOSTS)) {
   });
   ins.on("clientError", (_e, sock) => { try { sock.destroy(); } catch {} });
   ins.listen(0, "127.0.0.1");
-  inspectors[host] = ins;
+  inspectors[name] = ins;
 }
 
 // Plain-HTTP proxying (absolute-form URLs). Rare; inspect the MITM hosts, forward the rest.
 const proxy = http.createServer((req, res) => {
   let u; try { u = new URL(req.url); } catch { res.writeHead(400); return res.end("bad request"); }
-  const rule = HOSTS[hostOf(u.hostname)];
-  if (rule && rule.blocked(req.method, rule === HOSTS["api.member.dev"] ? u.pathname + u.search : u.pathname)) { log(`BLOCK ${req.method} ${u.origin}${u.pathname}`); return block(res, rule, "http"); }
+  const name = ruleFor(u.hostname);
+  if (name) {
+    const v = RULES[name].verdict(hostOf(u.hostname), req.method, name === "memberdev" ? u.pathname + u.search : u.pathname, req.headers);
+    if (v) { log(`BLOCK ${req.method} ${u.origin}${u.pathname} (${v.kind})`); return block(res, v, "http"); }
+  }
   const lib = u.protocol === "https:" ? https : http;
   const up = lib.request(u, { method: req.method, headers: req.headers }, (ur) => { res.writeHead(ur.statusCode, ur.headers); ur.pipe(res); });
   up.on("error", (e) => { if (!res.headersSent) res.writeHead(502); res.end("err " + e.message); });
@@ -91,9 +115,10 @@ proxy.on("connect", (req, clientSocket, head) => {
   const host = hostOf(rawHost);
   const port = Number(portStr) || 443;
   clientSocket.on("error", () => {});
-  if (inspectors[host]) {
+  const name = ruleFor(host);
+  if (name) {
     clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-    const a = inspectors[host].address();
+    const a = inspectors[name].address();
     const toIns = net.connect(a.port, "127.0.0.1", () => {
       if (head && head.length) toIns.write(head);
       clientSocket.pipe(toIns); toIns.pipe(clientSocket);
@@ -114,4 +139,4 @@ proxy.on("connect", (req, clientSocket, head) => {
 // Hourly health line: open sockets. A steady climb is a leak; the file limit refuses every tunnel.
 setInterval(() => proxy.getConnections((e, n) => { if (!e) log(`health: ${n} open client connections, ${tunnelErrors} tunnel errors so far`); }), 3600 * 1000).unref();
 
-proxy.listen(PORT, "127.0.0.1", () => log(`egress-guard on 127.0.0.1:${PORT} — MITM ${Object.keys(HOSTS).join(" + ")} (Nova writes + member.dev writes blocked), tunnel everything else`));
+proxy.listen(PORT, "127.0.0.1", () => log(`egress-guard on 127.0.0.1:${PORT}: MITM app.membership.io + api.member.dev + Stripe + Chargebee (Nova, member.dev and billing writes blocked), tunnel everything else`));

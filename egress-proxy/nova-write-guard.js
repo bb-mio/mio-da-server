@@ -7,6 +7,9 @@
 //   - Creator Lab (api.member.dev): everything but GET/HEAD/OPTIONS is blocked, except
 //     POST /api/v1/teams/{uuid}/segments/search (a read-only preview; src/creatorlab.js
 //     validates its body). The only key there is full-owner.
+//   - Billing (Stripe, Chargebee, membership.io billing endpoints): STRICTLY READ-ONLY,
+//     per the shared rule in billing-policy.js (Brandon, 2026-11-24: "Heavy, heavy
+//     guardrails, strictly read only"). A blocked attempt is also alerted.
 // Every other host is untouched. (Best-effort layer: bypassable by clearing
 // NODE_OPTIONS — the definitive block is a root-level broker; see NOVA-GUARDRAILS.)
 "use strict";
@@ -30,6 +33,17 @@ function memberDevErr(where) {
   return e;
 }
 const isBlockErr = (e) => e && /_WRITE_BLOCKED$/.test(e.code || "");
+let billing = null;
+try { billing = require(__dirname + "/billing-policy.js"); } catch {}
+function billingCheck(host, method, path, auth, where) {
+  if (!billing) return null;
+  const v = billing.billingVerdict({ host, method, path, auth });
+  if (!v || v.allow) return null;
+  try { require("child_process").execFile(process.env.BILLING_ALERT || "/Users/brandon/nova-tools/da-shims/_alert.sh", ["write", `node(${v.kind}:${where}) ${String(method).toUpperCase()} ${host}${String(path || "").split("?")[0]}`], () => {}); } catch {}
+  const e = new Error(`BLOCKED by nova-write-guard: ${v.reason} (${where})`);
+  e.code = "BILLING_WRITE_BLOCKED";
+  return e;
+}
 
 // fetch (undici / global)
 try {
@@ -42,6 +56,9 @@ try {
         const u = new URL(url, "http://x");
         if (WRITE.test(method) && isNovaHostPath(u.hostname, u.pathname)) return Promise.reject(blockErr("fetch"));
         if (isMemberDevWrite(u.host, method, u.pathname + u.search)) return Promise.reject(memberDevErr("fetch"));
+        const auth = billing ? billing.authOf((init && init.headers) || (input && input.headers), u.username ? `${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}` : null) : "";
+        const be = billingCheck(u.hostname, method, u.pathname, auth, "fetch");
+        if (be) return Promise.reject(be);
       } catch (e) { if (isBlockErr(e)) return Promise.reject(e); }
       return orig.apply(this, arguments);
     };
@@ -56,17 +73,19 @@ for (const mod of ["http", "https"]) {
     if (typeof orig !== "function") continue;
     m[name] = function (a, b) {
       try {
-        let host, path, method = "GET";
+        let host, path, method = "GET", headers = null, authOpt = null;
         if (typeof a === "string" || a instanceof URL) {
           const u = new URL(String(a));
           host = u.hostname; path = u.pathname + u.search;
           const opts = (b && typeof b === "object") ? b : {};
-          method = opts.method || "GET";
+          method = opts.method || "GET"; headers = opts.headers || null; authOpt = opts.auth || (u.username ? `${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}` : null);
         } else if (a && typeof a === "object") {
-          host = a.hostname || a.host; path = a.path; method = a.method || "GET";
+          host = a.hostname || a.host; path = a.path; method = a.method || "GET"; headers = a.headers || null; authOpt = a.auth || null;
         }
         if (WRITE.test(method) && isNovaHostPath(host, String(path || "").split("?")[0])) throw blockErr(mod + "." + name);
         if (isMemberDevWrite(host, method, path)) throw memberDevErr(mod + "." + name);
+        const be = billingCheck(host, method, path, billing ? billing.authOf(headers, authOpt) : "", mod + "." + name);
+        if (be) throw be;
       } catch (e) { if (isBlockErr(e)) throw e; }
       return orig.apply(this, arguments);
     };

@@ -28,7 +28,7 @@ function fail(msg, extra = "") {
 const args = ["-p", "--dangerously-skip-permissions", "--output-format", "json"];
 if (model) args.push("--model", model);
 
-const child = spawn("claude", args, { cwd, shell: true, env: process.env });
+const child = spawn("claude", args, { cwd, shell: true, env: require("../billingEnv").scrubBillingEnv({ ...process.env }) }); // no billing keys (2026-11-24)
 let out = "", err = "";
 const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} fail("timeout after 10m", err); }, 10 * 60 * 1000);
 child.stdout.on("data", (d) => (out += d));

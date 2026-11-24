@@ -162,6 +162,7 @@ function claudeRun(prompt, { model, timeoutMs = 90000 } = {}) {
       require("./claudeAuthEnv")(env, { configDir: CONFIG_DIR });
       env.HOME = process.env.MIODA_CLAUDE_HOME || "/Users/brandon/.mioda-home";
       require("../egress-proxy/egress-env")(env);
+      require("./billingEnv").scrubBillingEnv(env); // billing keys never reach the agent (2026-11-24)
       child = spawn("claude", ["-p", "--dangerously-skip-permissions", "--model", model], { shell: true, env });
     } catch { return finish(null); }
     const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} finish(null); }, timeoutMs);

@@ -53,6 +53,7 @@ function oneLineTitle(threadText, fallback) {
       require("./claudeAuthEnv")(env, { configDir: CONFIG_DIR });
       env.HOME = process.env.MIODA_CLAUDE_HOME || "/Users/brandon/.mioda-home"; // skip the login keychain (unreachable in the launchd daemon) → use the file cred
       require("../egress-proxy/egress-env")(env); // route tools through the egress guard + node write-guard (Nova writes blocked)
+      require("./billingEnv").scrubBillingEnv(env); // billing keys never reach the agent (2026-11-24)
       child = spawn("claude", ["-p", "--dangerously-skip-permissions", "--model", HAIKU_MODEL], { shell: true, env });
     } catch { return finish(fb); }
     const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} finish(fb); }, TITLE_TIMEOUT_MS);

@@ -88,6 +88,7 @@ function classifyToken({ probe, mintedMs, now = Date.now(), warnDays = WARN_DAYS
 function probeToken() {
   const env = { ...process.env, CLAUDE_CONFIG_DIR: CONFIG_DIR, HOME: process.env.MIODA_CLAUDE_HOME || "/Users/brandon/.mioda-home" };
   require("./claudeAuthEnv")(env, { configDir: CONFIG_DIR });
+  require("./billingEnv").scrubBillingEnv(env); // billing keys never reach the agent (2026-11-24)
   const r = spawnSync("claude", ["-p", "Reply with just OK", "--model", process.env.MIOVA_HAIKU_MODEL || "haiku"], {
     env, input: "", encoding: "utf8", timeout: 120000,
   });
