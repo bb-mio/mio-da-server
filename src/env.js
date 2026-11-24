@@ -1,5 +1,8 @@
 // Loads .env from the project root into process.env (without overriding existing
 // values). Required for its side effect by index.js and draftWorker.js.
+// Billing writes are blocked in EVERY process that loads .env (Brandon, 2026-11-24: "We cannot allow refunds
+// to occur remotely under no circumstances"). Loaded first and without a try: no guard, no DA.
+require("../egress-proxy/billing-guard");
 const fs = require("fs");
 const path = require("path");
 

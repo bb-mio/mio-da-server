@@ -119,3 +119,23 @@ test("every AI CLI spawn scrubs billing keys", () => {
   assert.match(fs.readFileSync(path.join(root, "grok.js"), "utf8"), /env: lockedEnv\(\)/);
   assert.match(fs.readFileSync(path.join(root, "codexReviewer.js"), "utf8"), /function cliEnv\(cfg\) \{\n  return \{ PATH: CLI_PATH, HOME/);
 });
+
+// Every DA process that loads .env (server, workers, TV feed, scheduled jobs) is guarded, not only AI runs:
+// the Stripe keys can create refunds (probe-verified 2026-11-24), so this guard is what stops one.
+test("loading src/env.js blocks refunds and every billing write in any DA process (fetch, https, axios)", () => {
+  const { spawnSync } = require("child_process");
+  const script = `
+    require("./src/env");
+    const https = require("https"), axios = require("axios");
+    const out = [];
+    const code = (e) => e.code || (e.cause && e.cause.code) || e.message;
+    (async () => {
+      try { await fetch("https://api.stripe.com/v1/refunds", { method: "POST", headers: { Authorization: "Bearer sk_org_live_fake" }, body: "charge=ch_1" }); out.push("fetch:sent"); } catch (e) { out.push("fetch:" + code(e)); }
+      try { https.request({ hostname: "api.stripe.com", path: "/v1/charges/ch_1/refund", method: "POST" }); out.push("https:sent"); } catch (e) { out.push("https:" + code(e)); }
+      try { await axios.post("https://api.stripe.com/v1/refunds", "charge=ch_1", { headers: { Authorization: "Bearer rk_live_fake" } }); out.push("axios:sent"); } catch (e) { out.push("axios:" + code(e)); }
+      try { await axios.post("https://searchie.chargebee.com/api/v2/invoices/1/refund", ""); out.push("cb:sent"); } catch (e) { out.push("cb:" + code(e)); }
+      console.log(JSON.stringify(out));
+    })();`;
+  const r = spawnSync(process.execPath, ["-e", script], { cwd: path.join(__dirname, ".."), encoding: "utf8", timeout: 30000, env: { ...process.env, BILLING_ALERT: "/usr/bin/true" } });
+  assert.deepStrictEqual(JSON.parse(r.stdout.trim().split("\n").pop()), ["fetch:BILLING_WRITE_BLOCKED", "https:BILLING_WRITE_BLOCKED", "axios:BILLING_WRITE_BLOCKED", "cb:BILLING_WRITE_BLOCKED"]);
+});
