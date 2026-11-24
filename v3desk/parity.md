@@ -2,7 +2,7 @@
 
 V2 = membership.io (app.membership.io). V3 = member.dev (admin app.member.dev, hubs hub.member.dev/<slug>). Find the row by its V2 name, answer from the V3 side.
 V3 status: `same` (works as in V2) · `moved` (exists, different place or name) · `partial` (exists with a real limit, named in the row) · `missing` (not in V3) · `planned` (ticket or roadmap item, not live in prod) · `unclear` (sources conflict or say nothing).
-Newer files win: if generated/admin-map.md, generated/releases.md or live/jira.md says otherwise, trust them over a row here, and check every ticket's status in live/jira.md. Settings V2 (`settingsV2`) turned on in prod 2026-10-27 (admin v1.35.0, MIO-6176); check admin-map for current status.
+Newer files win: if generated/admin-map.md, generated/releases.md or live/jira.md says otherwise, trust them over a row here, and check every ticket's status in live/jira.md. Settings V2 (`settingsV2`) turned on in prod 2026-10-27 (admin v1.35.0, MIO-6176); since MIO-6952 hub Settings is one page with no separate `settings/…` sub-pages. Check admin-map for current status.
 `unclear` means don't assert anything: check v3-facts.md and the docs, or say "I don't know yet". Rows tagged "gap scan 10-08" rest on an older survey; recheck before promising.
 Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migration, docs.member.dev and the V2 → V3 migration reference.
 

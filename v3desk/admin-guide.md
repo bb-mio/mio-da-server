@@ -5,6 +5,7 @@ Bold text is the exact on-screen label; → separates clicks; `{hubId}` paths ar
 If generated/admin-map.md or generated/releases.md is newer and disagrees with a line here, they win.
 "Owner only" marks controls only the team owner can use. Team admins can open the hub, edit pages and customize.
 Sequence delivery was held in prod but is live again (admin-map 11-13): Activate, Resume, Add someone and Enroll in sequence work normally [MIO-5018].
+Hub Settings became one page with no separate `settings/…` sub-pages after this build (admin-map 11-24) [MIO-6952].
 
 ## Dashboard (`/`)
 - **What's here:** greeting, **Connect an AI assistant** card, then **Your hubs** with a **List**/**Cards** switch and **New hub**. A team with no hubs sees **Start your first hub** instead.
@@ -248,11 +249,11 @@ Sequence delivery was held in prod but is live again (admin-map 11-13): Activate
 - **What the numbers count:** **Top content** counts completions; **Engagement** is active members seen in the last 30 days. There are no plays or watch time.
 
 ## Settings (`/hubs/{hubId}/settings`)
-- **What's here:** **Hub settings** lists **General** (**Basics**, **Sign-up**, **Domain**, **Email**), **Legal** (**Policies**, **Tracking & footer**) and **Danger zone** (**Delete hub**). The rail's **Settings** item expands to the same list.
-- **Open a section:** hub → **Settings** → pick the section; each card has its own **Save**.
+- **What's here:** **Hub settings** lists **General** (**Basics**, **Sign-up**, **Domain**, **Email**), **Legal** (**Policies**, **Tracking & footer**) and **Danger zone** (**Delete hub**), all as sections on this one page since MIO-6952. The rail's **Settings** item expands to the same list.
+- **Open a section:** hub → **Settings** → pick the section; it jumps to that section on the same page, not a separate screen. Each card has its own **Save**.
 - **Old links:** `/settings/general` opens **Basics**. Transcript options (**Speaker labels**, **Filter profanity**, **Hide personal details**) live at `/settings/transcripts`, with no menu entry.
 
-## Settings → Basics (`/hubs/{hubId}/settings/basics`)
+## Settings → Basics (`/hubs/{hubId}/settings`)
 - **What's here:** **Hub name**, **Slug**, **Description**, **Visibility**, **Language**, **Appearance**, then **Hub sections** and **Features** (**Achievements**).
 - **Rename the hub:** **Settings** → **Basics** → **Hub name** → **Save**.
 - **Change the hub address:** **Basics** → **Slug** (lowercase letters, numbers, hyphens) → **Save**. The default address is `hub.member.dev/<slug>`.
@@ -262,14 +263,14 @@ Sequence delivery was held in prod but is live again (admin-map 11-13): Activate
 - **Turn hub areas on or off:** **Basics** → **Hub sections** → **Events**, **Discussions**, **Members-only discussions**, **Direct messages**, **Member directory**.
 - **Achievements on or off:** **Basics** → **Features** → **Achievements**.
 
-## Settings → Sign-up (`/hubs/{hubId}/settings/privacy`)
+## Settings → Sign-up (`/hubs/{hubId}/settings`)
 - **What's here:** **Registration** (free self sign-up) and **Social sign-in** (shown only when the hub has sign-in providers).
 - **Free sign-up on or off:** **Settings** → **Sign-up** → **Registration**. Off makes joining invite-only, or purchase-only when the hub sells access.
 - **Remove the Sign Up link from the login page:** **Settings** → **Sign-up** → **Registration** off; the Sign Up page and its link drop out. There is no separate login-page toggle.
 - **Private hubs:** sign-up applies only once the hub is public; switch that in **Basics** → **Visibility**.
 - **Social sign-in:** **Sign-up** → **Social sign-in** → turn each provider on or off.
 
-## Settings → Domain (`/hubs/{hubId}/settings/domain`)
+## Settings → Domain (`/hubs/{hubId}/settings`)
 - **What's here:** **Custom domain** with its status (**Not verified**, **Connected**, **Failed**, **Disabled**), **Verify**, **Remove** and **Add custom domain**. Owner only (team or hub owner).
 - **Add a custom domain:** **Settings** → **Domain** → **Add custom domain** → type the host, like members.example.com → **Connect**.
 - **Get the DNS records:** **Domain** → **Verify** opens "Verify <domain>" listing each record's type, host and value with copy buttons.
@@ -277,27 +278,27 @@ Sequence delivery was held in prod but is live again (admin-map 11-13): Activate
 - **Remove a domain:** **Domain** → **Remove** → **Remove domain**.
 - **Default address:** `hub.member.dev/<slug>`; change the slug in **Basics**.
 
-## Settings → Email (`/hubs/{hubId}/settings/email`)
+## Settings → Email (`/hubs/{hubId}/settings`)
 - **What's here:** **Your mail server**, **Deliverability** and **Blocked addresses**, plus a link to **Email → Sending** for the sender name and reply-to instead of repeating that form [MIO-6307, PL 1.42.0].
 - **Sender name and reply-to:** **Settings** → **Email** links to **Email → Sending** → **From name**, **Reply-to email** → **Save** [MIO-6307].
 - **Use your own SMTP:** **Email** → **Your mail server** → **Server address**, **Port**, **Encryption**, **Username**, **Password**, sender → **Test and turn on** (owner only). Sequences pause while it's on.
 - **Test or switch off SMTP:** **Your mail server** → **Send test** (to your own address), or **Turn off** → **Turn off**.
 - **Block an address:** **Blocked addresses** → **Block address** → **Email address** (owner only). Unsubscribes and spam reports are listed here too.
 
-## Settings → Policies (`/hubs/{hubId}/settings/policies`)
+## Settings → Policies (`/hubs/{hubId}/settings`)
 - **What's here:** the **Enforce policies** switch, then the **Terms of Service** and **Privacy Policy** documents (Markdown; raw HTML isn't allowed).
 - **Make members accept the policies:** **Settings** → **Policies** → **Enforce policies** on. Members see both documents and accept them to join.
 - **Edit the Terms or Privacy Policy:** **Policies** → the document → edit → **Save**. Saving publishes it.
 - **Ask everyone to accept again:** while editing the Terms → **Ask members to accept the Terms again** → **Save** (this edit only).
 
-## Settings → Tracking & footer (`/hubs/{hubId}/settings/tracking`)
+## Settings → Tracking & footer (`/hubs/{hubId}/settings`)
 - **What's here:** **Google Tag Manager**, **Magic-link redirect origins**, **Mio watermark** and **Custom CSS**.
 - **Add Google Tag Manager:** **Settings** → **Tracking & footer** → **Google Tag Manager** → paste the Container ID (GTM-XXXXXXX) → **Save**. There are no separate GA4 or Pixel fields.
 - **Custom CSS:** **Tracking & footer** → **Custom CSS** → paste → **Save**. It loads on every hub page after the theme.
 - **"Made with Mio" badge:** **Tracking & footer** → **Mio watermark** on or off.
 - **Send members back to your site after a magic link:** **Magic-link redirect origins** → **Add an origin** (like https://yourwebsite.com).
 
-## Settings → Delete hub (`/hubs/{hubId}/settings/delete`)
+## Settings → Delete hub (`/hubs/{hubId}/settings`)
 - **What's here:** **Danger zone** → **Delete hub**: members lose access; files stay in the Library.
 - **Delete a hub:** **Settings** → **Delete hub** → **Delete hub** → type the hub's name → **Delete hub** (owner only). It can't be undone in the admin.
 - **What goes:** the hub and its pages; Library files stay.
