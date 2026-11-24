@@ -51,14 +51,23 @@ cp -L "$NODE_SRC" "$DIR/node.new" && chown root:wheel "$DIR/node.new" && chmod 7
 install -o root -g wheel -m 644 "$SRC/vault.js" "$DIR/vault.js"
 echo "2. code and node installed in $DIR (owned by root)"
 
-# 3. the keys
+# 3. the keys. Keys found in the DA's .env are MERGED into the vault (one named in .env replaces the vault's,
+#    the others stay: a rotation by relay-stripe-rk.sh), then removed from the DA's .env at once, so no key
+#    stays where the DA's user can read it. CHARGEBEE_SITE isn't a secret and stays in .env too.
 TMP="$(mktemp)"; chmod 600 "$TMP"
 grep -E "$NAMES" "$DA_ENV" > "$TMP" 2>/dev/null || true
-if [ -s "$TMP" ] && grep -qvE '^CHARGEBEE_SITE=' "$TMP"; then
-  install -o "$U" -g "$U" -m 400 "$TMP" "$DIR/keys.env"
-  echo "3. copied $(grep -cvE '^CHARGEBEE_SITE=' "$TMP") key(s) into $DIR/keys.env (readable only by $U)"
+SECRETS=$(grep -vE '^CHARGEBEE_SITE=' "$TMP" | cut -d= -f1 | sort -u | paste -sd'|' - || true)
+if [ -n "$SECRETS" ]; then
+  ALL=$(cut -d= -f1 "$TMP" | sort -u | paste -sd'|' -)
+  MERGED="$(mktemp)"; chmod 600 "$MERGED"
+  { if [ -f "$DIR/keys.env" ]; then grep -vE "^($ALL)=" "$DIR/keys.env" || true; fi; cat "$TMP"; } > "$MERGED"
+  install -o "$U" -g "$U" -m 400 "$MERGED" "$DIR/keys.env"; rm -f "$MERGED"
+  STRIPPED="$(mktemp)"
+  sed -E "s/^($SECRETS)=.*/# \1 moved to the billing key vault (\/usr\/local\/miovault), $(date +%F)/" "$DA_ENV" > "$STRIPPED"
+  cat "$STRIPPED" > "$DA_ENV"; rm -f "$STRIPPED"   # rewrite in place: the DA's file keeps its owner and mode
+  echo "3. merged $(echo "$SECRETS" | tr '|' '\n' | wc -l | tr -d ' ') key(s) into $DIR/keys.env (readable only by $U) and removed them from the DA's .env"
 elif [ -f "$DIR/keys.env" ]; then
-  echo "3. no keys left in the DA's .env; the vault keeps the keys it already has"
+  echo "3. no keys in the DA's .env; the vault keeps the keys it already has"
 else
   rm -f "$TMP"; echo "3. no billing keys found in $DA_ENV and none in the vault: nothing to serve"; exit 1
 fi
