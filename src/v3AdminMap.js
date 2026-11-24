@@ -120,6 +120,45 @@ const str = (o, k, msgs = null) => {
   if (typeof text !== "string") throw new Error(`admin map: "${k}" is ${t ? `t('${key}')` : `${k}Key '${key}'`}, which isn't in ${MESSAGES}`);
   return text;
 };
+// English copy for a message key, or a loud failure naming where the key came from.
+function fromMessages(key, msgs, desc, where) {
+  const text = msgs && msgs[key];
+  if (typeof text !== "string") throw new Error(`admin map: ${where} is ${desc}, which isn't in ${MESSAGES}`);
+  return text;
+}
+// One label as it's written in the source: 'Hub', t('key'), or a bare message key when the
+// declaration types its values as MessageKey.
+function labelValue(v, { keyed, msgs, where }) {
+  const t = v.match(/^t\(\s*['"]([\w.-]+)['"]\s*[,)]/);
+  if (t) return fromMessages(t[1], msgs, `t('${t[1]}')`, where);
+  const lit = v.match(/^(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|`((?:[^`\\$]|\\.)*)`)\s*$/);
+  if (!lit) throw new Error(`admin map: ${where} isn't a label I can read: ${v.slice(0, 40).replace(/\s+/g, " ")}`);
+  const text = unesc(lit[1] ?? lit[2] ?? lit[3]);
+  if (keyed) return fromMessages(text, msgs, `message key '${text}'`, where);
+  // A dotted, space-free label is a message key someone stopped typing as MessageKey: say so
+  // instead of putting "shell.hubNav.group.hub" in front of a reader.
+  if (/^[a-z][\w$]*(?:\.[\w$-]+)+$/.test(text)) throw new Error(`admin map: ${where} is '${text}', which looks like a message key but isn't typed MessageKey`);
+  return text;
+}
+// An object literal that maps an id to a label — { Hub: 'shell.hubNav.group.hub' } typed
+// Record<…, MessageKey>, or { Hub: 'Hub' } / { Hub: t('key') }. Any file may use this shape.
+function labelMap(src, name, file, msgs = null) {
+  const s = stripComments(src);
+  const m = decl(name).exec(s);
+  if (!m) throw new Error(`admin map: ${file}: "${name}" not found`);
+  const eq = s.indexOf("=", m.index);
+  const keyed = /\bMessageKey\b/.test(s.slice(m.index, eq < 0 ? m.index : eq));
+  const out = {};
+  for (const e of elements(sliceAfter(s, name, "{", "}", file))) {
+    const kv = e.match(/^(?:'([^'\n]+)'|"([^"\n]+)"|([A-Za-z_$][\w$]*))\s*:\s*([\s\S]+)$/);
+    if (!kv) throw new Error(`admin map: ${file}: ${name} has an entry I cannot read: ${e.slice(0, 40).replace(/\s+/g, " ")}`);
+    const id = kv[1] ?? kv[2] ?? kv[3];
+    out[id] = labelValue(kv[4].trim(), { keyed, msgs, where: `${file}: ${name} "${id}"` });
+  }
+  if (!Object.keys(out).length) throw new Error(`admin map: ${file}: ${name} is empty`);
+  return out;
+}
+
 const bool = (o, k) => { const m = o.match(new RegExp(`\\b${k}:\\s*(true|false)\\b`)); return m ? m[1] === "true" : null; };
 const flags = (body) => Object.fromEntries([...body.matchAll(/(\w+):\s*(true|false)\b/g)].map((m) => [m[1], m[2] === "true"]));
 
@@ -189,7 +228,26 @@ function parseSettingsPages(src, msgs = null) {
   return out;
 }
 
-function renderAdminMap({ areas, account, settingsPages, sha, generatedAt }) {
+// Hub navigation: the Settings sub-pages while that list exists, plus the hub nav group labels.
+// Since mio-platform f93520d58 (MIO-6952, 2026-11-23, "one Hub settings page, settings moved onto
+// their pages") hub-nav-config.ts has no SETTINGS_PAGES: Hub → Settings is a single page, which is
+// why areas.ts now collapses every settings/… segment to 'settings'. All that's left in the file is
+// HUB_GROUP_LABEL_KEYS, the group labels f939e7166 (#1117, 2026-11-24) localized. settingsPages is
+// null for "there is no list of sub-pages upstream", never an empty list; if neither declaration is
+// there, the file changed in a way I can't read and this throws.
+function parseHubNav(src, msgs = null) {
+  const f = FILES.hubNav;
+  const s = stripComments(src);
+  const pages = decl("SETTINGS_PAGES").test(s);
+  const groups = decl("HUB_GROUP_LABEL_KEYS").test(s);
+  if (!pages && !groups) throw new Error(`admin map: ${f}: neither "SETTINGS_PAGES" nor "HUB_GROUP_LABEL_KEYS" found`);
+  return {
+    settingsPages: pages ? parseSettingsPages(s, msgs) : null,
+    groups: groups ? labelMap(s, "HUB_GROUP_LABEL_KEYS", f, msgs) : null,
+  };
+}
+
+function renderAdminMap({ areas, account, settingsPages, groups = null, sha, generatedAt }) {
   const on = (b) => (b ? "✅ live" : "⛔ off in prod");
   const L = [
     "# V3 admin map (PROD)", "",
@@ -202,11 +260,20 @@ function renderAdminMap({ areas, account, settingsPages, sha, generatedAt }) {
   ];
   if (areas.platformSubFlags.accountV2 === false) L.push("⛔ The sectioned Account area (accountV2) is OFF in prod; Account is one page.", "");
   L.push("| Section | Path | What it's for |", "|---|---|---|", ...account.map((a) => `| Account → ${a.label} | \`${a.to}\` | ${a.sub || ""}${a.onlyIf ? ` (shown only when the deployment sets ${a.onlyIf})` : ""} |`));
+  // areas.ts stores the group as an id ('Hub'); its label lives in hub-nav-config.ts since #1117.
+  const groupLabel = (g) => {
+    if (!g || !groups) return g || "";
+    if (typeof groups[g] !== "string") throw new Error(`admin map: ${FILES.hubNav}: HUB_GROUP_LABEL_KEYS has no label for the hub nav group "${g}"`);
+    return groups[g];
+  };
   L.push("", "## Inside a hub (open a hub from the Dashboard → …)", "", "| Group | Menu | Path | In prod |", "|---|---|---|---|",
-    ...areas.hub.map((a) => `| ${a.group || ""} | ${a.label} | \`/hubs/{hubId}${a.segment ? "/" + a.segment : ""}\` | ${on(a.enabled)} |`));
+    ...areas.hub.map((a) => `| ${groupLabel(a.group)} | ${a.label} | \`/hubs/{hubId}${a.segment ? "/" + a.segment : ""}\` | ${on(a.enabled)} |`));
   L.push("", "## Hub Settings", "");
   const v2 = areas.subFlags.settingsV2;
-  if (v2 === false) L.push(`⛔ **The new Settings page (settingsV2) is OFF in prod.** Hub → Settings opens the single **General settings** form. These sections in docs/guides/admin-hub-settings.md do NOT exist in the prod admin yet: ${settingsPages.map((p) => `**${p.label}**`).join(", ")}.`);
+  if (settingsPages == null) {
+    if (v2 === false) throw new Error(`admin map: ${FILES.hubNav}: settingsV2 is off in prod but there is no list of settings pages, so I can't say which sections are missing`);
+    L.push("Hub → Settings is one page (`/hubs/{hubId}/settings`). Since MIO-6952 each setting sits on the page it belongs to, so there are no `settings/…` sub-pages: the sections listed in docs/guides/admin-hub-settings.md are no longer separate screens.");
+  } else if (v2 === false) L.push(`⛔ **The new Settings page (settingsV2) is OFF in prod.** Hub → Settings opens the single **General settings** form. These sections in docs/guides/admin-hub-settings.md do NOT exist in the prod admin yet: ${settingsPages.map((p) => `**${p.label}**`).join(", ")}.`);
   else L.push("Hub → Settings has these sections:", ...settingsPages.map((p) => `- ${p.label} (\`/hubs/{hubId}/${p.id}\`)`));
   if (areas.sequenceDeliveryHeld === true) {
     L.push("", "## Holds", "", "⛔ **Sequence delivery is held in prod** (MIO-5018): the controls that start sequence emails (Activate, Resume, Add someone, Enroll in sequence) are disabled with \"Sequence delivery is temporarily unavailable. You can keep managing drafts.\"");
@@ -252,8 +319,9 @@ async function buildAdminMap({ gh, outFile, now = Date.now }) {
   const areas = parseAreas(areasSrc, msgs);
   if (!areas.platform.length || !areas.hub.length) throw new Error("admin map: no areas parsed");
   const short = sha.slice(0, 9);
-  fs.writeFileSync(outFile, renderAdminMap({ areas, account: parseAccount(accountSrc, msgs), settingsPages: parseSettingsPages(navSrc, msgs), sha: short, generatedAt: new Date(now()).toISOString() }));
+  const nav = parseHubNav(navSrc, msgs);
+  fs.writeFileSync(outFile, renderAdminMap({ areas, account: parseAccount(accountSrc, msgs), ...nav, sha: short, generatedAt: new Date(now()).toISOString() }));
   return { sha: short, platform: areas.platform.length, hub: areas.hub.length };
 }
 
-module.exports = { parseAreas, parseAccount, parseSettingsPages, renderAdminMap, makeGh, prodSha, buildAdminMap, REPO, FILES, MESSAGES };
+module.exports = { parseAreas, parseAccount, parseSettingsPages, parseHubNav, labelMap, renderAdminMap, makeGh, prodSha, buildAdminMap, REPO, FILES, MESSAGES };

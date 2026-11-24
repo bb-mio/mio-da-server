@@ -413,3 +413,197 @@ test("labelKey works in the rail and account files too", () => {
   const areas = am.parseAreas(AREAS.replace("label: 'API keys',", "labelKey: 'nav.apiKeys',"), { "nav.apiKeys": "API keys" });
   assert.ok(areas.platform.some((a) => a.label === "API keys"));
 });
+
+// mio-platform f93520d58 (MIO-6952, 2026-11-23: "one Hub settings page, settings moved onto their
+// pages") deleted SETTINGS_PAGES, and f939e7166 (#1117, 2026-11-24) left hub-nav-config.ts holding
+// only the localized hub nav group labels. The refresh failed on 9697bf821 with
+// 'src/features/hubs/hub-nav-config.ts: "SETTINGS_PAGES" not found'. This is the whole file at that
+// commit; with settingsV2 now ON, Hub → Settings is one page.
+const HUBNAV_ONE_PAGE = `import type { HubArea } from '@/app/areas'
+import { enabledHubAreas, hubAreaNavId } from '@/app/areas'
+import type { NavItem } from '@/app/shell/nav-item'
+import type { MessageKey, TFunction } from '@/lib/i18n'
+
+type HubNavGroup = NonNullable<HubArea['group']>
+
+const HUB_GROUP_LABEL_KEYS: Record<HubNavGroup, MessageKey> = {
+  Hub: 'shell.hubNav.group.hub',
+  Business: 'shell.hubNav.group.business',
+  Setup: 'shell.hubNav.group.setup',
+}
+
+export function getHubNavItems(t: TFunction): NavItem[] {
+  let previousGroup: string | undefined
+  return enabledHubAreas().map((area) => {
+    const startsGroup = area.group !== undefined && area.group !== previousGroup
+    previousGroup = area.group
+    return {
+      id: hubAreaNavId(area),
+      icon: area.icon,
+      label: t(area.labelKey),
+      ...(startsGroup && area.group
+        ? {
+            group: t(HUB_GROUP_LABEL_KEYS[area.group]),
+          }
+        : {}),
+    }
+  })
+}
+`;
+// src/lib/i18n/messages/en.json at 9697bf821
+const EN_SHELL = { "shell.hubNav.group.hub": "Hub", "shell.hubNav.group.business": "Business", "shell.hubNav.group.setup": "Setup" };
+
+test("hub nav groups carry a MessageKey and Hub → Settings is one page (MIO-6952)", () => {
+  const nav = am.parseHubNav(HUBNAV_ONE_PAGE, EN_SHELL);
+  assert.deepStrictEqual(nav.groups, { Hub: "Hub", Business: "Business", Setup: "Setup" });
+  assert.equal(nav.settingsPages, null); // not [] : there is no list of sub-pages upstream any more
+  const areas = am.parseAreas(AREAS);
+  areas.subFlags.settingsV2 = true;
+  const md = am.renderAdminMap({ areas, account: [], ...nav, sha: "9697bf821", generatedAt: "t" });
+  assert.match(md, /## Hub Settings\n\nHub → Settings is one page \(`\/hubs\/\{hubId\}\/settings`\)\./);
+  assert.ok(!/- Basics/.test(md) && !/settings\/basics/.test(md));
+  // the group ids in areas.ts render as their English labels
+  assert.match(md, /\| Hub \| Home \| `\/hubs\/\{hubId\}` \| ✅ live \|/);
+  assert.match(md, /\| Business \| Payments \| `\/hubs\/\{hubId\}\/payments` \| ✅ live \|/);
+  assert.match(md, /\| Setup \| Settings \| `\/hubs\/\{hubId\}\/settings` \| ✅ live \|/);
+});
+
+test("parseHubNav still reads SETTINGS_PAGES while it's there, and otherwise fails loudly", () => {
+  const old = am.parseHubNav(HUBNAV_I18N, EN_NAV);
+  assert.equal(old.groups, null);
+  assert.deepStrictEqual(old.settingsPages.map((p) => p.label).slice(0, 3), ["Basics", "Sign-up", "Domain"]);
+  assert.deepStrictEqual(am.parseHubNav(HUBNAV).settingsPages.map((p) => p.label), ["Basics", "Domain"]);
+  // a file with neither list, a group key missing from en.json, and no messages at all
+  assert.throws(() => am.parseHubNav("export function getHubNavItems(t: TFunction): NavItem[] { return [] }"), /hub-nav-config\.ts: neither "SETTINGS_PAGES" nor "HUB_GROUP_LABEL_KEYS" found/);
+  const { "shell.hubNav.group.setup": _, ...noSetup } = EN_SHELL;
+  assert.throws(() => am.parseHubNav(HUBNAV_ONE_PAGE, noSetup), /HUB_GROUP_LABEL_KEYS "Setup" is message key 'shell\.hubNav\.group\.setup', which isn't in src\/lib\/i18n\/messages\/en\.json/);
+  assert.throws(() => am.parseHubNav(HUBNAV_ONE_PAGE), /message key 'shell\.hubNav\.group\.hub'/);
+  // one page upstream + settingsV2 off is a story I can't tell: say so instead of rendering nothing
+  assert.throws(() => am.renderAdminMap({ areas: am.parseAreas(AREAS), account: [], ...am.parseHubNav(HUBNAV_ONE_PAGE, EN_SHELL), sha: "x", generatedAt: "t" }), /settingsV2 is off in prod but there is no list of settings pages/);
+  // a group an area uses but the labels don't cover
+  const areas = am.parseAreas(AREAS.replace("group: 'Business'", "group: 'Money'"));
+  areas.subFlags.settingsV2 = true;
+  assert.throws(() => am.renderAdminMap({ areas, account: [], ...am.parseHubNav(HUBNAV_ONE_PAGE, EN_SHELL), sha: "x", generatedAt: "t" }), /no label for the hub nav group "Money"/);
+});
+
+test("an id → label map reads literals, t('key') and MessageKey values, in any file", () => {
+  const msgs = { "a.b": "Alpha", "c.d": "Beta" };
+  assert.deepStrictEqual(am.labelMap("const M: Record<string, MessageKey> = {\n  one: 'a.b',\n  'two-x': 'c.d',\n}", "M", "f.ts", msgs), { one: "Alpha", "two-x": "Beta" });
+  assert.deepStrictEqual(am.labelMap("export const M = { one: 'One', two: t('a.b'), three: `Three` } as const", "M", "f.ts", msgs), { one: "One", two: "Alpha", three: "Three" });
+  assert.deepStrictEqual(am.labelMap("const M: Record<string, MessageKey> = {\n  // the first group\n  one: 'a.b',\n}", "M", "f.ts", msgs), { one: "Alpha" });
+  assert.throws(() => am.labelMap("const M: Record<string, MessageKey> = { one: 'z.z' }", "M", "f.ts", msgs), /message key 'z\.z', which isn't in/);
+  assert.throws(() => am.labelMap("const M = { one: 'a.b' }", "M", "f.ts", msgs), /looks like a message key but isn't typed MessageKey/);
+  assert.throws(() => am.labelMap("const M = { one: LABELS.one }", "M", "f.ts", msgs), /isn't a label I can read/);
+  assert.throws(() => am.labelMap("const M = { ...OTHER }", "M", "f.ts", msgs), /entry I cannot read/);
+  assert.throws(() => am.labelMap("const M = {}", "M", "f.ts", msgs), /f\.ts: M is empty/);
+  assert.throws(() => am.labelMap("const OTHER = {}", "M", "f.ts", msgs), /"M" not found/);
+});
+
+// The real rail and hub areas at 9697bf821: every label is a labelKey now (#1117, 2026-11-24).
+const AREAS_I18N = `import type { PlatformIconName } from '@/components/ui/icon'
+import { areaOverridesFromEnv, env, type Env } from '@/lib/env'
+import type { MessageKey } from '@/lib/i18n'
+
+export const platformAreas: readonly PlatformArea[] = [
+  {
+    id: 'dashboard',
+    labelKey: 'dashboard.title',
+    icon: 'dashboard',
+    path: '/',
+    placement: 'top',
+    enabled: true,
+  },
+  {
+    id: 'ask',
+    labelKey: 'ask.host.title',
+    icon: 'chat-prompt',
+    placement: 'bottom',
+    enabled: false,
+  },
+  {
+    id: 'account',
+    labelKey: 'account.menu.account',
+    icon: 'user-circle',
+    path: '/account',
+    placement: 'bottom',
+    enabled: true,
+  },
+]
+
+export const hubAreas: readonly HubArea[] = [
+  {
+    id: 'payments',
+    labelKey: 'alerts.filter.payments',
+    icon: 'credit-card-single',
+    segment: 'payments',
+    navId: 'payments',
+    group: 'Business',
+    enabled: true,
+  },
+  {
+    id: 'settings',
+    labelKey: 'hubSettings.fallback.title',
+    icon: 'gear',
+    segment: 'settings',
+    navId: 'settings/general',
+    group: 'Setup',
+    enabled: true,
+  },
+]
+
+export type AreaSubFlagId = 'settingsV2' | 'contentRuns'
+
+export const areaSubFlags: Readonly<Record<AreaSubFlagId, boolean>> = {
+  contentRuns: true,
+  settingsV2: true,
+}
+
+export const platformSubFlags = {
+  accountV2: true,
+  libraryV2: true,
+  memberBilling: false,
+} as const
+
+export const HOLD_SEQUENCE_DELIVERY_IN_PRODUCTION = false as boolean
+`;
+const EN_AREAS = {
+  "dashboard.title": "Dashboard", "ask.host.title": "Ask", "account.menu.account": "Account",
+  "alerts.filter.payments": "Payments", "hubSettings.fallback.title": "Settings",
+};
+
+test("the real areas.ts and hub-nav-config.ts at 9697bf821 build one map", () => {
+  const msgs = { ...EN_AREAS, ...EN_SHELL, ...EN };
+  const areas = am.parseAreas(AREAS_I18N, msgs);
+  assert.deepStrictEqual(areas.platform.map((a) => [a.label, a.path]), [["Dashboard", "/"], ["Ask", null], ["Account", "/account"]]);
+  assert.deepStrictEqual(areas.hub.map((a) => [a.label, a.group]), [["Payments", "Business"], ["Settings", "Setup"]]);
+  assert.equal(areas.subFlags.settingsV2, true);
+  assert.equal(areas.sequenceDeliveryHeld, false);
+  const md = am.renderAdminMap({ areas, account: am.parseAccount(ACCOUNT_I18N, msgs), ...am.parseHubNav(HUBNAV_ONE_PAGE, msgs), sha: "9697bf821", generatedAt: "2026-11-24T03:30:00Z" });
+  assert.match(md, /\| Dashboard \| `\/` \| ✅ live \|/);
+  assert.match(md, /\| Business \| Payments \| `\/hubs\/\{hubId\}\/payments` \| ✅ live \|/);
+  assert.match(md, /\| Account → Billing \| `\/account\/billing` \| Your Membership\.io plan\./);
+  assert.match(md, /Hub → Settings is one page \(`\/hubs\/\{hubId\}\/settings`\)/);
+  assert.ok(!/## Holds/.test(md)); // the sequence hold was lifted
+});
+
+test("buildAdminMap builds from the files at 9697bf821", async () => {
+  const gh = async (p) => {
+    if (p.includes("/statuses")) return [{ state: "success" }];
+    if (p.includes("/deployments")) return [{ id: 7, sha: "9697bf8213cc41e9" }];
+    if (p.includes("areas.ts")) return AREAS_I18N;
+    if (p.includes("account-sections.ts")) return ACCOUNT_I18N;
+    if (p.includes("hub-nav-config.ts")) return HUBNAV_ONE_PAGE;
+    if (p.includes("messages/en.json")) return JSON.stringify({ ...EN, ...EN_AREAS, ...EN_SHELL });
+    throw new Error("unexpected " + p);
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "v3am-"));
+  try {
+    const out = path.join(dir, "admin-map.md");
+    assert.deepStrictEqual(await am.buildAdminMap({ gh, outFile: out }), { sha: "9697bf821", platform: 3, hub: 2 });
+    const md = fs.readFileSync(out, "utf8");
+    assert.match(md, /Hub → Settings is one page/);
+    assert.ok(!/hubSettings\.|shell\.hubNav|dashboard\.title/.test(md)); // no message key reached the map
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
