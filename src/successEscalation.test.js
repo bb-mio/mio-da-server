@@ -117,8 +117,8 @@ test("gatherFacts: two Chargebee customers on one email need confirmation; an ou
   assert.equal(f.chargebee.ok, false);
   assert.ok(f.warnings.some((w) => /Chargebee unavailable \(503\)/.test(w)));
   const p = sd.templateParts({ facts: f, draft: { issue: "refund request", request: "x", reason: "y", review_requested: "z" } });
-  assert.match(p.details.join("\n"), /\*Current Plan:\* _Unknown \(Chargebee unavailable\)_/);
-  assert.match(p.billing.join("\n"), /\*Last Successful Charge:\* _Unknown \(Chargebee unavailable\)_/);
+  assert.match(p.details.join("\n"), /\*Membership\.io plan:\* _Unknown \(Chargebee unavailable\)_/);
+  assert.match(p.details.join("\n"), /\*Total paid \(after refunds\):\* \*\$0\* · _incomplete: couldn't fully check membership\.io_/, "an outage is named, never counted as $0 paid");
   f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot({ getTicketEmails: async () => [] }), cb: fakeCb(), assess: fakeAssess() });
   assert.ok(f.warnings.some((w) => /Couldn't retrieve the conversation/.test(w)));
 });
@@ -141,7 +141,9 @@ test("narrative: JSON parsed and cleaned; a failed model leaves fields for the a
   assert.match(n.request, /I was charged \$119 and want a refund/);
   assert.equal(n.reason, "");
   const prompt = sd.narrativePrompt({ facts: f, dossier: "DA: renewal on Nov 4" });
-  assert.match(prompt, /BILLING FACTS:[\s\S]*Last successful charge: \$119\.00 on Nov 4, 2026, invoice 105041/);
+  assert.match(prompt, /BILLING FACTS:\nTotal paid \(after refunds\): \$119 \(membership\.io\)\nMembership\.io plan: Grow Offer Plan, \$119\/month, cancels Dec 4, 2026/);
+  assert.match(prompt, /Payments \(newest first\):\n  Nov 4, 2026: \$119 membership\.io plan/);
+  assert.match(prompt, /Never write ids or reference numbers/);
   assert.match(prompt, /never attribute a refund request the customer didn't make/);
   assert.match(prompt, /INTERNAL ANALYSIS \(our Digital Assistant's notes, not customer statements\):\nDA: renewal on Nov 4/);
 });
@@ -173,7 +175,7 @@ const vals = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { v
 
 test("decision modals: charge + full/partial amount, required reasons, and an override reason to change a decision", () => {
   let r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "cb|105041|119|USD" } }, f_amount_mode: { selected_option: { value: "full" } } }), ESC);
-  assert.deepStrictEqual([r.decision.amount, r.decision.charge_ref, r.decision.status_to], [119, "invoice 105041 ($119.00)", "refund_approved"]);
+  assert.deepStrictEqual([r.decision.amount, r.decision.charge_ref, r.decision.status_to], [119, "membership.io plan, Nov 4, 2026 (Chargebee)", "refund_approved"]);
   r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "cb|105041|119|USD" } }, f_amount_mode: { selected_option: { value: "partial" } }, f_amount: "200" }), ESC);
   assert.match(r.errors.f_amount, /More than the charge/);
   r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "other" } }, f_amount_mode: { selected_option: { value: "full" } } }), ESC);
@@ -227,9 +229,9 @@ test("TME / North Results lookup: the newest successful payments keep their ids"
 
 test("Membership.io Stripe facts: Creator Lab status, refundable direct payments only, Stripe's decline reason", () => {
   const m = sf.mioFacts(MIO_RAW);
-  assert.equal(m.creatorLab.line, "Member: AI Creator Lab ($27.00/month), active since Aug 3, 2026, renews Dec 3, 2026");
+  assert.equal(m.creatorLab.short, "Member, $27/month, renews Dec 3, 2026");
   assert.deepStrictEqual(m.payments.map((p) => [p.id, p.amount, p.refundable]), [["pi_cl", 27, 27], ["pi_ws", 47, 0]], "Chargebee's plan payment and the failed one aren't offered");
-  assert.equal(m.failed[0].reason, "insufficient_funds; card_declined; The bank declined");
+  assert.equal(m.failed[0].reason, "insufficient funds");
   assert.deepStrictEqual([m.netUsd, m.byCategory], [27, { creator_lab: 27 }]);
   assert.equal(sf.mioFacts(null).ok, false);
 });
@@ -240,17 +242,25 @@ test("gatherFacts: the Membership.io Stripe lookup is a source, and an outage is
   assert.deepStrictEqual(f.matched.mioStripe, ["cus_1"]);
   assert.ok(f.sources.includes("Membership.io Stripe: 1 customer"));
   const p = sd.templateParts({ facts: f, draft: { issue: "refund request" } });
-  assert.ok(p.details.includes(`*Creator Lab:* Member: AI Creator Lab ($27.00/month), active since Aug 3, 2026, renews Dec 3, 2026 (<${MIO_LINK("subscriptions/sub_cl")}|Stripe>)`));
-  assert.match(p.billing.join("\n"), /Paid Outside Chargebee \(Creator Lab, workshops, V3\):\* \$27\.00 net, refunds taken off \(Creator Lab \$27\.00\)/);
-  assert.match(p.billing.join("\n"), /Failed Payments \(Stripe's reason\):\* Nov 3, 2026: \$27\.00 AI Creator Lab Monthly failed: insufficient_funds/);
+  assert.ok(p.details.includes(`*Creator Lab:* <${MIO_LINK("subscriptions/sub_cl")}|Member, $27/month, renews Dec 3, 2026>`));
+  assert.ok(p.details.includes("*Total paid (after refunds):* *$146* (membership.io $119, Creator Lab $27)"));
+  assert.ok(p.details.includes(`*Failed payments:* Nov 3, 2026 · $27 · <${MIO_LINK("payments/pi_f")}|AI Creator Lab Monthly> · insufficient funds`));
+  assert.equal(p.payments, [
+    "*Payments (newest first):*",
+    `Nov 4, 2026 · *$119* · <${sf.chargebeeInvoiceLink("105041")}|membership.io plan>`,
+    `Oct 3, 2026 · *$27* · <${MIO_LINK("payments/pi_cl")}|AI Creator Lab Monthly>`,
+    `Sep 1, 2026 · *$47* · <${MIO_LINK("payments/pi_ws")}|Hook Lab workshop> · refunded`,
+  ].join("\n"), "each payment once, newest first, the value in bold, the id only in the link");
   const lines = sd.plainLines(f).join("\n");
-  assert.match(lines, /Creator Lab \(Membership\.io Stripe\): Member: AI Creator Lab/);
-  assert.match(lines, /Oct 3, 2026: \$27\.00 AI Creator Lab Monthly, Stripe payment pi_cl/);
-  assert.doesNotMatch(lines, /<https|\|Stripe>/, "the model gets no Slack links");
+  assert.match(lines, /Creator Lab: Member, \$27\/month, renews Dec 3, 2026/);
+  assert.match(lines, /  Oct 3, 2026: \$27 AI Creator Lab Monthly\n  Sep 1, 2026: \$47 Hook Lab workshop, refunded/);
+  assert.doesNotMatch(lines, /<https|pi_|acct_/, "the model gets no links or ids");
   f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), mio: async () => { throw new Error("vault down"); } });
   assert.equal(f.mio.ok, false);
   assert.ok(f.warnings.some((w) => /Membership\.io Stripe unavailable \(vault down\)/.test(w)));
-  assert.match(sd.templateParts({ facts: f, draft: {} }).details.join("\n"), /\*Creator Lab:\* _Unknown \(Membership\.io Stripe lookup unavailable\)_/);
+  const d2 = sd.templateParts({ facts: f, draft: {} }).details.join("\n");
+  assert.match(d2, /\*Creator Lab:\* _Unknown \(Stripe lookup unavailable\)_/);
+  assert.match(d2, /_incomplete: couldn't fully check Creator Lab_/);
 });
 
 test("approve: charges grouped by where they're refunded, what's left after refunds, and the refund link", async () => {
@@ -271,17 +281,19 @@ test("approve: charges grouped by where they're refunded, what's left after refu
   assert.match(r.decision.refund_link, /^https:\/\/[^/]+\/d\/invoices\/105041$/);
   const part = { ...esc, facts: { ...f, chargebee: { ...f.chargebee, invoices: [{ id: "105041", amount: 119, refunded: 112.05, refundable: 6.95, currency: "USD", date: day("2026-11-04T15:00:00Z") }] } } };
   r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "cb|105041|6.95|USD" } }, f_amount_mode: { selected_option: { value: "full" } } }), part);
-  assert.deepStrictEqual([r.decision.amount, r.decision.charge_ref], [6.95, "invoice 105041 ($6.95 left of $119.00)"], "a partly refunded invoice says what's left");
+  assert.deepStrictEqual([r.decision.amount, r.decision.charge_ref], [6.95, "membership.io plan, Nov 4, 2026, $6.95 left of $119 (Chargebee)"], "a partly refunded invoice says what's left");
   r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "st|mio|pi_cl|27|USD" } }, f_amount_mode: { selected_option: { value: "full" } } }), esc);
-  assert.deepStrictEqual([r.decision.amount, r.decision.charge_ref, r.decision.refund_link], [27, "AI Creator Lab Monthly, Membership.io Stripe payment pi_cl on Oct 3, 2026 ($27.00)", MIO_LINK("payments/pi_cl")]);
-  assert.equal(sd.approvedReply({ initiator: "UZYRA" }, { ...r.decision, actor: "UANYONE" }), `<@UZYRA> Approved - Refund here: <${MIO_LINK("payments/pi_cl")}|Stripe payment pi_cl>\n$27.00 of AI Creator Lab Monthly, Membership.io Stripe payment pi_cl on Oct 3, 2026 ($27.00), approved by <@UANYONE>.`);
+  assert.deepStrictEqual([r.decision.amount, r.decision.charge_ref, r.decision.refund_link], [27, "AI Creator Lab Monthly, Oct 3, 2026 (Stripe)", MIO_LINK("payments/pi_cl")]);
+  assert.equal(sd.approvedReply({ initiator: "UZYRA" }, { ...r.decision, actor: "UANYONE" }), `<@UZYRA> Approved - Refund here: <${MIO_LINK("payments/pi_cl")}|AI Creator Lab Monthly, Oct 3, 2026 (Stripe)>\nAmount: *$27* · approved by <@UANYONE>`);
   r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "st|tme|pi_t|997|USD" } }, f_amount_mode: { selected_option: { value: "partial" } }, f_amount: "1000" }), esc);
-  assert.match(r.errors.f_amount, /More than the charge \(\$997\.00\)/);
+  assert.match(r.errors.f_amount, /More than the charge \(\$997\)/);
   r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "st|tme|pi_t|997|USD" } }, f_amount_mode: { selected_option: { value: "partial" } }, f_amount: "100" }), esc);
-  assert.deepStrictEqual([r.decision.amount, r.decision.refund_link], [100, "https://dashboard.stripe.com/acct_1H1zSlHVmxAYi813/payments/pi_t"]);
+  assert.deepStrictEqual([r.decision.amount, r.decision.charge_ref, r.decision.refund_link], [100, "TME: TME+ annual, Feb 1, 2026 (Stripe)", "https://dashboard.stripe.com/acct_1H1zSlHVmxAYi813/payments/pi_t"]);
   r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "other" } }, f_amount_mode: { selected_option: { value: "full" } }, f_ref: "NR SamCart order 123", f_amount: "50" }), esc);
   assert.equal(r.decision.refund_link, undefined);
-  assert.match(sd.approvedReply({ initiator: "UZYRA" }, { ...r.decision, actor: "UANYONE" }), /^<@UZYRA> Approved - Refund here: no direct link for this charge, find it in Chargebee or Stripe\n\$50\.00 of NR SamCart order 123/);
+  assert.equal(sd.approvedReply({ initiator: "UZYRA" }, { ...r.decision, actor: "UANYONE" }), "<@UZYRA> Approved - Refund here: NR SamCart order 123 (no direct link, find it in Chargebee or Stripe)\nAmount: *$50* · approved by <@UANYONE>");
+  const labels = el.option_groups.flatMap((g) => g.options.map((o) => o.text.text));
+  assert.deepStrictEqual(labels, ["$119 · Nov 4, 2026 · membership.io plan", "$27 · Oct 3, 2026 · AI Creator Lab Monthly", "$997 · Feb 1, 2026 · TME+ annual", "Another charge (describe below)"], "the picker shows values, dates and what, no ids");
 });
 
 test("store: an older database gains the refund link column, and decisions keep it", () => {
@@ -298,12 +310,14 @@ test("store: an older database gains the refund link column, and decisions keep 
   } finally { s.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("post: the Success template, three buttons (plus re-open on more info), a header within Slack's limit", async () => {
+test("post: short, values first, no ids in the text; three buttons (plus re-open on more info); a header within Slack's limit", async () => {
   const f = await sf.gatherFacts({ ticketId: "51667054454", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess() });
-  const esc = { id: "E1", status: "pending_review", initiator: "UZYRA", created_at: Date.now(), snapshot_at: f.at, facts: f, draft: { issue: "refund request after the first full-price month", request: "The customer asks for a refund of $119.", reason: "Coupon ended.", review_requested: "Refund $119.00 (invoice 105041)?" } };
+  const esc = { id: "E1", status: "pending_review", initiator: "UZYRA", created_at: Date.now(), snapshot_at: f.at, facts: f, draft: { issue: "refund request after the first full-price month", request: "The customer asks for a refund of $119.", reason: "Coupon ended.", review_requested: "Refund the $119 charge from Nov 4?" } };
   const blocks = sd.postBlocks(esc, []);
   const txt = JSON.stringify(blocks);
-  for (const s of ["Hi Karleigh and Success Team", "Customer Details:", "*TME+ Status:* Not found", "Membership.io Lifetime Net Paid:* $119.00 net", "Last Successful Charge:* $119.00 on Nov 4, 2026, invoice 105041 (invoiced Nov 4, 2026)", "Relevant Billing History", "Success Team Review Requested", "Source / Verification Notes"]) assert.ok(txt.includes(s), s);
+  for (const s of ["Hi Karleigh and Success Team", "*Total paid (after refunds):* *$119* (membership.io)", "*Membership.io plan:* Grow Offer Plan, $119/month, cancels Dec 4, 2026", "*TME+:* No", "*Coupons:* \\\"DCA Exclusive | 12 Months of Grow\\\" 100% off, recurring for 12 months, used Jun 4, 2026 to Oct 4, 2026", "*Payments (newest first):*", "Nov 4, 2026 · *$119* · <https://", "|membership.io plan>", "*Review requested:* Refund the $119 charge", "Checked HubSpot, Chargebee and Stripe"]) assert.ok(txt.includes(s), s);
+  const visible = txt.replace(/<https?:[^|>]+\|/g, "<");
+  assert.ok(!/invoice 105041|\$119\.00|pi_|ch_|acct_/.test(visible), "no ids or .00 amounts in the visible text");
   const actions = blocks.find((b) => b.type === "actions").elements.map((e) => e.action_id);
   assert.deepStrictEqual(actions, ["succ_approve", "succ_deny", "succ_other"]);
   assert.ok(blocks.find((b) => b.type === "header").text.text.length <= 150);
@@ -364,17 +378,18 @@ test("live flow: post once, sync the card and thread, note written once and retr
     assert.equal(s.note("E1:posted").status, "done");
     // an approval updates the post, pings the agent who escalated with where to refund, updates the status line, notes it once
     const link = "https://searchie.chargebee.com/d/invoices/105041";
-    const t = s.transition("E1", 0, "refund_approved", { actor: "UKARLEIGH", action: "approve", charge_ref: "invoice 105041 ($119.00)", amount: 119, currency: "USD", refund_link: link });
+    const t = s.transition("E1", 0, "refund_approved", { actor: "UKARLEIGH", action: "approve", charge_ref: "membership.io plan, Nov 4, 2026 (Chargebee)", amount: 119, currency: "USD", refund_link: link });
     await se.afterDecision(client, t.esc, s.decisions("E1").slice(-1)[0], d);
     const reply = client.calls.filter((c) => c[0] === "post").pop()[1];
-    assert.equal(reply.text, `<@UZYRA> Approved - Refund here: <${link}|Chargebee invoice 105041>\n$119.00 of invoice 105041 ($119.00), approved by <@UKARLEIGH>.`);
+    assert.equal(reply.text, `<@UZYRA> Approved - Refund here: <${link}|membership.io plan, Nov 4, 2026 (Chargebee)>\nAmount: *$119* · approved by <@UKARLEIGH>`);
     assert.equal(reply.thread_ts, posted.message_ts);
     const refreshed = client.calls.filter((c) => c[0] === "update" && c[1].ts === posted.message_ts).pop();
-    assert.match(JSON.stringify(refreshed[1].blocks), /Refund here: <https:\/\/searchie\.chargebee\.com\/d\/invoices\/105041\|Chargebee invoice 105041>/, "the decision history on the post carries the link too");
+    assert.match(JSON.stringify(refreshed[1].blocks), /approved a \*\$119\* refund: <https:\/\/searchie\.chargebee\.com\/d\/invoices\/105041\|membership\.io plan, Nov 4, 2026 \(Chargebee\)>/, "the decision history on the post carries the link too");
     assert.ok(client.calls.some((c) => c[0] === "update" && c[1].ts === s.get("E1").status_ts && /Refund approved, pending processing/.test(c[1].text)));
     assert.equal(notes.length, 3);
     assert.match(notes[2].body, /Success decision on escalation E1:<\/b> Refund approved, pending processing/);
-    assert.match(notes[2].body, /<a href="https:\/\/searchie\.chargebee\.com\/d\/invoices\/105041">Refund here: Chargebee invoice 105041<\/a>/);
+    assert.match(notes[2].body, /<a href="https:\/\/searchie\.chargebee\.com\/d\/invoices\/105041">Refund here: membership\.io plan, Nov 4, 2026 \(Chargebee\)<\/a>/);
+    assert.ok(!/https:\/\/searchie\.chargebee\.com\/d\/invoices\/105041\)/.test(notes[2].body), "the link is in the note once, not repeated in the text");
   } finally { s.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
