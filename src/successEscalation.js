@@ -3,18 +3,21 @@
 // Workflow" v1.0, Success Operations, 2026-11-23; Brandon: "Agree with the PRD and fill in the gaps").
 //
 //   ticket card "🚨 Escalate to Success" (or the thread Escalate button → #8-mio-success-questions)
-//   → preview modal: HubSpot + Chargebee + TME Stripe facts, the Success template, editable fields,
-//     data warnings, a required account-match check when ambiguous → Post escalation / Cancel
+//   → preview modal: HubSpot + Chargebee + Stripe (Membership.io, TME, North Results) facts, the Success
+//     template, editable fields, data warnings, a required account-match check when ambiguous → Post / Cancel
 //   → ONE message in #8-mio-success-questions with Approve Refund / Deny Refund / Other
-//   → approvers decide in modals (approve: charge + full/partial amount; deny: reason; other:
-//     category + response); stale or conflicting clicks are refused; changing a decision needs a reason
+//   → anyone decides in modals (Brandon, 2026-11-25: "This can be approved by anyone for openness"; every
+//     decision names who made it). Approve: the charge (grouped by where it's refunded) + full/partial
+//     amount; deny: reason; other: category + response. Stale or conflicting clicks are refused; changing a
+//     decision needs a reason.
+//   → on approval the agent who escalated is pinged: "Approved - Refund here: <link>", the Chargebee invoice
+//     for a membership.io plan payment, the Stripe payment for everything else
 //   → the message, the source thread's status line, the ticket card and a private HubSpot note update.
 // Never moves money, never writes to the customer, never changes a plan (PRD 11, out of scope).
 //
 // SUCCESS_ESCALATION: "test" (default) = only test cards posted by the CLI work, everything goes to the
 // tester's DMs and HubSpot notes are shown instead of written; "on" = the card button and the thread
-// Escalate routing are live. SUCCESS_APPROVERS (Slack ids, default Karleigh), SUCCESS_SELF_APPROVE
-// (ids allowed to decide their own escalation), SUCCESS_ESCALATION_CHANNEL (default #8-mio-success-questions).
+// Escalate routing are live. SUCCESS_ESCALATION_CHANNEL (default #8-mio-success-questions).
 //
 //   node src/successEscalation.js test-card <ticketId> [--user <slackId>]   a test ticket card in the user's DM
 //   node src/successEscalation.js test-post <ticketId> [--user <slackId>]   a test escalation posted straight to the DM
@@ -25,12 +28,9 @@ const draft = require("./successDraft");
 
 const TARGET = () => process.env.SUCCESS_ESCALATION_CHANNEL || "C075KKQHSHW";
 const MODE = () => String(process.env.SUCCESS_ESCALATION || "test").toLowerCase();
-const list = (v) => String(v || "").split(",").map((s) => s.trim()).filter(Boolean);
-const APPROVERS = () => list(process.env.SUCCESS_APPROVERS || "U044W8RLJ0K");
-const SELF_APPROVE = () => list(process.env.SUCCESS_SELF_APPROVE);
 const NOTE_RETRY_MS = 5 * 60 * 1000;
 const MAX_NOTE_TRIES = 10;
-const LOADING = "Gathering the HubSpot ticket, Chargebee billing and TME Stripe history. This takes up to a minute.";
+const LOADING = "Gathering the HubSpot ticket, Chargebee billing and Stripe history (Membership.io, TME, North Results). This takes up to a minute.";
 const newId = () => `ESC-${Date.now().toString(36).toUpperCase()}${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
 
 let _store = null;
@@ -50,6 +50,8 @@ function makeDeps({ hubspot, log = () => {} } = {}) {
     hubspot, log,
     cb: require("./billingVault").hasChargebee() ? require("./chargebeeClient").createChargebeeClient() : null,
     assess: (email, o) => require("./clientValue").assess(email, o),
+    // Membership.io Stripe (Creator Lab, workshops, V3), read through the billing vault; 30 s at most.
+    mio: require("./billingVault").on() ? (emails) => { const ms = require("./mioStripe"); return ms.facts(emails, { detail: true, get: ms.makeGet({ deadline: Date.now() + 30000 }) }); } : null,
     narrate: (args) => draft.narrate(args, { log }),
     createNote: hubspot && hubspot.createNote ? (o) => hubspot.createNote(o) : null,
     alert: (level, text) => { try { require("./ops/events").emit({ agent: "da", level, text }); } catch {} },
@@ -57,15 +59,13 @@ function makeDeps({ hubspot, log = () => {} } = {}) {
 }
 
 // ---- who may do what (PRD 3, 8) ----
+// Anyone may decide, openly (Brandon, 2026-11-25); the post, the thread and the HubSpot note name who did.
 function canDecide(esc, user) {
-  if (esc.test) return user === esc.initiator || APPROVERS().includes(user) ? null : "Only the tester or a Success approver can decide this test escalation.";
-  if (!APPROVERS().includes(user)) return `Only Success approvers can decide escalations (${APPROVERS().map((u) => `<@${u}>`).join(", ")}).`;
-  if (user === esc.initiator && !SELF_APPROVE().includes(user)) return "You started this escalation, so another Success approver needs to decide it.";
-  return null;
+  return esc && user ? null : "I can't tell who's deciding this escalation.";
 }
 function canReopen(esc, user) {
   if (esc.status !== "more_info") return "Only an escalation waiting on more information can be re-opened.";
-  return esc.test || user === esc.initiator || APPROVERS().includes(user) ? null : "Only the agent who escalated it, or a Success approver, can re-open it.";
+  return user ? null : "I can't tell who's re-opening this escalation.";
 }
 
 const names = new Map();
@@ -109,7 +109,7 @@ async function buildPreview({ client, viewId, ticketId, test, user, card, source
   try {
     if (dossier == null && source && source.channel) dossier = (await fromThread(client, source.channel, source.ts)).dossier;
     const f = await facts.gatherFacts({
-      ticketId, hubspot: d.hubspot, cb: d.cb, assess: d.assess, log: d.log,
+      ticketId, hubspot: d.hubspot, cb: d.cb, assess: d.assess, mio: d.mio, log: d.log,
       priorEscalations: (email) => store().byEmail(email, test).filter((e) => !existing || e.id !== existing.id),
     });
     const nd = await d.narrate({ facts: f, dossier: dossier || "", note: newReason });
@@ -225,10 +225,18 @@ async function retryNotes(d) { for (const n of store().pendingNotes(MAX_NOTE_TRI
 // ---- decisions (PRD 8) ----
 async function afterDecision(client, esc, dec, d) {
   try { await refreshPost(client, esc); } catch (e) { d.log(`success post update (${esc.id}): ${e.data ? e.data.error : e.message}`); }
-  let tag = "";
-  if (dec.action === "reopen") tag = esc.test ? "" : ` ${APPROVERS().map((u) => `<@${u}>`).join(" ")}`;
-  else if (esc.initiator !== dec.actor) tag = ` <@${esc.initiator}>`;
-  await client.chat.postMessage({ channel: esc.target_channel, thread_ts: esc.message_ts, text: `${draft.decisionLine(dec)}${tag}` }).catch((e) => d.log(`success decision reply (${esc.id}): ${e.message}`));
+  let text;
+  if (dec.action === "approve") text = draft.approvedReply(esc, dec); // pings the agent who escalated, with where to refund
+  else {
+    let tag = "";
+    if (dec.action === "reopen") {
+      // the new information goes to whoever asked for it
+      const asker = store().decisions(esc.id).filter((x) => x.status_to === "more_info").slice(-1)[0];
+      if (!esc.test && asker && asker.actor !== dec.actor) tag = ` <@${asker.actor}>`;
+    } else if (esc.initiator !== dec.actor) tag = ` <@${esc.initiator}>`;
+    text = `${draft.decisionLine(dec)}${tag}`;
+  }
+  await client.chat.postMessage({ channel: esc.target_channel, thread_ts: esc.message_ts, text, unfurl_links: false }).catch((e) => d.log(`success decision reply (${esc.id}): ${e.message}`));
   await syncStatus(client, esc, d);
   await writeNote(client, esc, dec.action === "update" ? "updated" : "decision", dec, d);
 }
@@ -321,7 +329,7 @@ function register(app, { hubspot, log = () => {} } = {}) {
 
   const timer = setInterval(() => { retryNotes(d).catch((e) => log(`HubSpot note retry: ${e.message}`)); }, NOTE_RETRY_MS);
   if (timer.unref) timer.unref();
-  log(`Success escalations: ${MODE() === "on" ? `live → ${TARGET()}` : "test cards only (SUCCESS_ESCALATION=on to go live)"}, approvers ${APPROVERS().join(", ")}`);
+  log(`Success escalations: ${MODE() === "on" ? `live → ${TARGET()}` : "test cards only (SUCCESS_ESCALATION=on to go live)"}, anyone can decide`);
   return d;
 }
 
@@ -367,7 +375,7 @@ async function cli(argv) {
     console.log(`test card posted in ${im} (${r.ts})`);
   } else {
     const d = makeDeps({ hubspot, log: (m) => console.log(m) });
-    const f = await facts.gatherFacts({ ticketId, hubspot, cb: d.cb, assess: d.assess, log: d.log, priorEscalations: (email) => store().byEmail(email, true) });
+    const f = await facts.gatherFacts({ ticketId, hubspot, cb: d.cb, assess: d.assess, mio: d.mio, log: d.log, priorEscalations: (email) => store().byEmail(email, true) });
     const nd = await d.narrate({ facts: f, dossier: "" });
     const { esc } = store().create({ id: newId(), draft_id: crypto.randomUUID(), ticket_id: ticketId, test: true, initiator: user, created_at: Date.now(), snapshot_at: f.at, customer_email: f.email, contact_id: f.contact && f.contact.id, matched_ids: f.matched, facts: f, draft: nd });
     const posted = await postEscalation(client, esc, d);
@@ -379,4 +387,4 @@ async function cli(argv) {
 
 if (require.main === module) cli(process.argv.slice(2)).catch((e) => { console.error("FAILED", e.data ? JSON.stringify(e.data) : e.message); process.exit(1); });
 
-module.exports = { register, interceptOldEscalate, cardButton, parseValue, canDecide, canReopen, withStatusBlock, postEscalation, afterDecision, writeNote, retryNotes, flushNote, useStore, makeDeps, MODE, TARGET, APPROVERS };
+module.exports = { register, interceptOldEscalate, cardButton, parseValue, canDecide, canReopen, withStatusBlock, postEscalation, afterDecision, writeNote, retryNotes, flushNote, useStore, makeDeps, MODE, TARGET };

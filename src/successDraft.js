@@ -6,7 +6,7 @@
 // - templateParts(): the Success team's escalation format, filled from facts + narrative.
 // - previewView / postBlocks / decision modals / noteHtml: what people see.
 const { STATUS } = require("./successStore");
-const { money, fmtDate, fmtMs } = require("./successFacts");
+const { money, fmtDate, fmtMs, stripePaymentLink, chargebeeInvoiceLink, STRIPE_ACCOUNTS, MIO_LABEL } = require("./successFacts");
 
 const clip = (s, n) => { const t = String(s || "").trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const noDash = (s) => String(s || "").replace(/\s*[—–]\s*/g, ", ");
@@ -38,11 +38,37 @@ function billingParts(f) {
   }
   const tme = st ? (st.ok ? `${st.tme.status} (${st.tme.evidence})` : "Unverified (Stripe lookup unavailable)") : "_Unknown (Stripe not checked)_";
   const history = miss ? [] : [...cb.coupons.map((c) => c.line), ...cb.history];
-  return { plan, net, last, renewal, stripe, tme, history, products: st && st.ok ? st.products : [], addons: cb && cb.addons ? cb.addons : [], dues: cb && cb.dues ? cb.dues : null };
+  // The Membership.io Stripe account (null when it wasn't checked): Creator Lab, direct sales, failures, disputes.
+  const mio = f.mio;
+  let creatorLab = null, mioNet = null, mioPayments = [], failed = [], disputes = [];
+  if (mio && !mio.ok) creatorLab = mioNet = "_Unknown (Membership.io Stripe lookup unavailable)_";
+  else if (mio) {
+    creatorLab = mio.creatorLab ? `${mio.creatorLab.line}${mio.creatorLab.link ? ` (<${mio.creatorLab.link}|Stripe>)` : ""}` : "Not found";
+    const cats = Object.entries(mio.byCategory).filter(([, v]) => v).map(([k, v]) => `${MIO_LABEL[k] || k} ${money(v)}`);
+    mioNet = mio.payments.length ? `${money(mio.netUsd)} net, refunds taken off${cats.length ? ` (${cats.join(", ")})` : ""}` : "None";
+    if (mio.partial || mio.errors.length) mioNet += ". *Partial: the lookup was incomplete*";
+    mioPayments = mio.payments.slice(0, 4).map((p) => `${fmtDate(p.date)}: ${money(p.amount, p.currency)} ${p.what || "payment"}${p.refunded ? (p.refundable ? `, ${money(p.refunded, p.currency)} refunded` : ", fully refunded") : ""}${p.disputed ? ", DISPUTED" : ""}, Stripe payment ${p.id} (<${p.link}|Stripe>)`);
+    failed = mio.failed.map((x) => `${fmtDate(x.date)}: ${money(x.amount, x.currency)} ${x.what} failed: ${x.reason} (<${x.link}|Stripe>)`);
+    disputes = mio.disputes.map((x) => `${money(x.amount, x.currency)} ${x.reason}, ${x.status}${x.dueBy ? `, evidence due ${fmtDate(x.dueBy)}` : ""} (<${x.link}|Stripe>)`);
+    if (!disputes.length && mio.disputedCharges) disputes = [`${mio.disputedCharges} disputed payment${mio.disputedCharges === 1 ? "" : "s"}: see the payment page in Stripe`];
+  }
+  return { plan, net, last, renewal, stripe, tme, history, products: st && st.ok ? st.products : [], addons: cb && cb.addons ? cb.addons : [], dues: cb && cb.dues ? cb.dues : null, creatorLab, mioNet, mioPayments, failed, disputes };
 }
+// Plain text for the model: no Slack links, bold or italics. An underscore inside a word stays (pi_3Ab…,
+// insufficient_funds); only italic markers at a word's edge go.
+const noLinks = (l) => l.replace(/\s*\(<https?:[^|>]+\|[^>]+>\)/g, "").replace(/<(https?:[^|>]+)\|([^>]+)>/g, "$2").replace(/\*/g, "").replace(/(?<!\w)_|_(?!\w)/g, "");
 const plainLines = (f) => {
   const b = billingParts(f);
-  return [`Current plan: ${b.plan}`, `Membership.io lifetime net paid: ${b.net}`, `Last successful charge: ${b.last}`, `Subscription / renewal: ${b.renewal}`, `TME+ status: ${b.tme}`, `Other TME lifetime net paid (Stripe): ${b.stripe}`, ...(b.products.length ? [`Other TME products: ${b.products.join("; ")}`] : []), ...(b.history.length ? ["Billing history (newest first):", ...b.history.map((h) => `  ${h}`)] : [])].map((l) => l.replace(/[*_]/g, ""));
+  return [
+    `Current plan: ${b.plan}`, `Membership.io lifetime net paid: ${b.net}`, `Last successful charge: ${b.last}`, `Subscription / renewal: ${b.renewal}`, `TME+ status: ${b.tme}`, `Other TME lifetime net paid (Stripe): ${b.stripe}`,
+    ...(b.products.length ? [`Other TME products: ${b.products.join("; ")}`] : []),
+    ...(b.history.length ? ["Billing history (newest first):", ...b.history.map((h) => `  ${h}`)] : []),
+    ...(b.creatorLab != null ? [`Creator Lab (Membership.io Stripe): ${b.creatorLab}`] : []),
+    ...(b.mioNet != null ? [`Membership.io Stripe paid outside Chargebee: ${b.mioNet}`] : []),
+    ...(b.mioPayments.length ? ["Membership.io Stripe payments outside Chargebee (newest first):", ...b.mioPayments.map((h) => `  ${h}`)] : []),
+    ...(b.failed.length ? ["Failed payments (Stripe's reason):", ...b.failed.map((h) => `  ${h}`)] : []),
+    ...(b.disputes.length ? ["Disputes:", ...b.disputes.map((h) => `  ${h}`)] : []),
+  ].map(noLinks);
 };
 
 // ---- the narrative (model) ----
@@ -130,6 +156,7 @@ function templateParts(esc) {
     `*HubSpot Ticket:* <${f.ticket.url}|View Ticket>`,
     `*Current Plan:* ${b.plan}`,
     `*TME+ Status:* ${b.tme}`,
+    b.creatorLab != null ? `*Creator Lab:* ${b.creatorLab}` : null,
     b.products.length ? `*Other TME Products:* ${b.products.join("; ")}` : null,
     b.addons.length ? `*Add-ons:* ${b.addons.join(", ")}` : null,
     b.dues ? `*Outstanding dues:* ${b.dues}` : null,
@@ -137,8 +164,12 @@ function templateParts(esc) {
   const billing = [
     `*Membership.io Lifetime Net Paid:* ${b.net}`,
     `*Other TME Lifetime Net Paid (Stripe):* ${b.stripe}`,
+    b.mioNet != null ? `*Membership.io Stripe, Paid Outside Chargebee (Creator Lab, workshops, V3):* ${b.mioNet}` : null,
+    b.mioPayments.length ? `*Recent Membership.io Stripe Payments:* ${b.mioPayments.join("; ")}` : null,
     `*Last Successful Charge:* ${b.last}`,
     `*Current Subscription / Renewal:* ${b.renewal}`,
+    b.failed.length ? `*Failed Payments (Stripe's reason):* ${b.failed.join("; ")}` : null,
+    b.disputes.length ? `*Disputes:* ${b.disputes.join("; ")}` : null,
   ];
   const history = b.history.length ? `*Relevant Billing History:*\n${b.history.slice(0, 10).map((h) => `   ◦ ${h}`).join("\n")}` : "";
   const notes = [...f.warnings.map((w) => `⚠️ ${w}`), ...f.verification];
@@ -207,15 +238,30 @@ function duplicateView({ existing, ticketId, test, card, source }) {
 }
 
 // ---- the post in #8-mio-success-questions (PRD 7, 8) ----
+// "Chargebee invoice 105041" / "Stripe payment pi_…", from the refund link itself.
+function refundLabel(link) {
+  const id = decodeURIComponent(String(link || "").split("/").pop() || "");
+  return /chargebee\.com/i.test(link) ? `Chargebee invoice ${id}` : `Stripe payment ${id}`;
+}
 function decisionLine(d) {
   const who = `<@${d.actor}>`;
   const over = d.override_reason ? ` (changed the earlier decision: ${d.override_reason})` : "";
-  if (d.action === "approve") return `🟢 ${who} approved a refund of ${money(d.amount, d.currency || "USD")} for ${d.charge_ref}${d.scope ? `. Scope: ${d.scope}` : ""}${d.comment ? `. Note: ${d.comment}` : ""}${over}. Status: refund approved, pending processing. No money has moved; the refund is processed separately.`;
+  if (d.action === "approve") return `🟢 ${who} approved a refund of ${money(d.amount, d.currency || "USD")} for ${d.charge_ref}${d.scope ? `. Scope: ${d.scope}` : ""}${d.comment ? `. Note: ${d.comment}` : ""}${over}. Status: refund approved, pending processing.${d.refund_link ? ` Refund here: <${d.refund_link}|${refundLabel(d.refund_link)}>.` : ""} No money has moved; the refund is processed separately.`;
   if (d.action === "deny") return `🔴 ${who} denied the refund. Reason: ${d.comment}${over}`;
   if (d.action === "other") return `${d.status_to === "more_info" ? "🟠" : "🔵"} ${who}${d.category ? ` (${d.category})` : ""}: ${d.comment}${over}`;
   if (d.action === "reopen") return `↩️ ${who} re-opened the review: ${d.comment}`;
   if (d.action === "update") return `🔄 ${who} updated the escalation: ${d.comment}`;
   return `${who}: ${d.action}${d.comment ? ` (${d.comment})` : ""}`;
+}
+
+// The thread reply when a refund is approved (Brandon, 2026-11-25): the agent who escalated is pinged with
+// the page to refund on, Chargebee for a membership.io plan payment, Stripe for everything else.
+function approvedReply(esc, d) {
+  const head = d.refund_link
+    ? `<@${esc.initiator}> Approved - Refund here: <${d.refund_link}|${refundLabel(d.refund_link)}>`
+    : `<@${esc.initiator}> Approved - Refund here: no direct link for this charge, find it in Chargebee or Stripe`;
+  const over = d.override_reason ? ` (changed the earlier decision: ${d.override_reason})` : "";
+  return `${head}\n${money(d.amount, d.currency || "USD")} of ${d.charge_ref}, approved by <@${d.actor}>${d.scope ? `. Scope: ${d.scope}` : ""}${d.comment ? `. Note: ${d.comment}` : ""}${over}.`;
 }
 
 function postBlocks(esc, decisions = []) {
@@ -255,16 +301,28 @@ function decisionView({ kind, esc, version, current }) {
     ? [input("f_override", `This is already decided (${s.label}${current ? ` by ${current}` : ""}). Why change it?`, { max: 800 })] : [];
   const head = section(`*${esc.facts.name || "Customer"}* · ${esc.draft.issue} · ${esc.id}`);
   if (kind === "approve") {
-    const inv = (esc.facts.chargebee && esc.facts.chargebee.invoices) || [];
+    // The charges, grouped by where the refund is done. Each shows what's left to refund after earlier refunds;
+    // a fully refunded charge isn't offered.
     const opt = (text, value) => ({ text: { type: "plain_text", text: clip(text, 75) }, value });
-    const options = [...inv.map((i) => opt(`${money(i.amount, i.currency)} on ${fmtDate(i.date)} · invoice ${i.id}`, `cb|${i.id}|${i.amount}|${i.currency}`)), opt("Another charge (describe below)", "other")];
+    const left = (x) => (x.refundable != null ? x.refundable : x.amount);
+    const groups = [];
+    const inv = ((esc.facts.chargebee && esc.facts.chargebee.invoices) || []).filter((i) => left(i) > 0);
+    if (inv.length) groups.push({ label: "Membership.io plan: refund in Chargebee", options: inv.map((i) => opt(`${money(left(i), i.currency)} on ${fmtDate(i.date)} · invoice ${i.id}${i.refunded ? ` (${money(i.refunded, i.currency)} refunded)` : ""}`, `cb|${i.id}|${left(i)}|${i.currency}`)) });
+    const stripe = (acct, list, label) => {
+      const ok = (list || []).filter((p) => left(p) > 0).slice(0, 10);
+      if (ok.length) groups.push({ label, options: ok.map((p) => opt(`${money(left(p), p.currency)} on ${fmtDate(p.date)} · ${p.what || "payment"}${p.refunded ? ` (${money(p.refunded, p.currency)} refunded)` : ""}`, `st|${acct}|${p.id}|${left(p)}|${p.currency}`)) });
+    };
+    stripe("mio", esc.facts.mio && esc.facts.mio.payments, "Creator Lab and other Membership.io Stripe: refund in Stripe");
+    for (const a of (esc.facts.stripe && esc.facts.stripe.accounts) || []) stripe(a.key, a.payments, `${a.label} Stripe: refund in Stripe`);
+    groups.push({ label: "Not listed", options: [opt("Another charge (describe below)", "other")] });
+    const option_groups = groups.map((g) => ({ label: { type: "plain_text", text: clip(g.label, 75) }, options: g.options }));
     const last = esc.facts.chargebee && esc.facts.chargebee.last;
-    const initial = last ? options.find((o) => o.value.startsWith(`cb|${last.invoice}|`)) : null;
+    const initial = last ? option_groups.flatMap((g) => g.options).find((o) => o.value.startsWith(`cb|${last.invoice}|`)) : null;
     return {
       type: "modal", callback_id: "succ_decision", private_metadata: meta, title: { type: "plain_text", text: "Approve refund" },
       submit: { type: "plain_text", text: "Record approval" }, close: { type: "plain_text", text: "Cancel" },
-      blocks: [head, context("This records the decision only. No money moves: the refund is processed separately through finance."),
-        { type: "input", block_id: "f_charge", label: { type: "plain_text", text: "Charge to refund" }, element: { type: "static_select", action_id: "v", options, ...(initial ? { initial_option: initial } : {}) } },
+      blocks: [head, context("This records the decision only. No money moves here: the agent who escalated is pinged with the page to refund on (Chargebee for a membership.io plan, Stripe for everything else)."),
+        { type: "input", block_id: "f_charge", label: { type: "plain_text", text: "Charge to refund" }, element: { type: "static_select", action_id: "v", option_groups, ...(initial ? { initial_option: initial } : {}) } },
         { type: "input", block_id: "f_amount_mode", label: { type: "plain_text", text: "Amount" }, element: { type: "radio_buttons", action_id: "v", initial_option: { text: { type: "plain_text", text: "Full amount of that charge" }, value: "full" }, options: [{ text: { type: "plain_text", text: "Full amount of that charge" }, value: "full" }, { text: { type: "plain_text", text: "Partial amount" }, value: "partial" }] } },
         input("f_amount", "Partial amount, or the amount for another charge (USD)", { multiline: false, optional: true, max: 20, placeholder: "e.g. 59.50" }),
         input("f_ref", "Charge reference (needed for another charge, e.g. a Stripe or TME payment)", { multiline: false, optional: true, max: 200 }),
@@ -302,8 +360,20 @@ function readDecision(kind, values, esc) {
       if (!amtRaw) errors.f_amount = "Enter the amount to refund for that charge.";
       d.charge_ref = ref || "another charge"; d.amount = amt; d.currency = "USD";
     } else {
-      const [, id, full, cur] = charge.split("|");
-      d.charge_ref = `invoice ${id} (${money(Number(full), cur)})${ref ? `, ${ref}` : ""}`;
+      let id, full, cur;
+      if (charge.startsWith("st|")) {
+        let acct;
+        [, acct, id, full, cur] = charge.split("|");
+        const list = acct === "mio" ? (esc.facts.mio && esc.facts.mio.payments) : (((esc.facts.stripe && esc.facts.stripe.accounts) || []).find((a) => a.key === acct) || {}).payments;
+        const p = (list || []).find((x) => x.id === id);
+        d.charge_ref = `${p && p.what ? `${p.what}, ` : ""}${(STRIPE_ACCOUNTS[acct] || { label: acct }).label} Stripe payment ${id}${p && p.date ? ` on ${fmtDate(p.date)}` : ""} (${p && p.refunded ? `${money(Number(full), cur)} left of ${money(p.amount, cur)}` : money(Number(full), cur)})${ref ? `, ${ref}` : ""}`;
+        d.refund_link = stripePaymentLink(acct, id);
+      } else {
+        [, id, full, cur] = charge.split("|");
+        const i = ((esc.facts.chargebee && esc.facts.chargebee.invoices) || []).find((x) => x.id === id);
+        d.charge_ref = `invoice ${id} (${i && i.refunded ? `${money(Number(full), cur)} left of ${money(i.amount, cur)}` : money(Number(full), cur)})${ref ? `, ${ref}` : ""}`;
+        d.refund_link = chargebeeInvoiceLink(id);
+      }
       d.currency = cur || "USD";
       if (mode === "partial") {
         if (!amtRaw) errors.f_amount = "Enter the partial amount.";
@@ -345,10 +415,11 @@ function noteHtml(kind, esc, { decision = null, names = {}, permalink = null } =
   } else {
     const line = unSlack(decisionLine(decision)).replace(/@([A-Z0-9]{6,})/g, (m, id) => who(id));
     parts.push(`<p><b>Success decision on escalation ${esc.id}:</b> ${esc_(STATUS[decision.status_to] ? STATUS[decision.status_to].label : decision.status_to)}.</p><p>${esc_(line)}</p>`);
+    if (decision.refund_link) parts.push(`<p><a href="${esc_(decision.refund_link)}">Refund here: ${esc_(refundLabel(decision.refund_link))}</a></p>`);
   }
   if (link) parts.push(`<p><a href="${esc_(link)}">Open the escalation in Slack</a></p>`);
   parts.push("<p><i>Internal: never share spend or approval details with the customer.</i></p>");
   return parts.join("");
 }
 
-module.exports = { fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postBlocks, decisionView, readDecision, decisionLine, noteHtml, etTime, clip };
+module.exports = { fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postBlocks, decisionView, readDecision, decisionLine, approvedReply, refundLabel, noteHtml, etTime, clip };

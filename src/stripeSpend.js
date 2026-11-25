@@ -97,6 +97,13 @@ function netPaid(charges) {
   }
   return { paid: Math.round(cents) / 100, charges: n, firstAt, lastAt, otherCurrency };
 }
+// Pure: the newest successful payments with their ids (cents), so a Success escalation can offer one for a
+// refund decision and link to its Stripe page. The refund itself is done by a person in Stripe.
+function recentPayments(charges, n = 8) {
+  return (charges || []).filter((c) => c && c.status === "succeeded" && c.paid !== false)
+    .sort((a, b) => (b.created || 0) - (a.created || 0)).slice(0, n)
+    .map((c) => ({ id: c.id, pi: typeof c.payment_intent === "string" ? c.payment_intent : (c.payment_intent && c.payment_intent.id) || null, amount: c.amount || 0, refunded: c.amount_refunded || 0, currency: lc(c.currency || "usd"), created: c.created || null, description: String(c.description || "").slice(0, 80) }));
+}
 const cardOf = (c) => {
   const k = c && c.payment_method_details && c.payment_method_details.card;
   return k && k.fingerprint ? { fingerprint: k.fingerprint, last4: k.last4, exp: `${k.exp_month}/${String(k.exp_year).slice(-2)}`, brand: k.brand } : null;
@@ -239,8 +246,9 @@ async function stripeSpend({ emails = [], stripeCustomerIds = [], names = [], ph
 
   for (const st of per) {
     const rs = [...st.customers.values()];
-    const p = netPaid(rs.flatMap((r) => r.charges));
-    out.accounts.push({ key: st.acct.key, label: st.acct.label, customers: rs.length, ...p });
+    const all = rs.flatMap((r) => r.charges);
+    const p = netPaid(all);
+    out.accounts.push({ key: st.acct.key, label: st.acct.label, customers: rs.length, ...p, recent: recentPayments(all) });
     out.paid += p.paid;
     if (p.firstAt && (!out.firstAt || p.firstAt < out.firstAt)) out.firstAt = p.firstAt;
     for (const r of rs) {
@@ -257,7 +265,7 @@ async function stripeSpend({ emails = [], stripeCustomerIds = [], names = [], ph
   return out;
 }
 
-module.exports = { stripeSpend, accountsFrom, makeApi, netPaid, cardsOf, payerEmails, sameCard, limiter, VERSION, OUT_OF_TIME };
+module.exports = { stripeSpend, accountsFrom, makeApi, netPaid, recentPayments, cardsOf, payerEmails, sameCard, limiter, VERSION, OUT_OF_TIME };
 
 if (require.main === module) {
   require("./env");

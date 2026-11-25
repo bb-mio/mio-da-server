@@ -1,12 +1,22 @@
 "use strict";
-// successFacts: what a Success escalation states, from HubSpot, Chargebee and the TME / North
-// Results Stripe accounts (PRD "Digital Assistant | Success Escalation Workflow" v1.0, sections
-// 5.1-5.4). Every financial field is computed here from billing records, never written by the
-// model. Anything missing or ambiguous is marked (Unknown / Not found / Needs verification).
+// successFacts: what a Success escalation states, from HubSpot, Chargebee, the Membership.io Stripe
+// account (Creator Lab, workshops, V3) and the TME / North Results Stripe accounts (PRD "Digital
+// Assistant | Success Escalation Workflow" v1.0, sections 5.1-5.4). Every financial field is computed
+// here from billing records, never written by the model. Anything missing or ambiguous is marked
+// (Unknown / Not found / Needs verification).
 const PORTAL = process.env.HUBSPOT_PORTAL_ID || "23365482";
 const STAFF = /@(membership\.io|searchie\.io)\s*$/i;
 const LIVE = ["active", "in_trial", "future", "paused", "non_renewing"];
 const STRIPE_LIVE = ["active", "trialing", "past_due"];
+
+// Where a person refunds a payment (the DA never does). Brandon, 2026-11-25: "Membership.io refunds happen
+// in Chargebee while all other things usually happen in Stripe": a membership.io plan payment links to its
+// Chargebee invoice; Creator Lab, workshops, V3, TME and North Results payments link to the Stripe payment.
+const STRIPE_ACCOUNTS = { mio: { id: "acct_1F7REYBNy8nQkqEa", label: "Membership.io" }, tme: { id: "acct_1H1zSlHVmxAYi813", label: "TME" }, nr: { id: "acct_1A6ZWcJpvOmB2dKM", label: "North Results" } };
+const stripePaymentLink = (acct, id) => (STRIPE_ACCOUNTS[acct] && id ? `https://dashboard.stripe.com/${STRIPE_ACCOUNTS[acct].id}/payments/${encodeURIComponent(id)}` : null);
+const cbHost = () => { const s = process.env.CHARGEBEE_SITE || "searchie.chargebee.com"; return s.includes(".") ? s : `${s}.chargebee.com`; };
+const chargebeeInvoiceLink = (id) => (id ? `https://${cbHost()}/d/invoices/${encodeURIComponent(id)}` : null);
+const MIO_LABEL = { creator_lab: "Creator Lab", v3: "V3 plans", other: "other sales" };
 
 const fmtDate = (unix) => (unix ? new Date(Number(unix) * 1000).toLocaleDateString("en-US", { timeZone: "America/New_York", year: "numeric", month: "short", day: "numeric" }) : null);
 const fmtMs = (ms) => (ms ? fmtDate(Math.floor(Number(ms) / 1000)) : null);
@@ -47,6 +57,8 @@ function chargebeeFacts(snap) {
 
   const charged = paid.filter((i) => i.paid > 0);
   const when = (i) => i.paymentDate || i.paidAt || i.date || 0;
+  const refundedOn = {};
+  for (const c of refunds) if (c.invoice) refundedOn[c.invoice] = round2((refundedOn[c.invoice] || 0) + c.refunded);
   const last = charged.slice().sort((a, b) => when(b) - when(a))[0] || null;
 
   const price = (id) => (snap.itemPrices || {})[id] || null;
@@ -116,7 +128,12 @@ function chargebeeFacts(snap) {
     net, gross, refunded,
     last: last ? { invoice: last.id, amount: last.paid, currency: last.currency, invoiceDate: last.date, paidAt: last.paidAt, paymentDate: last.paymentDate, subscriptionId: last.subscriptionId } : null,
     coupons, history,
-    invoices: charged.slice().sort((a, b) => when(b) - when(a)).slice(0, 10).map((i) => ({ id: i.id, amount: i.paid, currency: i.currency, date: when(i) })),
+    // What can still be refunded on each recent invoice (paid minus refunded credit notes against it), and its
+    // Chargebee page, where a membership.io refund is issued.
+    invoices: charged.slice().sort((a, b) => when(b) - when(a)).slice(0, 10).map((i) => {
+      const r = refundedOn[i.id] || 0;
+      return { id: i.id, amount: i.paid, currency: i.currency, date: when(i), refunded: r, refundable: round2(Math.max(0, i.paid - r)), link: chargebeeInvoiceLink(i.id) };
+    }),
     errors: snap.errors || [],
   };
 }
@@ -125,7 +142,7 @@ function chargebeeFacts(snap) {
 function stripeFacts(self) {
   const s = (self && self.stripe) || null;
   if (!s) return { ok: false, accounts: [], subscriptions: [], tme: { status: "Unverified", evidence: "Stripe lookup unavailable" }, products: [], notes: [], partial: [], errors: [] };
-  const accounts = (s.accounts || []).map((a) => ({ key: a.key, label: a.label, net: round2(a.paid), charges: a.charges || 0, customers: a.customers || 0, lastAt: a.lastAt || null, otherCurrency: a.otherCurrency || 0 }));
+  const accounts = (s.accounts || []).map((a) => ({ key: a.key, label: a.label, net: round2(a.paid), charges: a.charges || 0, customers: a.customers || 0, lastAt: a.lastAt || null, otherCurrency: a.otherCurrency || 0, payments: stripePayments(a.key, a.recent) }));
   const subs = s.subscriptions || [];
   const isTme = (x) => /^(tme|TME)$/.test(String(x.account)) || /membership experience/i.test(String(x.account));
   const mastermind = (x) => /mastermind/i.test(x.product || "");
@@ -147,9 +164,42 @@ function stripeFacts(self) {
   return { ok: true, accounts, subscriptions: subs, tme, products, notes, partial, errors, emails: s.emails || [] };
 }
 
+// Stripe payments (amounts in cents, from stripeSpend.recentPayments or mioStripe) as the escalation shows
+// them: major units, what can still be refunded, and the payment's Stripe page.
+function stripePayments(acct, list) {
+  return (list || []).map((c) => {
+    const id = c.pi || c.id, cents = Number(c.amount || 0), back = Number(c.refunded || 0);
+    return { id, charge: c.id, amount: round2(cents / 100), refunded: round2(back / 100), refundable: round2(Math.max(0, cents - back) / 100), currency: String(c.currency || "usd").toUpperCase(), date: c.created || null, what: c.what || c.description || null, category: c.category || null, disputed: Boolean(c.disputed), link: c.link || stripePaymentLink(acct, id) };
+  });
+}
+
+// ---- the Membership.io Stripe account (mioStripe.facts): Creator Lab, workshops, V3 plans. Chargebee's plan
+// payments also run through it (same money as Chargebee's invoices): only their failures are used here. ----
+function mioFacts(m) {
+  if (!m) return { ok: false, customers: 0, creatorLab: null, payments: [], failed: [], disputes: [], netUsd: 0, byCategory: {}, partial: false, errors: [] };
+  const subText = (s) => {
+    const what = `${s.products.join(" + ") || "subscription"}${s.amount != null && s.interval ? ` (${money(s.amount / 100, s.currency)}/${s.interval})` : ""}`;
+    const state = s.live
+      ? `${s.status.replace(/_/g, " ")} since ${fmtDate(s.created)}${s.cancelAtPeriodEnd ? `, cancels ${fmtDate(s.periodEnd)}` : s.periodEnd ? `, renews ${fmtDate(s.periodEnd)}` : ""}`
+      : `${s.status.replace(/_/g, " ")}${s.canceledAt ? `, cancelled ${fmtDate(s.canceledAt)}` : ""}`;
+    return `${s.live ? "Member" : "Former member"}: ${what}, ${state}`;
+  };
+  const cl = m.creatorLab;
+  const creatorLab = cl ? { line: subText(cl), link: cl.link } : (m.byCategory.creator_lab || 0) > 0 ? { line: "No membership; bought Creator Lab workshops or labs", link: null } : null;
+  const direct = m.charges.filter((c) => c.source === "direct" && c.status === "succeeded").sort((a, b) => (b.created || 0) - (a.created || 0)).slice(0, 10);
+  const failed = m.failed.slice().sort((a, b) => (b.created || 0) - (a.created || 0)).slice(0, 3).map((c) => ({ date: c.created, amount: round2(c.amount / 100), currency: String(c.currency || "usd").toUpperCase(), what: c.what, reason: [c.failure.reason, c.failure.code, c.failure.message].filter(Boolean).join("; ") || "no reason given", link: c.link }));
+  const disputes = m.disputes.map((d) => ({ id: d.id, amount: round2(d.amount / 100), currency: String(d.currency || "usd").toUpperCase(), reason: String(d.reason || "").replace(/_/g, " "), status: String(d.status || "").replace(/_/g, " "), dueBy: d.dueBy, link: d.link }));
+  return {
+    ok: true, customers: m.customers.length, creatorLab, payments: stripePayments("mio", direct), failed, disputes,
+    disputedCharges: m.charges.filter((c) => c.disputed).length,
+    netUsd: round2(m.directNetUsd || 0), byCategory: Object.fromEntries(Object.entries(m.byCategory).map(([k, v]) => [k, round2(v / 100)])),
+    partial: Boolean(m.partial), errors: m.errors || [],
+  };
+}
+
 // ---- gather everything for one ticket (PRD 4, steps 3-5) ----
-async function gatherFacts({ ticketId, hubspot, cb, assess, priorEscalations = () => [], log = () => {}, now = Date.now }) {
-  const f = { at: now(), ticket: { id: String(ticketId), url: `https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${ticketId}` }, contact: null, name: null, email: null, correspondence: [], chargebee: null, stripe: null, deals: null, warnings: [], verification: [], sources: [], needsConfirm: false, matched: {} };
+async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, priorEscalations = () => [], log = () => {}, now = Date.now }) {
+  const f = { at: now(), ticket: { id: String(ticketId), url: `https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${ticketId}` }, contact: null, name: null, email: null, correspondence: [], chargebee: null, stripe: null, mio: null, deals: null, warnings: [], verification: [], sources: [], needsConfirm: false, matched: {} };
   const warn = (m) => { f.warnings.push(m); log(`success facts ${ticketId}: ${m}`); };
   let t = null;
   try {
@@ -161,12 +211,13 @@ async function gatherFacts({ ticketId, hubspot, cb, assess, priorEscalations = (
   if (!email) warn("No customer email on the ticket, so Chargebee and Stripe weren't checked");
 
   const soft = (p, what) => Promise.resolve(p).catch((e) => { warn(`${what} unavailable (${e.message})`); return null; });
-  const [emails, contact, owners, value, cbCustomers] = await Promise.all([
+  const [emails, contact, owners, value, cbCustomers, mioRaw] = await Promise.all([
     soft(hubspot.getTicketEmails(ticketId, 12), "HubSpot conversation"),
     email && hubspot.contactByEmail ? soft(hubspot.contactByEmail(email, ["firstname", "lastname", "company"]), "HubSpot contact") : null,
     hubspot.fetchOwners ? soft(hubspot.fetchOwners(require("axios")), "HubSpot owners") : null,
     email ? soft(assess(email, { ticket: t, stripeBudgetMs: Number(process.env.STRIPE_BUDGET_RUN_MS || 40000) }), "Stripe and HubSpot value lookup") : null,
     email && cb ? soft(cb.findCustomersByEmail(email), "Chargebee") : null,
+    email && mio ? soft(mio([email]), "Membership.io Stripe") : null,
   ]);
 
   // HubSpot (5.1)
@@ -223,9 +274,19 @@ async function gatherFacts({ ticketId, hubspot, cb, assess, priorEscalations = (
       f.matched.stripeProfiles = f.stripe.accounts.reduce((s, a) => s + a.customers, 0);
     }
   }
+  // Membership.io Stripe: Creator Lab and other direct sales, exact and net of refunds, with live status.
+  if (email && mio) {
+    f.mio = mioFacts(mioRaw);
+    if (mioRaw) {
+      for (const e of f.mio.errors) warn(`Membership.io Stripe: ${e}; Creator Lab figures may be incomplete`);
+      if (f.mio.partial) warn("Membership.io Stripe lookup ran out of time; Creator Lab figures are partial");
+      f.sources.push(`Membership.io Stripe: ${f.mio.customers} customer${f.mio.customers === 1 ? "" : "s"}`);
+      f.matched.mioStripe = mioRaw.customers.map((c) => c.id);
+    }
+  }
   if (f.contact) f.matched.hubspotContact = f.contact.id;
   for (const p of priorEscalations(email) || []) f.verification.push(`Earlier Success escalation ${p.id} (${p.status}) on ticket ${p.ticket_id}${p.permalink ? `: ${p.permalink}` : ""}`);
   return f;
 }
 
-module.exports = { gatherFacts, chargebeeFacts, stripeFacts, money, fmtDate, fmtMs, couponTerm, couponLabel };
+module.exports = { gatherFacts, chargebeeFacts, stripeFacts, mioFacts, stripePayments, stripePaymentLink, chargebeeInvoiceLink, STRIPE_ACCOUNTS, MIO_LABEL, money, fmtDate, fmtMs, couponTerm, couponLabel };
