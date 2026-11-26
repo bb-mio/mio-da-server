@@ -15,9 +15,10 @@
 //   → the message, the source thread's status line, the ticket card and a private HubSpot note update.
 // Never moves money, never writes to the customer, never changes a plan (PRD 11, out of scope).
 //
-// SUCCESS_ESCALATION: "test" (default) = only test cards posted by the CLI work, everything goes to the
-// tester's DMs and HubSpot notes are shown instead of written; "on" = the card button and the thread
-// Escalate routing are live. SUCCESS_ESCALATION_CHANNEL (default #8-mio-success-questions).
+// The mode is a switch on the DA's status message in #mio-agent-logs (successMode.js; .env SUCCESS_ESCALATION is
+// only the fallback). "test" = only test cards posted by the CLI work, everything goes to the tester's DMs and
+// HubSpot notes aren't written; "on" = the card button and the thread Escalate routing are live.
+// SUCCESS_ESCALATION_CHANNEL (default #8-mio-success-questions).
 //
 //   node src/successEscalation.js test-card <ticketId> [--user <slackId>]   a test ticket card in the user's DM
 //   node src/successEscalation.js test-post <ticketId> [--user <slackId>]   a test escalation posted straight to the DM
@@ -354,7 +355,7 @@ function register(app, { hubspot, log = () => {}, overrides = {} } = {}) {
 
   const timer = setInterval(() => { retryNotes(d).catch((e) => log(`HubSpot note retry: ${e.message}`)); }, NOTE_RETRY_MS);
   if (timer.unref) timer.unref();
-  log(`Success escalations: ${MODE() === "on" ? `live → ${TARGET()}` : "test cards only (SUCCESS_ESCALATION=on to go live)"}, anyone can decide`);
+  log(`Success escalations: ${MODE() === "on" ? `live → ${TARGET()}` : "test mode (the switch is on the DA's status message in #mio-agent-logs)"}, anyone can decide`);
   return d;
 }
 
