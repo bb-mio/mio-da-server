@@ -1143,3 +1143,65 @@ test("account: a team admin writing in for the owner's account: named on the car
   const plainOwner = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), usage: usage(team({ role: "owner", owner: null, billed: true, chargebeeId: "c1" })) });
   assert.deepStrictEqual([plainOwner.needsConfirm, sd.usageRows(plainOwner).rows[0].label], [false, "Members"]);
 });
+
+// ---- "@Mio DA escalate this" (Brandon, 2026-11-26: "Most cases the agent will actually ping the DA to do an
+// 'escalate' action because they cant see the Escalate to Success button because its obscured by Show More") ----
+test("escalate by mention: what counts as asking for one (the real asks from the log), and what doesn't", () => {
+  const yes = ["escalate to billing team for a refund request", "check billing and generate an escalation", "please generate an escalation for refund approval.", "draft escalation thread", "draft escalation", "Draft an escalation I can  take internally, listing the data you found", "escalate this", "can you escalate this to success?", "Escalate", "Hey, please escalate. Customer wants a refund", "do a success escalation"];
+  const no = ["make a response saying that it's has already been escalated", "status on SRCH-7686? is it worth escalating or any recent progress?", "should we escalate this?", "do we need an escalation?", "escalate to dev", "escalate this bug to engineering", "draft a reply saying we escalated it", "what is the escalation process?", "is this worth an escalation?", "write a response about the escalation", "has this been escalated already?", ""];
+  assert.deepStrictEqual(yes.filter((t) => !se.escalateIntent(t)), [], "missed");
+  assert.deepStrictEqual(no.filter((t) => se.escalateIntent(t)), [], "wrongly taken as an escalation");
+});
+
+test("escalate by mention: in a ticket thread, the DA's 'Requesting' line becomes the preview, with the agent's words and the thread's analysis", async () => {
+  const { file, dir } = storeFile();
+  const s = openStore(file);
+  se.useStore(s);
+  const before = process.env.SUCCESS_MODE_FILE;
+  process.env.SUCCESS_MODE_FILE = path.join(dir, "mode.json");
+  try {
+    const link = "https://app.hubspot.com/contacts/123/record/0-5/51884270370";
+    const thread = [
+      { ts: "9.1", bot_id: "BDA", text: "New ticket", blocks: [{ type: "section", text: { type: "mrkdwn", text: `<${link}|Ticket>` } }, { type: "actions", elements: [{ type: "button", action_id: "success_escalate", value: "51884270370" }] }] },
+      { ts: "9.2", bot_id: "BDA", text: "The customer was charged $119 on Nov 4 after the free year ended." },
+      { ts: "9.3", user: "UAGENT", text: "<@UDA> escalate to billing team for a refund request" },
+    ];
+    let dossier = null;
+    const overrides = { hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), mio: null, usage: null, features: null, alert: () => {}, narrate: async (a) => { dossier = a.dossier; return { issue: "refund request", request: "r", reason: "x", review_requested: "y" }; } };
+    const client = fakeClient();
+    client.conversations.replies = async () => ({ messages: thread });
+    const at = { channel: "CSUP", ts: "9.4" };
+    const ask = "escalate to billing team for a refund request";
+    const run = (c = client) => se.fromMention({ client: c, channel: "CSUP", rootTs: "9.1", user: "UAGENT", ask, at, overrides });
+
+    assert.equal(await run(), false, "escalations in test mode: not handled, the DA answers as usual");
+    assert.equal(client.calls.length, 0);
+    require("./successMode").set("on", "test");
+
+    assert.equal(await run(), true);
+    const updates = client.calls.filter((c) => c[0] === "update" && c[1].ts === "9.4").map((c) => c[1]);
+    assert.match(updates[0].text, /^⏳ <@UAGENT> is escalating this to Success\./);
+    const preview = updates[updates.length - 1];
+    assert.equal(actionsOf(preview)[0].action_id, "succ_preview_post", "the 'Requesting Mio DA' line is now the preview");
+    const dr = s.getDraft(actionsOf(preview)[0].value);
+    assert.deepStrictEqual([dr.ticketId, dr.user, dr.test, dr.card, dr.source, dr.preview], ["51884270370", "UAGENT", false, { channel: "CSUP", ts: "9.1" }, { channel: "CSUP", ts: "9.1" }, at], "the ticket card at the root keeps its status line");
+    assert.match(dossier, /The customer was charged \$119 on Nov 4/);
+    assert.match(dossier, /THE AGENT ASKED: escalate to billing team for a refund request$/);
+
+    // Already escalated: the notice, with Update / New / Leave it, in the same place.
+    s.create({ id: "E9", draft_id: "d9", ticket_id: "51884270370", initiator: "UKARLEIGH", created_at: Date.now(), snapshot_at: Date.now(), facts: { ticket: { url: link } }, draft: {} });
+    s.setFields("E9", { permalink: "https://slack/p/9", message_ts: "1.1", target_channel: "C075KKQHSHW" });
+    const c2 = fakeClient();
+    c2.conversations.replies = async () => ({ messages: thread });
+    assert.equal(await run(c2), true);
+    const notice = c2.calls.filter((c) => c[0] === "update").pop()[1];
+    assert.match(notice.text, /^🚨 This ticket was already escalated to Success .* by <@UKARLEIGH>: .*<https:\/\/slack\/p\/9\|View escalation>\.$/);
+    assert.deepStrictEqual(actionsOf(notice).map((e) => e.action_id), ["succ_dup_update", "succ_dup_new", "succ_dup_cancel"]);
+
+    // No HubSpot ticket in the thread: said, nothing built.
+    const c3 = fakeClient();
+    c3.conversations.replies = async () => ({ messages: [{ ts: "9.1", user: "UAGENT", text: "customer wants a refund" }] });
+    assert.equal(await run(c3), true);
+    assert.equal(c3.calls.filter((c) => c[0] === "update").pop()[1].text, "🚨 I can't find a HubSpot ticket in this thread, and a Success escalation needs one. Paste the ticket link here and ask me again.");
+  } finally { if (before === undefined) delete process.env.SUCCESS_MODE_FILE; else process.env.SUCCESS_MODE_FILE = before; fs.rmSync(dir, { recursive: true, force: true }); }
+});

@@ -487,6 +487,58 @@ async function interceptOldEscalate({ ack, body, view, client, hubspot, log = ()
   return true;
 }
 
+// "@Mio DA escalate this" in a ticket thread (Brandon, 2026-11-26: "Most cases the agent will actually ping the DA to do
+// an 'escalate' action because they can't see the Escalate to Success button because it's obscured by Show More").
+// What agents wrote (server log, Sep-Nov 2026): "escalate to billing team for a refund request", "check billing and
+// generate an escalation", "please generate an escalation for refund approval.", "draft escalation thread", "Draft an
+// escalation I can take internally"; and NOT one: "make a response saying that it's has already been escalated",
+// "status on SRCH-7686? is it worth escalating". So: "escalate" as a request, or making an escalation; not a question,
+// not the past tense, not a reply to the customer, not engineering / Jira (those stay with the DA's normal answer).
+function escalateIntent(text) {
+  const t = String(text || "").toLowerCase().replace(/\s+/g, " ").trim();
+  if (!/\bescalat(e|ion)\b/.test(t)) return false; // "escalated" / "escalating" alone: talking about one
+  if (/\b(devs?|developers?|engineer\w*|jira|srch-\d+|bugs?|tech team|product team)\b/.test(t)) return false; // another destination
+  if (/\b(already|been) escalated\b|\bworth (escalating|an escalation)\b|\bwhether\b/.test(t)) return false;
+  if (/\b(do|does|did|should|shall|would|is|are|will|need) (we|i|they|it|this|there)\b[^.!]*\bescalat/.test(t)) return false; // a question about it
+  if (/\b(draft|write|make|send|prepare)\s+(a |an |the )?(reply|response|email|message)\b/.test(t)) return false; // a reply to the customer
+  return /(^|[.!?,;:] |\b(please|pls|can you|could you|would you|go ahead and|let's|lets|and)\s)escalate\b/.test(t)
+    || /\b(draft|generate|create|make|prepare|start|raise|open|file|submit|send|post|write|do)\b(\s+[\w']+){0,3}\s+escalation\b/.test(t)
+    || /\bsuccess escalation\b/.test(t);
+}
+
+// The root of the thread, when it's a ticket card with the 🚨 Escalate to Success button (its status line is kept).
+async function cardOf(client, channel, ts) {
+  try {
+    const root = ((await client.conversations.replies({ channel, ts, limit: 1 })).messages || [])[0];
+    return root && /"success_escalate"/.test(JSON.stringify([root.blocks || [], root.attachments || []])) ? { channel, ts } : null;
+  } catch { return null; }
+}
+
+// Runs the escalation from a mention. `at` is the DA's "⏳ Requesting Mio DA…" reply, which becomes the preview (or the
+// "already escalated" notice). false = not handled (escalations off): the DA answers as usual.
+async function fromMention({ client, channel, rootTs, user, ask = "", at, hubspot, log = () => {}, overrides = {} }) {
+  if (MODE() !== "on") return false;
+  const d = Object.assign(makeDeps({ hubspot, log }), overrides);
+  const source = { channel, ts: rootTs };
+  const { ticketId, dossier } = await fromThread(client, channel, rootTs);
+  if (!ticketId) {
+    await replace(client, at, { text: "🚨 I can't find a HubSpot ticket in this thread, and a Success escalation needs one. Paste the ticket link here and ask me again." });
+    return true;
+  }
+  const card = await cardOf(client, channel, rootTs);
+  const existing = store().forTicket(ticketId, false);
+  if (existing) {
+    const value = JSON.stringify({ t: String(ticketId), test: 0, e: existing.id, card, source });
+    await replace(client, at, draft.duplicateReply({ existing, value }));
+    return true;
+  }
+  log(`success escalation asked by mention from ${user} on ${rootTs} (ticket ${ticketId})`);
+  await replace(client, at, { text: `⏳ <@${user}> is escalating this to Success. ${LOADING}` });
+  const note = String(ask || "").trim();
+  await threadPreview({ client, at, ticketId, test: false, user, card, source, mode: "new", dossier: [dossier, note ? `THE AGENT ASKED: ${note.slice(0, 600)}` : ""].filter(Boolean).join("\n\n"), d });
+  return true;
+}
+
 // ---- CLI: test escalations in a DM ----
 async function cli(argv) {
   require("./env");
@@ -523,4 +575,4 @@ async function cli(argv) {
 
 if (require.main === module) cli(process.argv.slice(2)).catch((e) => { console.error("FAILED", e.data ? JSON.stringify(e.data) : e.message); process.exit(1); });
 
-module.exports = { submitDraft, register, interceptOldEscalate, cardButton, parseValue, canDecide, canReopen, withStatusBlock, postEscalation, afterDecision, writeNote, retryNotes, flushNote, useStore, makeDeps, MODE, TARGET };
+module.exports = { escalateIntent, fromMention, submitDraft, register, interceptOldEscalate, cardButton, parseValue, canDecide, canReopen, withStatusBlock, postEscalation, afterDecision, writeNote, retryNotes, flushNote, useStore, makeDeps, MODE, TARGET };

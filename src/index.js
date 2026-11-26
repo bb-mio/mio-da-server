@@ -1422,6 +1422,21 @@ async function main() {
           } else {
             try { statusTs = (await client.chat.postMessage({ channel, thread_ts: rootTs, text: "⏳ Requesting Mio DA…" })).ts; } catch {}
           }
+          // "@DA escalate this" in a ticket thread is the card's 🚨 Escalate to Success (Brandon, 2026-11-26: agents ping
+          // the DA because the button is hidden under Slack's Show more). src/successEscalation.js escalateIntent decides
+          // what counts; the "⏳ Requesting Mio DA…" line becomes the preview. Escalations off: the DA answers as usual.
+          if (event.thread_ts && !fromAllowedBot && !ephemeralUser && statusTs) {
+            const se = require("./successEscalation");
+            if (se.escalateIntent(effectiveAsk)) {
+              try {
+                if (await se.fromMention({ client, channel, rootTs, user: event.user, ask: effectiveAsk, at: { channel, ts: statusTs }, hubspot, log })) {
+                  usage.record({ source: "mention", action: "success_escalate", user_id: event.user, channel, mode: "escalate", prompt: effectiveAsk, thread_ts: rootTs });
+                  return;
+                }
+              } catch (e) { log("success escalation from a mention: " + (e.data ? JSON.stringify(e.data) : e.message)); }
+            }
+          }
+
           // jira-audit capability: "@DA jira-audit" runs the SRCH desk-triage and posts
           // an interactive summary (per-category "See full list" → "Check Tickets" modal
           // → GitHub fix-history check). Server-side + deterministic; no LLM, no sandbox
