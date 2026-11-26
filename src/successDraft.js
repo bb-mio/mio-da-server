@@ -43,6 +43,20 @@ function paymentRows(f) {
   return rows.sort((a, b) => (b.date || 0) - (a.date || 0));
 }
 const refundNote = (r) => (!r.refunded ? "" : r.refunded >= r.amount ? "refunded" : `${amt(r.refunded, r.currency)} refunded`);
+// The same product, amount and day charged more than once: a likely duplicate. Computed here, because the model
+// once read two identical $297 lines as one charge (2026-11-26).
+function duplicates(rows) {
+  const g = new Map();
+  for (const r of rows) {
+    const k = `${r.what}|${r.amount}|${r.currency}|${fmtDate(r.date)}`;
+    if (!g.has(k)) g.set(k, []);
+    g.get(k).push(r);
+  }
+  return [...g.values()].filter((x) => x.length > 1).map((x) => {
+    const r = x[0], back = x.filter((y) => y.refunded && y.refunded >= y.amount).length;
+    return `${x.length} × ${amt(r.amount, r.currency)} ${r.what} on ${fmtDate(r.date)}${back ? ` (${back} refunded)` : ""}`;
+  });
+}
 const TME_STATUS = { "Verified active": "Active", Historical: "Former member", "Not found": "No", Unverified: "Unknown (lookup incomplete)" };
 
 function billingParts(f) {
@@ -76,7 +90,8 @@ function billingParts(f) {
   const failed = mio && mio.ok ? mio.failed.map((x) => `${fmtDate(x.date)} · ${amt(x.amount, x.currency)} · ${x.link ? `<${x.link}|${x.what}>` : x.what} · ${x.reason}`) : [];
   let disputes = mio && mio.ok ? mio.disputes.map((x) => `${amt(x.amount, x.currency)} · <${x.link}|${x.reason}> · ${x.status}${x.dueBy ? ` · evidence due ${fmtDate(x.dueBy)}` : ""}`) : [];
   if (!disputes.length && mio && mio.ok && mio.disputedCharges) disputes = [`${mio.disputedCharges} disputed payment${mio.disputedCharges === 1 ? "" : "s"}, see the payment in Stripe`];
-  return { plan, total, totalValue, totalParts, totalGaps, creatorLab, tme, coupons, failed, disputes, rows: paymentRows(f), products: st && st.ok ? st.products : [], addons: cb && cb.addons ? cb.addons : [], dues: cb && cb.dues ? cb.dues : null };
+  const rows = paymentRows(f);
+  return { plan, total, totalValue, totalParts, totalGaps, creatorLab, tme, coupons, failed, disputes, rows, dups: duplicates(rows), products: st && st.ok ? st.products : [], addons: cb && cb.addons ? cb.addons : [], dues: cb && cb.dues ? cb.dues : null };
 }
 // Plain text for the model: no Slack links, bold or italics. An underscore inside a word stays; only italic
 // markers at a word's edge go.
@@ -90,7 +105,8 @@ const plainLines = (f) => {
     `TME+: ${b.tme}`,
     ...(b.products.length ? [`Other TME: ${b.products.join(", ")}`] : []),
     ...(b.coupons.length ? [`Coupons: ${b.coupons.join("; ")}`] : []),
-    "Payments (newest first):",
+    ...(b.dups.length ? [`Possible duplicate charges (same product, amount and day, each a separate charge): ${b.dups.join("; ")}`] : []),
+    "Payments (newest first, one charge per line):",
     ...(b.rows.length ? b.rows.slice(0, 10).map((r) => `  ${fmtDate(r.date)}: ${amt(r.amount, r.currency)} ${r.what}${r.refunded ? `, ${refundNote(r)}` : ""}${r.disputed ? ", disputed" : ""}`) : ["  none found"]),
     ...(b.failed.length ? [`Failed payments: ${b.failed.join("; ")}`] : []),
     ...(b.disputes.length ? [`Disputes: ${b.disputes.join("; ")}`] : []),
@@ -102,11 +118,11 @@ function narrativePrompt({ facts, dossier = "", note = "" }) {
   const conv = facts.correspondence.slice(-10).map((m) => `[${m.who === "customer" ? "CUSTOMER" : "OUR TEAM"}, ${m.at ? new Date(m.at).toISOString().slice(0, 10) : "date unknown"}, ${m.from}]\n${m.text.slice(0, 1800)}`).join("\n\n");
   return [
     "You write the narrative parts of a Success team escalation for membership.io support. Reply with ONLY one JSON object, no other text:",
-    '{"issue": "", "request": "", "reason": "", "review_requested": "", "request_type": "refund|cancellation|upgrade|billing_adjustment|app_entitlement|other", "customer_asked_for_refund": false}',
+    '{"issue": "", "request": "", "reason_parts": [{"fact": ""}, {"quote": ""}, {"fact": ""}], "review_requested": "", "request_type": "refund|cancellation|upgrade|billing_adjustment|app_entitlement|other", "customer_asked_for_refund": false}',
     "",
     "- issue: a short noun phrase (max 8 words) that completes \"Escalating <name>'s ___ for review\", e.g. \"refund request after the annual renewal\".",
     "- request: one or two short sentences: what the CUSTOMER actually asked for, and any relevant reply from our team. Only from the correspondence. Say who said what (\"The customer says...\", \"Our team replied...\").",
-    "- reason: one or two short sentences: the key fact that needs Success judgment, then at most one \"Open question:\".",
+    "- reason_parts: why this needs Success judgment, as 2 to 5 short items that alternate facts and the customer's own words: {\"fact\": \"one short sentence\"} and {\"quote\": \"words copied EXACTLY, character for character, from a CUSTOMER message, at most 25 words\"}. Use 1 or 2 quotes when the customer wrote something relevant, each placed next to the fact it supports. Never paraphrase inside a quote, never quote OUR TEAM or INTERNAL ANALYSIS, never put a quote's words in a fact. At most one fact may start \"Open question:\".",
     "- review_requested: one sentence: the decision Success needs to make. For a refund, name the charge by amount, date and what it was for, as BILLING FACTS gives it.",
     "Rules: never attribute a refund request the customer didn't make; customer_asked_for_refund is true only if they asked for money back. Use only numbers, dates, coupon and plan names, and billing periods (monthly or yearly) that appear in BILLING FACTS or the correspondence; never invent or calculate one, and never call a monthly plan annual. Never write ids or reference numbers (payment, invoice, subscription, customer). Don't say a discount applies to future renewals unless BILLING FACTS says so. A one-time or expired coupon followed by a full-price charge is not a pricing error by itself. INTERNAL ANALYSIS is our team's conclusions, not the customer's words. Plain, short sentences a busy person can scan, no markdown, no em dashes. Each field under 300 characters.",
     "",
@@ -131,8 +147,29 @@ function parseNarrative(out) {
   let j;
   try { j = JSON.parse(s.slice(a, z + 1)); } catch { return null; }
   const str = (k, n) => clip(noDash(typeof j[k] === "string" ? j[k] : ""), n);
-  const r = { issue: str("issue", 80), request: str("request", 2800), reason: str("reason", 2800), review_requested: str("review_requested", 2800), request_type: String(j.request_type || "other"), customer_asked_for_refund: j.customer_asked_for_refund === true };
+  const r = { issue: str("issue", 80), request: str("request", 2800), reason: str("reason", 2800), reason_parts: Array.isArray(j.reason_parts) ? j.reason_parts : null, review_requested: str("review_requested", 2800), request_type: String(j.request_type || "other"), customer_asked_for_refund: j.customer_asked_for_refund === true };
   return r.issue && r.request ? r : null;
+}
+
+// The Reason: facts with the customer's own words between them, as Slack quote lines (Brandon, 2026-11-26:
+// "Use quotes from the client's email in the Reason in quoteblocks in between fact messages"). A quote is kept
+// ONLY if those words are in one of the customer's messages (case, spacing and curly quotes aside); anything
+// else is dropped, so an invented or paraphrased quote never reaches the post.
+const normQ = (s) => String(s || "").toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, " ").trim();
+function composeReason(parts, facts, log = () => {}) {
+  const said = normQ((facts.correspondence || []).filter((m) => m.who === "customer").map((m) => m.text).join("\n"));
+  const lines = [];
+  let dropped = 0;
+  for (const p of (parts || []).slice(0, 6)) {
+    if (p && typeof p.fact === "string" && p.fact.trim()) lines.push(clip(noDash(p.fact.trim()), 400));
+    else if (p && typeof p.quote === "string") {
+      const q = p.quote.trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, "").trim();
+      if (q.length >= 4 && q.length <= 300 && said.includes(normQ(q))) lines.push(`> "${q.replace(/\s+/g, " ")}"`);
+      else dropped++;
+    }
+  }
+  if (dropped) log(`success draft: dropped ${dropped} quote(s) not found in the customer's messages`);
+  return clip(lines.join("\n\n"), 2800);
 }
 
 function defaultRun(prompt) {
@@ -161,7 +198,10 @@ function fixPeriod(issue, facts) {
 async function narrate({ facts, dossier = "", note = "" }, { run = defaultRun, log = () => {} } = {}) {
   try {
     const r = parseNarrative(await run(narrativePrompt({ facts, dossier, note })));
-    if (r) return { ...r, issue: fixPeriod(r.issue, facts) };
+    if (r) {
+      const { reason_parts: parts, ...rest } = r;
+      return { ...rest, reason: parts ? composeReason(parts, facts, log) || r.reason : r.reason, issue: fixPeriod(r.issue, facts) };
+    }
     log("success draft: the model's reply wasn't usable JSON");
   } catch (e) { log(`success draft: model failed: ${e.message}`); }
   const lastCustomer = [...facts.correspondence].reverse().find((m) => m.who === "customer");
@@ -227,31 +267,40 @@ function historyTable(rows) {
 
 // The facts part of the card: the post shows the history as a table (with Open in HubSpot as a button); the
 // preview modal, where tables aren't allowed, shows it as two-column fields and links the ticket.
+// Brandon, 2026-11-26: "A bit text heavy for the customer information. Add a CTA to click 'Show More' ... Add
+// more spacing and emojis." Four fields up top; the spend breakdown, coupons and warnings in one small grey line;
+// then a pointer to Slack's fold, which hides the rest of a long card.
+const SHOW_MORE = "👇 Click *Show more* below for the purchase history, the customer's own words and the Approve / Deny buttons.";
 function summaryBlocks(esc, { table = false } = {}) {
   const f = esc.facts, d = esc.draft || {}, b = billingParts(f);
   const facts = [
-    field("Customer", [f.name || "_name not found_", f.email || "_email not found_"].join("\n")),
-    field("Total spend", [`*${b.totalValue}*`, b.totalParts, b.totalGaps].filter(Boolean).join("\n")),
-    field("Membership.io plan", b.plan),
-    field("TME+", b.tme),
-    ...(table ? [] : [field("Ticket", `<${f.ticket.url}|Open in HubSpot>${f.ticket.stage ? `\n${f.ticket.stage}` : ""}`)]),
+    field("👤 Customer", [f.name || "_name not found_", f.email || "_email not found_"].join("\n")),
+    field("💰 Total spend", [`*${b.totalValue}*`, b.totalGaps].filter(Boolean).join("\n")),
+    field("📦 Membership.io plan", b.plan),
+    field("⭐ TME+", b.tme),
+    ...(table ? [] : [field("🎫 Ticket", `<${f.ticket.url}|Open in HubSpot>${f.ticket.stage ? `\n${f.ticket.stage}` : ""}`)]),
   ];
-  const extras = [
-    b.products.length ? `*Other TME:* ${b.products.join(", ")}` : null,
-    b.addons.length ? `*Add-ons:* ${b.addons.join(", ")}` : null,
-    b.dues ? `⚠️ *Outstanding:* ${b.dues}` : null,
-    b.coupons.length ? `*Coupons:* ${b.coupons.join("; ")}` : null,
-    b.failed.length ? `⚠️ *Failed payments:* ${b.failed.join("; ")}` : null,
-    b.disputes.length ? `⚠️ *Disputes:* ${b.disputes.join("; ")}` : null,
+  const small = [
+    b.totalParts && b.totalParts.includes(" · ") ? `💳 ${b.totalParts}` : null,
+    ...b.dups.map((x) => `⚠️ Possible duplicate: ${x}`),
+    ...b.coupons.map((c) => `🏷️ ${c}`),
+    ...b.failed.map((x) => `⚠️ Failed payment: ${x}`),
+    ...b.disputes.map((x) => `⚠️ Dispute: ${x}`),
+    b.dues ? `⚠️ Outstanding: ${b.dues}` : null,
+    b.products.length ? `🎟️ Other TME: ${b.products.join(", ")}` : null,
+    b.addons.length ? `➕ Add-ons: ${b.addons.join(", ")}` : null,
   ].filter(Boolean);
   return [
-    { type: "header", text: { type: "plain_text", text: clip(`Success Escalation | ${f.name || "Customer"}`, 150), emoji: true } },
+    { type: "header", text: { type: "plain_text", text: clip(`🚨 Success Escalation | ${f.name || "Customer"}`, 150), emoji: true } },
     context(cap(d.issue || "request")),
     { type: "section", fields: facts },
-    ...(extras.length ? [section(extras.join("\n"))] : []),
-    ...(table ? historyTable(b.rows) : [{ type: "divider" }, ...paymentSections(b.rows)]),
+    ...(small.length ? [context(small.join("\n"))] : []),
+    ...(table ? [context(SHOW_MORE), { type: "divider" }, section("*🧾 Purchase history*"), ...historyTable(b.rows)] : [{ type: "divider" }, ...paymentSections(b.rows)]),
   ];
 }
+// Narrative text into Slack: &, < and > escaped (a customer's "<!channel>" or "<@U…>" can't ping anyone); a line
+// that starts with ">" stays a quote.
+const mrkdwnSafe = (s) => String(s || "").split("\n").map((l) => { const m = l.match(/^\s*>\s?(.*)$/); return m ? `> ${esc_(m[1])}` : esc_(l); }).join("\n");
 
 // ---- the preview modal (PRD 6) ----
 function loadingView(text, title = "Success escalation") {
@@ -277,7 +326,7 @@ function previewView({ draftId, esc, where, mode = "new" }) {
   blocks.push({ type: "divider" });
   blocks.push(input("f_issue", "Issue / request (completes \"Escalating <name>'s ___ for review\")", p.issue, { multiline: false, max: 120 }));
   blocks.push(input("f_request", "Customer Request", p.request));
-  blocks.push(input("f_reason", "Reason for Escalation", p.reason));
+  blocks.push(input("f_reason", "Reason for Escalation", p.reason, { hint: "A line starting with > shows as a quote of the customer's own words." }));
   blocks.push(input("f_review", "Success Team Review Requested", p.review, { hint: "For a refund, name the charge: amount, date and what it was for." }));
   if (esc.facts.needsConfirm) {
     blocks.push({ type: "input", block_id: "f_confirm", label: { type: "plain_text", text: "Account match" },
@@ -339,9 +388,9 @@ function postMessage(esc, decisions = []) {
   const p = templateParts(esc);
   const s = STATUS[esc.status] || { label: esc.status, emoji: "⚪" };
   const blocks = [...summaryBlocks(esc, { table: true }), { type: "divider" },
-    section(`*Customer request*\n${p.request || "_Not provided_"}`),
-    section(`*Reason*\n${p.reason || "_Not provided_"}`),
-    section(`*Review requested*\n${p.review || "_Not provided_"}`)];
+    section(`*💬 Customer request*\n${p.request ? mrkdwnSafe(p.request) : "_Not provided_"}`),
+    section(`*🔎 Reason*\n${p.reason ? mrkdwnSafe(p.reason) : "_Not provided_"}`),
+    section(`*✅ Review requested*\n${p.review ? mrkdwnSafe(p.review) : "_Not provided_"}`)];
   if (p.notes.length) blocks.push(context(bullets(p.notes)));
   blocks.push({ type: "divider" });
   blocks.push(context(`${s.emoji} *${s.label}* · escalated by <@${esc.initiator}> · ${esc.id} · data as of ${etTime(esc.snapshot_at || esc.created_at)} · ${p.checked}`));
@@ -495,4 +544,4 @@ function noteHtml(kind, esc, { decision = null, names = {}, permalink = null } =
   return parts.join("");
 }
 
-module.exports = { fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, decisionView, readDecision, decisionLine, approvedReply, paymentRows, noteHtml, etTime, clip };
+module.exports = { fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, approvedReply, paymentRows, noteHtml, etTime, clip };

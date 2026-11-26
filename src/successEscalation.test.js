@@ -119,8 +119,8 @@ test("gatherFacts: two Chargebee customers on one email need confirmation; an ou
   assert.equal(f.chargebee.ok, false);
   assert.ok(f.warnings.some((w) => /Chargebee unavailable \(503\)/.test(w)));
   const t = texts(sd.summaryBlocks({ facts: f, draft: { issue: "refund request" } }));
-  assert.ok(t.includes("*Membership.io plan*\n_Unknown (Chargebee unavailable)_"));
-  assert.ok(t.includes("*Total spend*\n*$0*\n_incomplete: couldn't fully check membership.io_"), "an outage is named, never counted as $0 paid");
+  assert.ok(t.includes("*📦 Membership.io plan*\n_Unknown (Chargebee unavailable)_"));
+  assert.ok(t.includes("*💰 Total spend*\n*$0*\n_incomplete: couldn't fully check membership.io_"), "an outage is named, never counted as $0 paid");
   f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot({ getTicketEmails: async () => [] }), cb: fakeCb(), assess: fakeAssess() });
   assert.ok(f.warnings.some((w) => /Couldn't retrieve the conversation/.test(w)));
 });
@@ -144,10 +144,37 @@ test("narrative: JSON parsed and cleaned; a failed model leaves fields for the a
   assert.equal(n.reason, "");
   const prompt = sd.narrativePrompt({ facts: f, dossier: "DA: renewal on Nov 4" });
   assert.match(prompt, /BILLING FACTS:\nTotal paid \(after refunds\): \$119 \(membership\.io\)\nMembership\.io plan: Grow Offer Plan, \$119\/month, cancels Dec 4, 2026/);
-  assert.match(prompt, /Payments \(newest first\):\n  Nov 4, 2026: \$119 membership\.io plan/);
+  assert.match(prompt, /Payments \(newest first, one charge per line\):\n  Nov 4, 2026: \$119 membership\.io plan/);
   assert.match(prompt, /Never write ids or reference numbers/);
   assert.match(prompt, /never attribute a refund request the customer didn't make/);
   assert.match(prompt, /INTERNAL ANALYSIS \(our Digital Assistant's notes, not customer statements\):\nDA: renewal on Nov 4/);
+  assert.match(prompt, /words copied EXACTLY, character for character, from a CUSTOMER message/);
+});
+
+test("Reason: facts with the customer's own words between them; a quote they didn't write is dropped", async () => {
+  const f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot({ getTicketEmails: async () => [
+    { from: "y@example.com", text: "Hi,  I was charged $119 and   want a refund. I didn’t use it at all.", ts: Date.parse("2026-11-21T10:00:00Z") },
+    { from: "zyra@membership.io", text: "We can look into a refund for you.", ts: Date.parse("2026-11-22T10:00:00Z") },
+  ] }), cb: fakeCb(), assess: fakeAssess() });
+  const parts = [
+    { fact: "The 12-month coupon ended in October, then $119 was charged on Nov 4." },
+    { quote: "“I was charged $119 and want a refund.”" },   // spacing and curly quotes differ: kept
+    { quote: "I didn't use it at all" },                       // straight vs curly apostrophe: kept
+    { quote: "This is a scam and I will dispute it" },         // never written: dropped
+    { quote: "We can look into a refund for you" },            // our team's words, not the customer's: dropped
+    { fact: "Open question: refund the full $119 — or part of it?" },
+  ];
+  let logged = "";
+  assert.equal(sd.composeReason(parts, f, (m) => { logged = m; }), [
+    "The 12-month coupon ended in October, then $119 was charged on Nov 4.",
+    '> "I was charged $119 and want a refund."',
+    "> \"I didn't use it at all\"",
+    "Open question: refund the full $119, or part of it?",
+  ].join("\n\n"));
+  assert.match(logged, /dropped 2 quote/);
+  const n = await sd.narrate({ facts: f }, { run: async () => JSON.stringify({ issue: "refund request", request: "The customer asks for a refund.", reason_parts: parts.slice(0, 2), review_requested: "Refund $119?" }) });
+  assert.equal(n.reason, 'The 12-month coupon ended in October, then $119 was charged on Nov 4.\n\n> "I was charged $119 and want a refund."');
+  assert.equal(n.reason_parts, undefined, "only the composed reason is kept");
 });
 
 function storeFile() { const dir = fs.mkdtempSync(path.join(os.tmpdir(), "succ-")); return { file: path.join(dir, "s.db"), dir }; }
@@ -246,8 +273,15 @@ test("gatherFacts: the Membership.io Stripe lookup is a source, and an outage is
   // The post: the high-level fields, then the purchase history as a Slack table.
   const blocks = sd.summaryBlocks({ facts: f, draft: { issue: "refund request" } }, { table: true });
   const t = texts(blocks);
-  assert.deepStrictEqual(blocks.find((b) => b.fields).fields.map((x) => x.text), ["*Customer*\nYvette Erger\ny@example.com", "*Total spend*\n*$146*\nmembership.io $119 · Creator Lab $27", "*Membership.io plan*\nGrow Offer Plan, $119/month, cancels Dec 4, 2026", "*TME+*\nNo"], "name, email, total spend, plan and TME+ at the top");
-  assert.ok(t.some((x) => x.includes(`⚠️ *Failed payments:* Nov 3, 2026 · $27 · <${MIO_LINK("payments/pi_f")}|AI Creator Lab Monthly> · insufficient funds`)));
+  assert.deepStrictEqual(blocks.find((b) => b.fields).fields.map((x) => x.text), ["*👤 Customer*\nYvette Erger\ny@example.com", "*💰 Total spend*\n*$146*", "*📦 Membership.io plan*\nGrow Offer Plan, $119/month, cancels Dec 4, 2026", "*⭐ TME+*\nNo"], "name, email, total spend, plan and TME+ at the top, light");
+  const small = blocks.find((b) => b.type === "context" && /^💳/.test(b.elements[0].text)).elements[0].text.split("\n");
+  assert.deepStrictEqual(small, [
+    "💳 membership.io $119 · Creator Lab $27",
+    '🏷️ "DCA Exclusive | 12 Months of Grow" 100% off, recurring for 12 months, used Jun 4, 2026 to Oct 4, 2026',
+    `⚠️ Failed payment: Nov 3, 2026 · $27 · <${MIO_LINK("payments/pi_f")}|AI Creator Lab Monthly> · insufficient funds`,
+  ], "the breakdown, coupons and warnings in one small context block");
+  assert.ok(t.includes("👇 Click *Show more* below for the purchase history, the customer's own words and the Approve / Deny buttons."));
+  assert.ok(t.includes("*🧾 Purchase history*"));
   const tbl = blocks.find((b) => b.type === "table");
   const read = (c) => { const e = c.elements[0].elements[0]; return [e.text, e.url || null, Boolean(e.style && e.style.strike), Boolean(e.style && e.style.bold)]; };
   assert.deepStrictEqual(tbl.rows.map((r) => r.map(read)), [
@@ -261,7 +295,8 @@ test("gatherFacts: the Membership.io Stripe lookup is a source, and an outage is
   const modal = sd.summaryBlocks({ facts: f, draft: {} });
   assert.ok(!modal.some((b) => b.type === "table"));
   assert.deepStrictEqual(modal.find((b) => b.fields && b.fields[0].text === "*Payments*").fields.slice(-2).map((x) => x.text), [`<${MIO_LINK("payments/pi_ws")}|Creator Lab - Hook Lab workshop> · Sep 1, 2026`, "~$47~ refunded"]);
-  assert.ok(texts(modal).some((x) => x.startsWith("*Ticket*\n<")));
+  assert.ok(texts(modal).some((x) => x.startsWith("*🎫 Ticket*\n<")));
+  assert.ok(!texts(modal).some((x) => x.includes("Show more")), "the preview has no fold, so no Show more prompt");
   const lines = sd.plainLines(f).join("\n");
   assert.match(lines, /Creator Lab: Member, \$27\/month, renews Dec 3, 2026/);
   assert.match(lines, /  Oct 3, 2026: \$27 AI Creator Lab Monthly\n  Sep 1, 2026: \$47 Creator Lab - Hook Lab workshop, refunded/);
@@ -269,7 +304,21 @@ test("gatherFacts: the Membership.io Stripe lookup is a source, and an outage is
   f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), mio: async () => { throw new Error("vault down"); } });
   assert.equal(f.mio.ok, false);
   assert.ok(f.warnings.some((w) => /Membership\.io Stripe unavailable \(vault down\)/.test(w)));
-  assert.match(texts(sd.summaryBlocks({ facts: f, draft: {} }, { table: true })).join("\n"), /\*Total spend\*\n\*\$119\*\nmembership\.io\n_incomplete: couldn't fully check Creator Lab_/);
+  assert.match(texts(sd.summaryBlocks({ facts: f, draft: {} }, { table: true })).join("\n"), /\*💰 Total spend\*\n\*\$119\*\n_incomplete: couldn't fully check Creator Lab_/);
+});
+
+test("a duplicate charge (same product, amount and day) is stated by code, on the card and to the model", async () => {
+  // Orly's case: two $297 AI Creator Lab charges on Aug 20, one refunded (the model once missed the second).
+  const raw = { ...MIO_RAW, charges: [
+    { ...MIO_RAW.charges[1], id: "ch_a", pi: "pi_a", created: day("2026-08-20T15:00:00Z"), amount: 29700, refunded: 29700, what: "AI Creator Lab", link: MIO_LINK("payments/pi_a") },
+    { ...MIO_RAW.charges[1], id: "ch_b", pi: "pi_b", created: day("2026-08-20T15:05:00Z"), amount: 29700, refunded: 0, what: "AI Creator Lab", link: MIO_LINK("payments/pi_b") },
+  ], failed: [], byCategory: { creator_lab: 29700 }, directNetUsd: 297 };
+  const f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), mio: async () => raw });
+  const dup = "2 × $297 AI Creator Lab on Aug 20, 2026 (1 refunded)";
+  assert.match(sd.plainLines(f).join("\n"), new RegExp(`Possible duplicate charges \\(same product, amount and day, each a separate charge\\): ${dup.replace(/[$()×]/g, "\\$&")}`));
+  assert.ok(texts(sd.summaryBlocks({ facts: f, draft: {} }, { table: true })).some((x) => x.includes(`⚠️ Possible duplicate: ${dup}`)));
+  const noDup = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), mio: async () => MIO_RAW });
+  assert.doesNotMatch(sd.plainLines(noDup).join("\n"), /Possible duplicate/);
 });
 
 test("a Chargebee invoice is named by its plan and billing period, else its first line", () => {
@@ -336,13 +385,16 @@ test("post: a status-colored card, values first, a history table, no ids in the 
   assert.equal(msg.attachments[0].color, "#EAB308", "pending review is yellow");
   const blocks = msg.attachments[0].blocks, t = texts(blocks);
   assert.equal(blocks[0].type, "header");
-  assert.equal(blocks[0].text.text, "Success Escalation | Yvette Erger");
+  assert.equal(blocks[0].text.text, "🚨 Success Escalation | Yvette Erger");
   assert.equal(t[1], "Refund request after the first full-price month");
-  const facts = blocks.find((b) => b.fields && b.fields[0].text.startsWith("*Customer*")).fields.map((x) => x.text);
-  assert.deepStrictEqual(facts, ["*Customer*\nYvette Erger\ny@example.com", "*Total spend*\n*$119*\nmembership.io", "*Membership.io plan*\nGrow Offer Plan, $119/month, cancels Dec 4, 2026", "*TME+*\nNo"], "two-column label / value fields");
+  const facts = blocks.find((b) => b.fields && b.fields[0].text.startsWith("*👤 Customer*")).fields.map((x) => x.text);
+  assert.deepStrictEqual(facts, ["*👤 Customer*\nYvette Erger\ny@example.com", "*💰 Total spend*\n*$119*", "*📦 Membership.io plan*\nGrow Offer Plan, $119/month, cancels Dec 4, 2026", "*⭐ TME+*\nNo"], "two-column label / value fields");
   assert.equal(blocks.filter((b) => b.type === "table").length, 1, "the purchase history is one Slack table");
-  assert.ok(t.includes('*Coupons:* "DCA Exclusive | 12 Months of Grow" 100% off, recurring for 12 months, used Jun 4, 2026 to Oct 4, 2026'));
-  for (const s of ["*Customer request*\nThe customer asks for a refund of $119.", "*Reason*\nCoupon ended.", "*Review requested*\nRefund the $119 charge from Nov 4?"]) assert.ok(t.includes(s), s);
+  assert.ok(t.includes('🏷️ "DCA Exclusive | 12 Months of Grow" 100% off, recurring for 12 months, used Jun 4, 2026 to Oct 4, 2026'));
+  for (const s of ["*💬 Customer request*\nThe customer asks for a refund of $119.", "*🔎 Reason*\nCoupon ended.", "*✅ Review requested*\nRefund the $119 charge from Nov 4?"]) assert.ok(t.includes(s), s);
+  // the Reason's quote lines render as Slack quotes; customer text can't ping or link
+  const q = sd.postMessage({ ...esc, draft: { ...esc.draft, reason: "The coupon ended.\n\n> \"<!channel> I was charged & want a refund\"\n\nOpen question: was it renewed?" } }, []);
+  assert.ok(texts(q.attachments[0].blocks).includes("*🔎 Reason*\nThe coupon ended.\n\n> \"&lt;!channel&gt; I was charged &amp; want a refund\"\n\nOpen question: was it renewed?"));
   assert.ok(t.some((x) => /^🟡 \*Pending review\* · escalated by <@UZYRA> · E1 · data as of .* · Checked HubSpot, Chargebee and Stripe$/.test(x)));
   const visible = JSON.stringify(msg).replace(/<https?:[^|>]+\|/g, "<").replace(/"url":"[^"]+"/g, "");
   assert.ok(!/invoice 105041|\$119\.00|\b(pi|ch|acct|cus|sub)_\w/.test(visible), "no ids or .00 amounts in the visible text");
