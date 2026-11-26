@@ -554,6 +554,72 @@ test("card status block goes right above the card's buttons and replaces an olde
   assert.equal(out[1].elements[0].text, "🚨 new");
 });
 
+test("the escalation switch: test mode by default; a file the switch writes decides; the .env setting is the fallback", () => {
+  const { file, dir } = storeFile();
+  const sm = require("./successMode");
+  const before = process.env.SUCCESS_MODE_FILE;
+  process.env.SUCCESS_MODE_FILE = path.join(dir, "mode.json");
+  try {
+    delete process.env.SUCCESS_ESCALATION;
+    assert.equal(sm.mode(), "test");
+    process.env.SUCCESS_ESCALATION = "on";
+    assert.equal(sm.mode(), "on", "no switch file yet: the .env setting");
+    sm.set("test", "Brandon B");
+    assert.equal(sm.mode(), "test", "the switch wins over .env");
+    assert.equal(se.MODE(), "test");
+    sm.set("on", "Brandon B");
+    assert.deepStrictEqual([sm.mode(), se.MODE(), sm.read().by], ["on", "on", "Brandon B"]);
+  } finally { delete process.env.SUCCESS_ESCALATION; if (before === undefined) delete process.env.SUCCESS_MODE_FILE; else process.env.SUCCESS_MODE_FILE = before; fs.rmSync(dir, { recursive: true, force: true }); }
+  void file;
+});
+
+test("the switch on the DA's status message in #mio-agent-logs: a line and a button, redrawn on a press", () => {
+  const ops = require("./ops/status");
+  const s = { key: "da", title: "Mio DA", level: "up", lines: ["🟢 server up"], buttons: ["restart"], targets: {}, pending: [], checkedAt: Date.now() };
+  let r = ops.renderAgent({ ...s, escalations: "test" });
+  assert.match(r.blocks[0].text.text, /^🟢 \*Mio DA\*\n🚨 Success escalations: 🧪 \*test mode\* \(test cards in DMs only\)\n🟢 server up$/);
+  let btn = r.blocks.find((b) => b.type === "actions").elements;
+  assert.deepStrictEqual(btn.map((e) => [e.action_id, e.text.text]), [["ops_restart", "Restart"], ["ops_escalations", "Turn escalations on"]]);
+  assert.deepStrictEqual(JSON.parse(btn[1].value), { agent: "da", to: "on" });
+  assert.match(btn[1].confirm.text.text, /Every new ticket card gets 🚨 Escalate to Success/);
+  r = ops.renderAgent({ ...s, escalations: "on" });
+  assert.match(r.blocks[0].text.text, /Success escalations: 🟢 \*live\*/);
+  assert.equal(r.blocks.find((b) => b.type === "actions").elements[1].text.text, "Turn escalations off");
+  const redrawn = ops.withEscalations(ops.renderAgent({ ...s, escalations: "test" }).blocks, "on");
+  assert.deepStrictEqual(redrawn, ops.renderAgent({ ...s, escalations: "on" }).blocks, "a press redraws the posted message to the new mode");
+  assert.ok(!JSON.stringify(ops.renderAgent({ ...s, key: "tme", title: "TME Support Assistant" })).includes("escalations"), "only on the DA's message");
+  assert.ok(!JSON.stringify(ops.buttonsFor({ ...s, level: "stopped", escalations: "test" })).includes("ops_escalations"), "a stopped DA can't answer the button");
+});
+
+test("pressing the switch: only the DA's admins; the mode flips at once, the change is told in the DA's thread, the message redrawn", async () => {
+  const { dir } = storeFile();
+  const before = process.env.SUCCESS_MODE_FILE;
+  process.env.SUCCESS_MODE_FILE = path.join(dir, "mode.json");
+  try {
+    const handlers = {};
+    const alerts = [];
+    const app = { action: (id, fn) => { handlers[id] = fn; }, view: () => {}, client: null };
+    se.register(app, { overrides: { alert: (level, text) => alerts.push([level, text]) } });
+    const client = fakeClient();
+    const ops = require("./ops/status");
+    const posted = ops.renderAgent({ key: "da", title: "Mio DA", level: "up", lines: [], buttons: ["restart"], targets: {}, pending: [], escalations: "test", checkedAt: Date.now() });
+    const press = (user, to) => handlers.ops_escalations({ ack: async () => {}, client, action: { value: JSON.stringify({ agent: "da", to }) }, body: { user: { id: user }, channel: { id: "C0C71HWMYP7" }, message: { ts: "5.5", text: "🟢 Mio DA", blocks: posted.blocks } } });
+    await press("UNOTADMIN", "on");
+    assert.equal(require("./successMode").mode(), "test", "not an admin: nothing changes");
+    assert.match(client.calls.find((c) => c[0] === "ephemeral")[1].text, /Not allowed/);
+    await press("U07EHN238HZ", "on");
+    assert.equal(require("./successMode").mode(), "on");
+    assert.equal(se.MODE(), "on", "the escalation flow sees it at once, no restart");
+    assert.match(alerts[0][1], /^🚨 Success escalations turned \*on\* by Brandon B: new ticket cards get 🚨 Escalate to Success, and escalations post in <#C075KKQHSHW>\.$/);
+    const upd = client.calls.filter((c) => c[0] === "update").pop()[1];
+    assert.deepStrictEqual([upd.channel, upd.ts], ["C0C71HWMYP7", "5.5"]);
+    assert.match(JSON.stringify(upd.blocks), /Turn escalations off/);
+    await press("U07EHN238HZ", "test");
+    assert.equal(require("./successMode").mode(), "test");
+    assert.match(alerts[1][1], /^🧪 Success escalations back to \*test mode\* by Brandon B/);
+  } finally { if (before === undefined) delete process.env.SUCCESS_MODE_FILE; else process.env.SUCCESS_MODE_FILE = before; fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 // A fake Slack Web API that records calls.
 function fakeClient() {
   const calls = [];

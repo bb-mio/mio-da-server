@@ -27,7 +27,7 @@ const facts = require("./successFacts");
 const draft = require("./successDraft");
 
 const TARGET = () => process.env.SUCCESS_ESCALATION_CHANNEL || "C075KKQHSHW";
-const MODE = () => String(process.env.SUCCESS_ESCALATION || "test").toLowerCase();
+const MODE = () => require("./successMode").mode(); // "on" or "test": the switch in #mio-agent-logs
 const NOTE_RETRY_MS = 5 * 60 * 1000;
 const MAX_NOTE_TRIES = 10;
 const LOADING = "Gathering the HubSpot ticket, Chargebee billing and Stripe history (Membership.io, TME, North Results). This takes up to a minute.";
@@ -240,8 +240,8 @@ async function afterDecision(client, esc, dec, d) {
 
 const firstInput = (view) => ((view.blocks || []).find((b) => b.type === "input") || {}).block_id;
 
-function register(app, { hubspot, log = () => {} } = {}) {
-  const d = makeDeps({ hubspot, log });
+function register(app, { hubspot, log = () => {}, overrides = {} } = {}) {
+  const d = Object.assign(makeDeps({ hubspot, log }), overrides); // overrides: tests replace alert (no ops posts)
   d.client = app.client; // so a note written on a retry still says so in the thread
 
   app.action("success_escalate", async ({ ack, body, client }) => {
@@ -306,6 +306,30 @@ function register(app, { hubspot, log = () => {} } = {}) {
       } catch (e) { log(`succ_${kind} error: ${e.data ? JSON.stringify(e.data) : e.message}`); }
     });
   }
+
+  // The on/off switch on the DA's status message in #mio-agent-logs (drawn by src/ops/status.js). Only the people who
+  // look after the DA may press it (ops repos.js canPress); the change is told in the DA's thread there, and the
+  // message is redrawn at once (the ops publisher redraws it on its next tick too).
+  app.action("ops_escalations", async ({ ack, body, action, client }) => {
+    await ack();
+    const user = body.user && body.user.id, channel = body.channel && body.channel.id;
+    try {
+      if (!require("./ops/repos").canPress(user, "da")) {
+        await client.chat.postEphemeral({ channel, user, text: "Not allowed. Only the people who look after Mio DA can switch Success escalations." });
+        return;
+      }
+      let v = {};
+      try { v = JSON.parse(action.value || "{}") || {}; } catch {}
+      const to = v.to === "on" ? "on" : "test";
+      const name = await nameOf(client, user);
+      require("./successMode").set(to, name);
+      log(`Success escalations switched ${to} by ${name} (${user})`);
+      d.alert("info", to === "on"
+        ? `🚨 Success escalations turned *on* by ${name}: new ticket cards get 🚨 Escalate to Success, and escalations post in <#${TARGET()}>.`
+        : `🧪 Success escalations back to *test mode* by ${name}: nothing posts in <#${TARGET()}>; escalations already there keep working.`);
+      if (body.message && channel) await client.chat.update({ channel, ts: body.message.ts, text: body.message.text || "", blocks: require("./ops/status").withEscalations(body.message.blocks, to) });
+    } catch (e) { log(`ops_escalations error: ${e.data ? JSON.stringify(e.data) : e.message}`); }
+  });
 
   // "Open in HubSpot" is a link button; Slack still sends the click, and an unanswered one shows a warning.
   app.action("succ_open_hubspot", async ({ ack }) => { await ack(); });

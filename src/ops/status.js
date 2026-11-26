@@ -288,6 +288,26 @@ const RESTART_TEXT = {
   success: "This restarts the whole Mio DA server (the Success Assistant runs inside it). Anything the DA is doing right now is cut off.",
 };
 
+// The Success escalation switch, on the DA's message only (Brandon, 2026-11-26: "mio-agent-logs, a good place to put
+// the switch on there"). The mode comes from src/successMode.js; the press is handled in successEscalation.js.
+const escalationMode = (s) => (s.key !== "da" ? null : s.escalations || require("../successMode").mode());
+const escalationLine = (mode) => (mode === "on"
+  ? "🚨 Success escalations: 🟢 *live* (ticket cards, #8-mio-success-questions)"
+  : "🚨 Success escalations: 🧪 *test mode* (test cards in DMs only)");
+const escalationButton = (mode) => (mode === "on"
+  ? { type: "button", action_id: "ops_escalations", text: { type: "plain_text", text: "Turn escalations off" }, value: JSON.stringify({ agent: "da", to: "test" }),
+    confirm: confirm("Turn Success escalations off?", "Back to test mode: the Escalate to Success button stops working on ticket cards and nothing posts in #8-mio-success-questions. Escalations already posted keep working.", "Turn off") }
+  : { type: "button", action_id: "ops_escalations", style: "primary", text: { type: "plain_text", text: "Turn escalations on" }, value: JSON.stringify({ agent: "da", to: "on" }),
+    confirm: confirm("Turn Success escalations on?", "Every new ticket card gets 🚨 Escalate to Success, and escalations post in #8-mio-success-questions, where anyone can approve, deny or respond. Each decision writes a private note on the HubSpot ticket.", "Turn on") });
+// Redraw an already-posted message for a new mode (right after a press).
+function withEscalations(blocks, mode) {
+  return (blocks || []).map((b) => {
+    if (b.type === "section" && b.text && /Success escalations:/.test(b.text.text || "")) return { ...b, text: { ...b.text, text: b.text.text.replace(/^.*Success escalations:.*$/m, escalationLine(mode)) } };
+    if (b.type === "actions") return { ...b, elements: (b.elements || []).map((e) => (e.action_id === "ops_escalations" ? escalationButton(mode) : e)) };
+    return b;
+  });
+}
+
 // Restart and Deploy latest. Each app handles its own buttons, so a stopped
 // app (stopped over SSH) gets none: nothing would answer them.
 function buttonsFor(s) {
@@ -314,12 +334,15 @@ function buttonsFor(s) {
       confirm: confirm(`Deploy to ${s.title}?`, text, "Deploy"),
     });
   }
+  const em = escalationMode(s);
+  if (em) out.push(escalationButton(em));
   return out;
 }
 
 function renderAgent(s) {
   const head = `${DOT[s.level]} *${s.title}*`;
-  const blocks = [{ type: "section", text: { type: "mrkdwn", text: fitSection([head, ...s.lines].join("\n")) } }];
+  const em = escalationMode(s);
+  const blocks = [{ type: "section", text: { type: "mrkdwn", text: fitSection([head, ...(em ? [escalationLine(em)] : []), ...s.lines].join("\n")) } }];
   const actions = buttonsFor(s);
   if (actions.length) blocks.push({ type: "actions", block_id: `ops_${s.key}`, elements: actions });
   blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: `checked ${hhmm(s.checkedAt)}` }] });
@@ -403,7 +426,7 @@ function gatherAll({ lc = lcReal, onError = null } = {}) {
   return out;
 }
 
-module.exports = { phoneLine, esc, dur, hhmm, cut, fitSection, SECTION_MAX, SECTION_UNITS, serviceLine, scheduledLine, repoLine, airLines, snapshotAgent, renderAgent, renderHash, buttonsFor, gather, gatherAll };
+module.exports = { phoneLine, esc, dur, hhmm, cut, fitSection, SECTION_MAX, SECTION_UNITS, serviceLine, scheduledLine, repoLine, airLines, snapshotAgent, renderAgent, renderHash, buttonsFor, withEscalations, gather, gatherAll };
 
 // node src/ops/status.js   -> prints every status message as text (no Slack)
 if (require.main === module) {
