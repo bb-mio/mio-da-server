@@ -640,7 +640,7 @@ function fakeUsageNova({ down = false } = {}) {
   };
   return { nova, calls };
 }
-const fakePosthog = async (sql) => { assert.match(sql, /distinct_id = 'y@example\.com'/); assert.match(sql, /timestamp >= now\(\) - INTERVAL 365 DAY/); return { columns: ["day"], rows: [["2026-08-22"], ["2026-10-29"], ["2026-11-26"]] }; };
+const fakePosthog = async (sql) => { assert.match(sql, /distinct_id = 'y@example\.com'/); assert.match(sql, /timestamp >= now\(\) - INTERVAL 190 DAY/); return { columns: ["day"], rows: [["2026-08-22"], ["2026-10-29"], ["2026-11-26"]] }; };
 const fakeHsTickets = { call: async (p) => (p.includes("/associations/tickets") ? { results: [{ toObjectId: 111 }, { toObjectId: 222 }, { toObjectId: 51893655964 }] } : { results: [{ id: "111", properties: { subject: "Renewal question", createdate: "2026-08-25T15:00:00Z" } }, { id: "222", properties: { subject: "Login help", createdate: "2026-01-13T15:00:00Z" } }, { id: "51893655964", properties: { subject: "Cancellation and Refund Request", createdate: "2026-11-26T13:00:00Z" } }] }) };
 
 test("usage: the billed team's members, content, hubs and tenure (Nova), app activity (PostHog), earlier tickets (HubSpot)", async () => {
@@ -655,6 +655,14 @@ test("usage: the billed team's members, content, hubs and tenure (Nova), app act
   assert.deepStrictEqual([u.app.lastBeforeTicket, u.app.lastAny], ["2026-10-29", "2026-11-26"], "the day they came to cancel isn't counted as use");
   assert.deepStrictEqual([u.tickets.count, u.tickets.latest.map((x) => x.subject)], [2, ["Renewal question", "Login help"]], "this ticket isn't an earlier one");
   assert.ok(calls.every((p) => p.startsWith("/nova-api/")), "Nova reads only");
+});
+
+test("usage: a PostHog failure is a short reason, never the query or the customer's email", () => {
+  const { cleanPosthogError } = require("./successUsage");
+  assert.equal(cleanPosthogError("posthog-ro: PostHog 504: Query has hit the max execution time before completing. See our docs for how to improve your query performance.\n", { message: "Command failed: node posthog-ro.mjs query SELECT ... distinct_id = 'y@example.com'" }), "PostHog took too long");
+  assert.equal(cleanPosthogError("", { killed: true }), "PostHog took too long");
+  assert.equal(cleanPosthogError("posthog-ro: PostHog 401: invalid key for y@example.com\n", null), "PostHog 401: invalid key for <email>");
+  assert.equal(cleanPosthogError("", { message: "Command failed: node posthog-ro.mjs query SELECT toDate(timestamp) FROM events WHERE distinct_id = 'y@example.com'" }), "Command failed: node posthog-ro.mjs query");
 });
 
 test("usage: an outage is named, never shown as zero; an unsafe email never reaches the PostHog query", async () => {

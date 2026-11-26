@@ -308,7 +308,7 @@ function usageRows(f) {
     if (t.since) rows.push({ label: `Customer since${tag}`, value: fmtDate(Math.floor(t.since / 1000)) });
     hubs.push(...t.hubs);
   }
-  if (u.app) rows.push({ label: "App activity (days active)", value: `${u.app.months.map((m) => `${monthName(m.month)} ${m.days}`).join(" · ")}${u.app.lastBeforeTicket ? ` · last active before this ticket: ${fmtDay(u.app.lastBeforeTicket)}` : u.app.yearDays ? " · not active before this ticket" : " · none in the last year"}` });
+  if (u.app) rows.push({ label: "App activity (days active)", value: `${u.app.months.map((m) => `${monthName(m.month)} ${m.days}`).join(" · ")}${u.app.lastBeforeTicket ? ` · last active before this ticket: ${fmtDay(u.app.lastBeforeTicket)}` : u.app.yearDays ? " · not active before this ticket" : " · none in the last 6 months"}` });
   if (u.tickets) {
     const l = u.tickets.latest[0];
     rows.push({ label: "Earlier tickets", value: u.tickets.count ? `${u.tickets.count}${l ? ` · latest ${fmtDate(Math.floor(l.at / 1000)) || "?"}: ${l.subject}` : ""}` : "None", link: l ? ticketLink(l.id) : null });

@@ -38,13 +38,21 @@ function videosOf(text) {
 // PostHog, read-only: one bounded query for this login email. A strict email shape only (it goes into the query).
 const SAFE_EMAIL = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
 function appQuery(email) {
-  return `SELECT toDate(timestamp) AS day FROM events WHERE timestamp >= now() - INTERVAL 365 DAY AND event = '$pageview' AND properties.$host = 'app.membership.io' AND person_id IN (SELECT person_id FROM person_distinct_ids WHERE distinct_id = '${email}') GROUP BY day ORDER BY day`;
+  // 190 days covers the 6 months shown; a year was the heaviest query and hit PostHog's time limit once (504, 2026-11-26).
+  return `SELECT toDate(timestamp) AS day FROM events WHERE timestamp >= now() - INTERVAL 190 DAY AND event = '$pageview' AND properties.$host = 'app.membership.io' AND person_id IN (SELECT person_id FROM person_distinct_ids WHERE distinct_id = '${email}') GROUP BY day ORDER BY day`;
+}
+// A short, safe reason (the failed command would carry the query and the customer's email into the card).
+function cleanPosthogError(errOut, err) {
+  const said = (String(errOut || "").match(/posthog-ro: ([^\n]+)/) || [])[1] || "";
+  if (/504|max execution time|timed? ?out/i.test(said) || (err && err.killed)) return "PostHog took too long";
+  return (said || (err && err.message) || "no reply").replace(/See our docs.*$/i, "").replace(/\S+@\S+/g, "<email>").replace(/SELECT[\s\S]*$/i, "").trim().slice(0, 100) || "no reply";
 }
 function posthogQuery(sql) {
-  return new Promise((resolve, reject) => execFile(process.execPath, [POSTHOG_RO, "query", sql, "--json"], { maxBuffer: 1 << 22, timeout: 45000 }, (err, out) => {
+  const once = () => new Promise((resolve, reject) => execFile(process.execPath, [POSTHOG_RO, "query", sql, "--json"], { maxBuffer: 1 << 22, timeout: 30000 }, (err, out, errOut) => {
     try { const j = JSON.parse(String(out || "").trim().split("\n").filter(Boolean).pop()); if (j && j.columns) return resolve(j); } catch {}
-    reject(err || new Error("unreadable PostHog reply"));
+    reject(new Error(cleanPosthogError(errOut, err)));
   }));
+  return once().catch((e) => (/took too long/.test(e.message) ? once() : Promise.reject(e))); // one retry when PostHog is busy
 }
 // Nova's "2026-02-11 02:14:33(.000000)" has no zone: it's the app's UTC, so read it as UTC (Node would read it as the
 // Air's local time and shift the date). ISO strings with a zone (HubSpot, PostHog) are read as they are.
@@ -128,4 +136,4 @@ async function usageFacts({ email, chargebeeIds = [], contactId = null, ticketId
   return out;
 }
 
-module.exports = { usageFacts, videosOf, detail, appQuery, SAFE_EMAIL };
+module.exports = { usageFacts, videosOf, detail, appQuery, cleanPosthogError, SAFE_EMAIL };
