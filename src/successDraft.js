@@ -371,10 +371,25 @@ function duplicateView({ existing, ticketId, test, card, source }) {
 // ---- the post in #8-mio-success-questions (PRD 7, 8) ----
 // The charge, linked to the page it's refunded on when there is one.
 const chargeLink = (d) => (d.refund_link ? `<${d.refund_link}|${d.charge_ref}>` : d.charge_ref);
+const radio = (text, value) => ({ text: { type: "plain_text", text }, value });
+const round2 = (n) => Math.round(Number(n) * 100) / 100;
+const CANCEL_SCOPE = "Cancel subscription";
+// A dollar figure in what the approver typed: the whole text as a number ("357", "$357.00"), else the first "$"
+// amount ("$357, the last 3 months"); "last 3 months worth" has none.
+function moneyIn(text) {
+  const s = String(text || "").trim();
+  if (!s) return null;
+  const whole = s.match(/^\$?\s*([\d,]+(?:\.\d{1,2})?)$/);
+  const dollar = whole || s.match(/\$\s*([\d,]+(?:\.\d{1,2})?)/);
+  return dollar ? Number(dollar[1].replace(/,/g, "")) : null;
+}
+// "*$282.15* (full $297 minus 5% fee of $14.85)", "*$357* (the last 3 months)", or just the words.
+const amountText = (d) => (d.amount != null ? `*${amt(d.amount, d.currency || "USD")}*${d.amount_note ? ` (${d.amount_note})` : ""}` : d.amount_note || "amount not given");
+const scopeText = (s) => (s === CANCEL_SCOPE ? "Also cancel the subscription" : `Scope: ${s}`);
 function decisionLine(d) {
   const who = `<@${d.actor}>`;
   const over = d.override_reason ? ` (changed the earlier decision: ${d.override_reason})` : "";
-  if (d.action === "approve") return `🟢 ${who} approved a *${amt(d.amount, d.currency || "USD")}* refund: ${chargeLink(d)}${d.scope ? `. Scope: ${d.scope}` : ""}${d.comment ? `. Note: ${d.comment}` : ""}${over}`;
+  if (d.action === "approve") return `🟢 ${who} approved a refund of ${amountText(d)}: ${chargeLink(d)}${d.scope ? `. ${scopeText(d.scope)}` : ""}${d.comment ? `. Note: ${d.comment}` : ""}${over}`;
   if (d.action === "deny") return `🔴 ${who} denied the refund. Reason: ${d.comment}${over}`;
   if (d.action === "other") return `${d.status_to === "more_info" ? "🟠" : "🔵"} ${who}${d.category ? ` (${d.category})` : ""}: ${d.comment}${over}`;
   if (d.action === "reopen") return `↩️ ${who} re-opened the review: ${d.comment}`;
@@ -387,7 +402,7 @@ function decisionLine(d) {
 function approvedReply(esc, d) {
   const where = d.refund_link ? `<${d.refund_link}|${d.charge_ref}>` : `${d.charge_ref} (no direct link, find it in Chargebee or Stripe)`;
   const over = d.override_reason ? ` · changed the earlier decision: ${d.override_reason}` : "";
-  return `<@${esc.initiator}> Approved - Refund here: ${where}\nAmount: *${amt(d.amount, d.currency || "USD")}* · approved by <@${d.actor}>${d.scope ? ` · Scope: ${d.scope}` : ""}${d.comment ? ` · Note: ${d.comment}` : ""}${over}`;
+  return `<@${esc.initiator}> Approved - Refund here: ${where}\nAmount: ${amountText(d)} · approved by <@${d.actor}>${d.scope ? ` · ${scopeText(d.scope)}` : ""}${d.comment ? ` · Note: ${d.comment}` : ""}${over}`;
 }
 
 // The post: a one-line greeting, then the card (a status-colored attachment holding the blocks).
@@ -446,11 +461,13 @@ function decisionView({ kind, esc, version, current }) {
       submit: { type: "plain_text", text: "Record approval" }, close: { type: "plain_text", text: "Cancel" },
       blocks: [head, context("This records the decision only. No money moves here: the agent who escalated is pinged with the page to refund on (Chargebee for a membership.io plan, Stripe for everything else)."),
         { type: "input", block_id: "f_charge", label: { type: "plain_text", text: "Charge to refund" }, element: { type: "static_select", action_id: "v", option_groups, ...(initial ? { initial_option: initial } : {}) } },
-        { type: "input", block_id: "f_amount_mode", label: { type: "plain_text", text: "Amount" }, element: { type: "radio_buttons", action_id: "v", initial_option: { text: { type: "plain_text", text: "Full amount of that charge" }, value: "full" }, options: [{ text: { type: "plain_text", text: "Full amount of that charge" }, value: "full" }, { text: { type: "plain_text", text: "Partial amount" }, value: "partial" }] } },
-        input("f_amount", "Partial amount, or the amount for another charge (USD)", { multiline: false, optional: true, max: 20, placeholder: "e.g. 59.50" }),
-        input("f_ref", "Charge reference (needed for another charge, e.g. a Stripe or TME payment)", { multiline: false, optional: true, max: 200 }),
-        input("f_scope", "Approval scope (optional)", { multiline: false, optional: true, max: 300, placeholder: "e.g. refund and cancel the subscription" }),
-        input("f_note", "Note (optional)", { optional: true }),
+        // Brandon, 2026-11-26: a "Full amount with 5% fee" choice; one scope checkbox, "Cancel subscription"
+        // ("a member doesn't always want to cancel"); no charge reference; a longer partial amount ("some cases we
+        // can refund say last 3 months worth").
+        { type: "input", block_id: "f_amount_mode", label: { type: "plain_text", text: "Amount" }, element: { type: "radio_buttons", action_id: "v", initial_option: radio("Full amount", "full"), options: [radio("Full amount", "full"), radio("Full amount with 5% fee", "fee"), radio("Partial amount (describe below)", "partial")] } },
+        input("f_amount", "Partial amount (or the amount for another charge)", { optional: true, max: 500, placeholder: "e.g. $357, the last 3 months" }),
+        { type: "input", block_id: "f_cancel", optional: true, label: { type: "plain_text", text: "Approval scope" }, element: { type: "checkboxes", action_id: "v", options: [{ text: { type: "plain_text", text: "Cancel subscription" }, value: "cancel" }] } },
+        input("f_note", "Note (optional; for another charge, describe it here)", { optional: true }),
         ...override],
     };
   }
@@ -475,13 +492,19 @@ function readDecision(kind, values, esc) {
   const errors = {};
   const d = { action: kind, override_reason: v("f_override") || null };
   if (kind === "approve") {
-    const charge = v("f_charge") || "", mode = v("f_amount_mode") || "full", amtRaw = (v("f_amount") || "").replace(/[$,\s]/g, ""), ref = v("f_ref");
-    const num = amtRaw ? Number(amtRaw) : null;
-    if (amtRaw && !(num > 0)) errors.f_amount = "Enter an amount like 59.50.";
+    const charge = v("f_charge") || "", mode = v("f_amount_mode") || "full", partial = v("f_amount") || "", note = v("f_note");
+    // The partial amount is words or a figure: "$357, the last 3 months" has a dollar figure, checked against the
+    // charge; "last 3 months worth" has none (the "3" isn't money), so whoever refunds works it out.
+    const num = moneyIn(partial);
+    const plain = /^\s*\$?\s*[\d,]+(\.\d{1,2})?\s*$/.test(partial);
+    if (num != null && !(num > 0)) errors.f_amount = "Enter an amount like $59.50, or describe it.";
+    const sel = values.f_cancel && values.f_cancel.v && values.f_cancel.v.selected_options;
+    d.scope = sel && sel.some((o) => o.value === "cancel") ? CANCEL_SCOPE : null;
     if (charge === "other") {
-      if (!ref) errors.f_ref = "Describe the charge (account, date, amount or Stripe id).";
-      if (!amtRaw) errors.f_amount = "Enter the amount to refund for that charge.";
-      d.charge_ref = ref || "another charge"; d.amount = num; d.currency = "USD";
+      if (!note) errors.f_note = "Describe the charge: account, date and amount.";
+      if (!partial) errors.f_amount = "Enter the amount to refund for that charge.";
+      d.charge_ref = note || "another charge"; d.currency = "USD";
+      d.amount = num; d.amount_note = plain ? null : partial || null;
     } else {
       // A readable name for the charge, e.g. "AI Creator Lab, Aug 20, 2026 (Stripe)"; the id lives in the link.
       let id, full, cur, base;
@@ -498,18 +521,23 @@ function readDecision(kind, values, esc) {
       } else {
         [, id, full, cur] = charge.split("|");
         const i = ((esc.facts.chargebee && esc.facts.chargebee.invoices) || []).find((x) => x.id === id);
-        base = i ? `membership.io plan, ${fmtDate(i.date)}${leftOf(i)} (Chargebee)` : `membership.io plan invoice ${id} (Chargebee)`;
+        base = i ? `${i.what || "membership.io plan"}, ${fmtDate(i.date)}${leftOf(i)} (Chargebee)` : `membership.io plan invoice ${id} (Chargebee)`;
         d.refund_link = chargebeeInvoiceLink(id);
       }
-      d.charge_ref = `${base}${ref ? `, ${ref}` : ""}`;
+      d.charge_ref = base;
       d.currency = cur || "USD";
+      d.comment = note || null;
       if (mode === "partial") {
-        if (!amtRaw) errors.f_amount = "Enter the partial amount.";
-        else if (num > Number(full)) errors.f_amount = `More than the charge (${amt(Number(full), cur)}).`;
-        d.amount = num;
+        if (!partial) errors.f_amount = "Describe the partial amount, e.g. $357, the last 3 months.";
+        else if (num != null && num > Number(full)) errors.f_amount = `More than the charge (${amt(Number(full), cur)}).`;
+        d.amount = num; d.amount_note = plain ? null : partial;
+      } else if (mode === "fee") {
+        // The customer gets the charge back less a 5% fee.
+        const fee = round2(Number(full) * 0.05);
+        d.amount = round2(Number(full) - fee);
+        d.amount_note = `full ${amt(Number(full), cur)} minus 5% fee of ${amt(fee, cur)}`;
       } else d.amount = Number(full);
     }
-    d.scope = v("f_scope") || null; d.comment = v("f_note") || null;
     d.status_to = "refund_approved";
   } else if (kind === "deny") {
     d.comment = v("f_reason"); if (!d.comment) errors.f_reason = "A reason is required.";

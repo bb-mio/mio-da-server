@@ -49,7 +49,10 @@ function openStore(file = DB_PATH()) {
     CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, created_at INTEGER, data TEXT);
   `);
   // 2026-11-25: where an approved refund is done (the Chargebee invoice or the Stripe payment page).
-  if (!db.prepare("PRAGMA table_info(decisions)").all().some((c) => c.name === "refund_link")) db.exec("ALTER TABLE decisions ADD COLUMN refund_link TEXT");
+  // 2026-11-26: the amount in words ("the last 3 months", "full $297 minus 5% fee of $14.85").
+  const cols = db.prepare("PRAGMA table_info(decisions)").all().map((c) => c.name);
+  if (!cols.includes("refund_link")) db.exec("ALTER TABLE decisions ADD COLUMN refund_link TEXT");
+  if (!cols.includes("amount_note")) db.exec("ALTER TABLE decisions ADD COLUMN amount_note TEXT");
   const row = (r) => (r ? { ...r, facts: r.facts ? JSON.parse(r.facts) : null, draft: r.draft ? JSON.parse(r.draft) : null, matched_ids: r.matched_ids ? JSON.parse(r.matched_ids) : null } : null);
 
   const api = {
@@ -91,8 +94,8 @@ function openStore(file = DB_PATH()) {
         const cur = db.prepare("SELECT status, version FROM escalations WHERE id = ?").get(id);
         if (!cur || cur.version !== version) return false;
         db.prepare("UPDATE escalations SET status = ?, version = version + 1 WHERE id = ? AND version = ?").run(toStatus, id, version);
-        db.prepare(`INSERT INTO decisions (escalation_id, at, actor, action, status_from, status_to, comment, category, charge_ref, amount, currency, scope, override_reason, refund_link)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, now, d.actor, d.action, cur.status, toStatus, d.comment || null, d.category || null, d.charge_ref || null, d.amount == null ? null : Number(d.amount), d.currency || null, d.scope || null, d.override_reason || null, d.refund_link || null);
+        db.prepare(`INSERT INTO decisions (escalation_id, at, actor, action, status_from, status_to, comment, category, charge_ref, amount, currency, scope, override_reason, refund_link, amount_note)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, now, d.actor, d.action, cur.status, toStatus, d.comment || null, d.category || null, d.charge_ref || null, d.amount == null ? null : Number(d.amount), d.currency || null, d.scope || null, d.override_reason || null, d.refund_link || null, d.amount_note || null);
         return true;
       });
       const ok = tx();

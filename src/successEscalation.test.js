@@ -210,7 +210,7 @@ test("decision modals: charge + full/partial amount, required reasons, and an ov
   r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "cb|105041|119|USD" } }, f_amount_mode: { selected_option: { value: "partial" } }, f_amount: "200" }), ESC);
   assert.match(r.errors.f_amount, /More than the charge/);
   r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "other" } }, f_amount_mode: { selected_option: { value: "full" } } }), ESC);
-  assert.ok(r.errors.f_ref && r.errors.f_amount);
+  assert.ok(r.errors.f_note && r.errors.f_amount, "another charge needs a description (in the note) and an amount");
   assert.match(sd.readDecision("deny", vals({ f_reason: "" }), ESC).errors.f_reason, /required/);
   r = sd.readDecision("other", vals({ f_response: "Need their invoice", f_category: { selected_option: { value: "Need More Information" } } }), ESC);
   assert.equal(r.decision.status_to, "more_info");
@@ -218,6 +218,34 @@ test("decision modals: charge + full/partial amount, required reasons, and an ov
   const view = sd.decisionView({ kind: "approve", esc: ESC, version: 0 });
   assert.equal(view.blocks.find((b) => b.block_id === "f_charge").element.initial_option.value, "cb|105041|119|USD");
   assert.match(JSON.stringify(view), /No money moves/);
+});
+
+test("approve form: full / full with 5% fee / partial in words; one Cancel subscription checkbox; no charge reference", () => {
+  const view = sd.decisionView({ kind: "approve", esc: ESC, version: 0 });
+  const ids = view.blocks.map((b) => b.block_id).filter(Boolean);
+  assert.deepStrictEqual(ids, ["f_charge", "f_amount_mode", "f_amount", "f_cancel", "f_note"]);
+  assert.deepStrictEqual(view.blocks.find((b) => b.block_id === "f_amount_mode").element.options.map((o) => [o.text.text, o.value]), [["Full amount", "full"], ["Full amount with 5% fee", "fee"], ["Partial amount (describe below)", "partial"]]);
+  const partial = view.blocks.find((b) => b.block_id === "f_amount");
+  assert.deepStrictEqual([partial.optional, partial.element.multiline, partial.element.max_length], [true, true, 500], "room for 'the last 3 months'");
+  const cancel = view.blocks.find((b) => b.block_id === "f_cancel");
+  assert.deepStrictEqual([cancel.optional, cancel.element.type, cancel.element.options.map((o) => o.text.text)], [true, "checkboxes", ["Cancel subscription"]], "unchecked unless picked: a member doesn't always want to cancel");
+  const cb = { selected_option: { value: "cb|105041|297|USD" } };
+  const esc = { ...ESC, facts: { ...ESC.facts, chargebee: { ...ESC.facts.chargebee, invoices: [{ id: "105041", amount: 297, currency: "USD", date: day("2026-08-20T15:00:00Z"), what: "AI Creator Lab" }] } } };
+  // 5% fee: the customer gets 95% back
+  let r = sd.readDecision("approve", vals({ f_charge: cb, f_amount_mode: { selected_option: { value: "fee" } } }), esc);
+  assert.deepStrictEqual([r.decision.amount, r.decision.amount_note, r.decision.scope], [282.15, "full $297 minus 5% fee of $14.85", null]);
+  assert.equal(sd.approvedReply({ initiator: "UZYRA" }, { ...r.decision, actor: "UK" }).split("\n")[1], "Amount: *$282.15* (full $297 minus 5% fee of $14.85) · approved by <@UK>");
+  // partial in words, with a dollar figure: the figure is checked against the charge
+  r = sd.readDecision("approve", vals({ f_charge: cb, f_amount_mode: { selected_option: { value: "partial" } }, f_amount: "$99, the last 3 months", f_cancel: { selected_options: [{ value: "cancel" }] } }), esc);
+  assert.deepStrictEqual([r.decision.amount, r.decision.amount_note, r.decision.scope], [99, "$99, the last 3 months", "Cancel subscription"]);
+  assert.equal(sd.approvedReply({ initiator: "UZYRA" }, { ...r.decision, actor: "UK" }).split("\n")[1], "Amount: *$99* ($99, the last 3 months) · approved by <@UK> · Also cancel the subscription");
+  assert.match(sd.decisionLine({ ...r.decision, actor: "UK" }), /^🟢 <@UK> approved a refund of \*\$99\* \(\$99, the last 3 months\): <https:[^|]+\|AI Creator Lab, Aug 20, 2026 \(Chargebee\)>\. Also cancel the subscription$/);
+  // partial in words only: "3" isn't money; whoever refunds works out the amount
+  r = sd.readDecision("approve", vals({ f_charge: cb, f_amount_mode: { selected_option: { value: "partial" } }, f_amount: "last 3 months worth" }), esc);
+  assert.deepStrictEqual([r.errors, r.decision.amount, r.decision.amount_note], [undefined, null, "last 3 months worth"]);
+  assert.equal(sd.approvedReply({ initiator: "UZYRA" }, { ...r.decision, actor: "UK" }).split("\n")[1], "Amount: last 3 months worth · approved by <@UK>");
+  assert.match(sd.readDecision("approve", vals({ f_charge: cb, f_amount_mode: { selected_option: { value: "partial" } }, f_amount: "$400 for everything" }), esc).errors.f_amount, /More than the charge \(\$297\)/);
+  assert.match(sd.readDecision("approve", vals({ f_charge: cb, f_amount_mode: { selected_option: { value: "partial" } } }), esc).errors.f_amount, /Describe the partial amount/);
 });
 
 test("who decides: anyone, openly, including the agent who escalated; re-open only while waiting on more info", () => {
@@ -360,7 +388,7 @@ test("approve: charges grouped by where they're refunded, what's left after refu
   assert.match(r.errors.f_amount, /More than the charge \(\$997\)/);
   r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "st|tme|pi_t|997|USD" } }, f_amount_mode: { selected_option: { value: "partial" } }, f_amount: "100" }), esc);
   assert.deepStrictEqual([r.decision.amount, r.decision.charge_ref, r.decision.refund_link], [100, "TME+ annual, Feb 1, 2026 (Stripe)", "https://dashboard.stripe.com/acct_1H1zSlHVmxAYi813/payments/pi_t"]);
-  r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "other" } }, f_amount_mode: { selected_option: { value: "full" } }, f_ref: "NR SamCart order 123", f_amount: "50" }), esc);
+  r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "other" } }, f_amount_mode: { selected_option: { value: "full" } }, f_note: "NR SamCart order 123", f_amount: "50" }), esc);
   assert.equal(r.decision.refund_link, undefined);
   assert.equal(sd.approvedReply({ initiator: "UZYRA" }, { ...r.decision, actor: "UANYONE" }), "<@UZYRA> Approved - Refund here: NR SamCart order 123 (no direct link, find it in Chargebee or Stripe)\nAmount: *$50* · approved by <@UANYONE>");
   const labels = el.option_groups.flatMap((g) => g.options.map((o) => o.text.text));
@@ -473,7 +501,7 @@ test("live flow: post once, sync the card and thread, note written once and retr
     assert.equal(reply.thread_ts, posted.message_ts);
     const refreshed = client.calls.filter((c) => c[0] === "update" && c[1].ts === posted.message_ts).pop();
     assert.equal(refreshed[1].attachments[0].color, "#16A34A", "the card turns green on approval");
-    assert.match(JSON.stringify(refreshed[1].attachments), /approved a \*\$119\* refund: <https:\/\/searchie\.chargebee\.com\/d\/invoices\/105041\|membership\.io plan, Nov 4, 2026 \(Chargebee\)>/, "the decision history on the post carries the link too");
+    assert.match(JSON.stringify(refreshed[1].attachments), /approved a refund of \*\$119\*: <https:\/\/searchie\.chargebee\.com\/d\/invoices\/105041\|membership\.io plan, Nov 4, 2026 \(Chargebee\)>/, "the decision history on the post carries the link too");
     assert.ok(client.calls.some((c) => c[0] === "update" && c[1].ts === s.get("E1").status_ts && /Refund approved, pending processing/.test(c[1].text)));
     assert.equal(notes.length, 3);
     assert.match(notes[2].body, /Success decision on escalation E1:<\/b> Refund approved, pending processing/);
