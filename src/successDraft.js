@@ -534,20 +534,61 @@ function previewView({ draftId, esc, where, mode = "new" }) {
 }
 
 // Already escalated (PRD 6): update the existing one, or create a new one with a reason.
-function duplicateView({ existing, ticketId, test, card, source }) {
+function duplicateView({ existing, ticketId, test, card, source, at = null, choice = "update" }) {
   const s = STATUS[existing.status] || { label: existing.status, emoji: "" };
+  const opt = (text, value) => ({ text: { type: "plain_text", text }, value });
+  const options = [opt("Update the existing escalation", "update"), opt("Create a new escalation", "new")];
   return {
-    type: "modal", callback_id: "success_dup", private_metadata: JSON.stringify({ ticketId, test: !!test, existingId: existing.id, card, source }),
+    type: "modal", callback_id: "success_dup", private_metadata: JSON.stringify({ ticketId, test: !!test, existingId: existing.id, card, source, at }),
     title: { type: "plain_text", text: "Already escalated" },
     submit: { type: "plain_text", text: "Continue" }, close: { type: "plain_text", text: "Cancel" },
     blocks: [
       section(`This ticket was escalated to Success ${fmtMs(existing.created_at)} by <@${existing.initiator}>: ${s.emoji} *${s.label}*${existing.permalink ? ` · <${existing.permalink}|View escalation>` : ""}.`),
       { type: "input", block_id: "f_choice", label: { type: "plain_text", text: "What do you want to do?" },
-        element: { type: "radio_buttons", action_id: "v", initial_option: { text: { type: "plain_text", text: "Update the existing escalation" }, value: "update" },
-          options: [{ text: { type: "plain_text", text: "Update the existing escalation" }, value: "update" }, { text: { type: "plain_text", text: "Create a new escalation" }, value: "new" }] } },
+        element: { type: "radio_buttons", action_id: "v", initial_option: options.find((o) => o.value === choice) || options[0], options } },
       { type: "input", block_id: "f_new_reason", optional: true, label: { type: "plain_text", text: "Reason for a new escalation (required for a new one)" },
         element: { type: "plain_text_input", action_id: "v", multiline: true, max_length: 1000 } },
     ],
+  };
+}
+
+// ---- the preview as a reply in the ticket card's thread (Brandon, 2026-11-26: "When I click Escalate to Success, can
+// you move it to a reply in the message so that the Support agent is not interrupted by a Slack popup?") ----
+// On top: who it's for, what to check, and the buttons (Post / Edit first / Cancel); below, the card exactly as it will
+// post, without its Approve / Deny buttons or status line. "Edit first" opens the old form, the only popup, and only on
+// request. An account match that needs checking (PRD 6) asks once, in Slack's small confirm box, when Post is clicked.
+const plain = (text) => ({ type: "plain_text", text, emoji: true });
+const button = (text, action_id, value, extra = {}) => ({ type: "button", text: plain(text), action_id, value, ...extra });
+function previewReply({ draftId, esc, where, mode = "new" }) {
+  const verb = mode === "update" ? "Update escalation" : "Post escalation";
+  const head = `🚨 <@${esc.initiator}>, the Success escalation is ready. Nothing is posted until you click *${verb}*: it will ${mode === "update" ? "update the existing escalation in" : "post to"} ${where}.${esc.test ? " 🧪 Test: nothing is written to HubSpot." : ""}`;
+  const warn = [...esc.facts.warnings, ...(esc.draft.aiFailed ? ["The AI summary failed: click Edit first and write the request, reason and review requested yourself."] : [])];
+  const check = esc.facts.needsConfirm ? (esc.facts.verification || []).filter((v) => /needs verification|confirm/i.test(v)).map((v) => v.replace(/\s*\([^)]*\)/g, "")).slice(0, 2) : []; // no ids on the card
+  const confirm = esc.facts.needsConfirm ? { confirm: {
+    title: plain("Check the account match"),
+    text: { type: "mrkdwn", text: clip(`${check.join("\n") || "Some billing was matched on another email or several accounts."}\n\nPost only if they all belong to this customer.`, 300) },
+    confirm: plain("They match, post"), deny: plain("Go back"),
+  } } : {};
+  const card = postMessage(esc, []).attachments[0];
+  return {
+    text: `Success escalation preview for ${esc.facts.name || "the customer"}`,
+    blocks: [
+      section(head),
+      ...(warn.length ? [section(`⚠️ *Check before posting*\n${bullets(warn)}`)] : []),
+      ...(check.length ? [context(`🔎 *Account match to check before posting:*\n${bullets(check)}`)] : []),
+      { type: "actions", block_id: "succ_preview", elements: [button(verb, "succ_preview_post", draftId, { style: "primary", ...confirm }), button("✏️ Edit first", "succ_preview_edit", draftId), button("Cancel", "succ_preview_cancel", draftId)] },
+    ],
+    attachments: [{ color: "#9CA3AF", fallback: card.fallback, blocks: card.blocks.filter((b) => b.block_id !== "succ_actions" && b.block_id !== "succ_meta") }],
+  };
+}
+// Already escalated (PRD 6), as a thread reply: refresh the existing one, start a new one (a reason is asked in a small
+// form), or leave it. `value` carries the ticket, the existing escalation and where the card is.
+function duplicateReply({ existing, value }) {
+  const s = STATUS[existing.status] || { label: existing.status, emoji: "" };
+  const text = `🚨 This ticket was already escalated to Success ${fmtMs(existing.created_at)} by <@${existing.initiator}>: ${s.emoji} *${s.label}*${existing.permalink ? ` · <${existing.permalink}|View escalation>` : ""}.`;
+  return {
+    text,
+    blocks: [section(text), { type: "actions", block_id: "succ_dup", elements: [button("🔄 Update it with fresh data", "succ_dup_update", value, { style: "primary" }), button("🆕 New escalation…", "succ_dup_new", value), button("Leave it", "succ_dup_cancel", value)] }],
   };
 }
 
@@ -653,7 +694,7 @@ function buildPost(esc, decisions = []) {
     section(`*✅ Review requested*\n${p.review ? mrkdwnSafe(p.review) : "_Not provided_"}`)];
   if (p.notes.length) blocks.push(context(bullets(p.notes)));
   blocks.push({ type: "divider" });
-  blocks.push(context(`${s.emoji} *${s.label}* · escalated by <@${esc.initiator}> · ${esc.id} · data as of ${etTime(esc.snapshot_at || esc.created_at)} · ${p.checked}`));
+  blocks.push({ ...context(`${s.emoji} *${s.label}* · escalated by <@${esc.initiator}> · ${esc.id} · data as of ${etTime(esc.snapshot_at || esc.created_at)} · ${p.checked}`), block_id: "succ_meta" });
   const shown = decisions.filter((d) => d.action !== "update").slice(-6);
   if (shown.length) blocks.push(context(`*Decision history*\n${shown.map((d) => `${etTime(d.at)}: ${decisionLine(d)}`).join("\n")}`));
   const btn = (text, action_id, style) => ({ type: "button", text: { type: "plain_text", text, emoji: true }, action_id, value: esc.id, ...(style ? { style } : {}) });
@@ -834,4 +875,4 @@ function noteHtml(kind, esc, { decision = null, names = {}, permalink = null } =
     `<p><i>${INTERNAL}</i></p>`,
   ].join("");
 }
-module.exports = { featureRows, fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, usageRows, noteHtml, ownWords, etTime, clip };
+module.exports = { featureRows, previewReply, duplicateReply, fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, usageRows, noteHtml, ownWords, etTime, clip };

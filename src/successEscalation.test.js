@@ -985,3 +985,112 @@ test("features: gatherFacts reads them for the billed team once usage finds it, 
   const h = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), usage, features: async () => { throw new Error("boom"); } });
   assert.deepStrictEqual([h.features.ok, h.features.reason], [false, "the lookup failed"]);
 });
+
+// ---- the preview as a reply in the ticket card's thread (Brandon, 2026-11-26: "move it to a reply in the message so
+// that the Support agent is not interrupted by a Slack popup") ----
+function threadFlowRig(overrides = {}) {
+  const { file, dir } = storeFile();
+  const s = openStore(file);
+  se.useStore(s);
+  const handlers = {}, views = {};
+  const app = { action: (id, fn) => { handlers[id] = fn; }, view: (id, fn) => { views[id] = fn; }, client: null };
+  const narrate = async () => ({ issue: "refund request after the renewal", request: "The customer asks for a refund.", reason: "Charged $119 after the free year.", review_requested: "Refund the $119 charge from Nov 4, 2026?" });
+  se.register(app, { overrides: { hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), mio: null, usage: null, features: null, narrate, createNote: async () => ({ id: "N1" }), alert: () => {}, ...overrides } });
+  const client = fakeClient();
+  client.views = { open: async (a) => { client.calls.push(["views.open", a]); return { view: { id: "V1" } }; } };
+  const click = (id, value, { user = "UAGENT", ts = "9.1", thread_ts } = {}) => handlers[id]({ ack: async () => {}, client, body: { user: { id: user }, channel: { id: "CTICKETS" }, trigger_id: "TRIG", message: { ts, ...(thread_ts ? { thread_ts } : {}) }, actions: [{ value }] } });
+  const submit = (id, view, user = "UAGENT") => views[id]({ ack: async () => {}, client, body: { user: { id: user }, view }, view });
+  const lastUpdate = (ts) => client.calls.filter((c) => c[0] === "update" && (!ts || c[1].ts === ts)).pop()[1];
+  return { s, dir, client, click, submit, lastUpdate, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+const actionsOf = (msg) => msg.blocks.find((b) => b.type === "actions").elements;
+
+test("Escalate to Success: no popup; the preview is a reply in the card's thread, posted from there, and becomes the status line", async () => {
+  const r = threadFlowRig();
+  try {
+    await r.click("success_escalate", JSON.stringify({ t: "T1", test: 1 }));
+    assert.ok(!r.client.calls.some((c) => c[0] === "views.open"), "no popup on the click");
+    const loading = r.client.calls.find((c) => c[0] === "post")[1];
+    assert.deepStrictEqual([loading.channel, loading.thread_ts], ["CTICKETS", "9.1"], "a reply in the card's thread");
+    assert.match(loading.text, /^⏳ <@UAGENT> is escalating this to Success\. .*you can keep working, the preview appears here\.$/);
+    const preview = r.lastUpdate();
+    assert.equal(preview.channel, "CTICKETS");
+    assert.match(preview.blocks[0].text.text, /^🚨 <@UAGENT>, the Success escalation is ready\. Nothing is posted until you click \*Post escalation\*: it will post to your DMs \(test\)\./);
+    assert.deepStrictEqual(actionsOf(preview).map((e) => [e.text.text, e.action_id, e.style || ""]), [["Post escalation", "succ_preview_post", "primary"], ["✏️ Edit first", "succ_preview_edit", ""], ["Cancel", "succ_preview_cancel", ""]]);
+    assert.ok(!actionsOf(preview)[0].confirm, "a clean account match needs no confirm box");
+    const card = preview.attachments[0].blocks;
+    assert.equal(card[0].type, "header", "the card exactly as it will post");
+    assert.ok(!card.some((b) => b.block_id === "succ_actions" || b.block_id === "succ_meta"), "without Approve / Deny or the status line");
+    const draftId = actionsOf(preview)[0].value;
+    const at = { ts: preview.ts, thread_ts: "9.1" };
+
+    await r.click("succ_preview_post", draftId, { ...at, user: "UOTHER" });
+    assert.match(r.client.calls.filter((c) => c[0] === "ephemeral").pop()[1].text, /^Only <@UAGENT>, who started this escalation, can post, edit or cancel it\.$/);
+    assert.equal(r.s.forTicket("T1", true), null, "someone else's click posts nothing");
+
+    await r.click("succ_preview_edit", draftId, at);
+    const form = r.client.calls.find((c) => c[0] === "views.open")[1];
+    assert.deepStrictEqual([form.trigger_id, form.view.callback_id], ["TRIG", "success_post"], "the form only when asked for");
+
+    await r.click("succ_preview_post", draftId, at);
+    const esc = r.s.forTicket("T1", true);
+    assert.ok(esc && esc.message_ts, "posted");
+    assert.equal(esc.target_channel, "D1", "a test goes to the agent's DMs");
+    assert.equal(esc.status_ts, preview.ts, "the preview reply is now the status line");
+    const status = r.lastUpdate(preview.ts);
+    assert.match(status.text, /^🚨 Success escalation ESC-\w+: 🟡 \*Pending review\* · <https:\/\/slack\/p\/1\|View escalation>$/);
+    assert.deepStrictEqual([status.blocks, status.attachments], [[], []], "its card and buttons are gone");
+
+    const posts = r.client.calls.filter((c) => c[0] === "post").length;
+    await r.click("succ_preview_post", draftId, at);
+    await r.submit("success_post", { private_metadata: JSON.stringify({ draftId }), state: { values: {} } });
+    assert.equal(r.client.calls.filter((c) => c[0] === "post").length, posts, "a second Post, or the form after it, posts nothing");
+    assert.match(r.client.calls.filter((c) => c[0] === "ephemeral").pop()[1].text, /^Already posted: <https:\/\/slack\/p\/1\|View escalation>$/);
+    assert.match(r.lastUpdate(preview.ts).text, /^🚨 Success escalation/, "and the status line stays");
+
+    // Escalate again: already escalated, said in the thread, with Update / New / Leave it.
+    await r.click("success_escalate", JSON.stringify({ t: "T1", test: 1 }));
+    assert.ok(!r.client.calls.some((c) => c[0] === "views.open" && c[1].view.callback_id === "success_dup"), "still no popup");
+    const dup = r.client.calls.filter((c) => c[0] === "post").pop()[1];
+    assert.equal(dup.thread_ts, "9.1");
+    assert.match(dup.text, /^🚨 This ticket was already escalated to Success .* by <@UAGENT>: 🟡 \*Pending review\* · <https:\/\/slack\/p\/1\|View escalation>\.$/);
+    assert.deepStrictEqual(actionsOf(dup).map((e) => e.action_id), ["succ_dup_update", "succ_dup_new", "succ_dup_cancel"]);
+    const dupValue = actionsOf(dup)[0].value, dupTs = String(1000 + r.client.calls.findIndex((c) => c[1] === dup) + 1); // fakeClient: ts = 1000 + calls so far
+    // Update: the same reply turns into a preview in update mode; posting it updates the escalation in place.
+    await r.click("succ_dup_update", dupValue, { ts: dupTs, thread_ts: "9.1" });
+    const upd = r.lastUpdate(dupTs);
+    assert.deepStrictEqual(actionsOf(upd).map((e) => e.text.text), ["Update escalation", "✏️ Edit first", "Cancel"]);
+    await r.click("succ_preview_post", actionsOf(upd)[0].value, { ts: dupTs, thread_ts: "9.1" });
+    assert.equal(r.s.decisions(esc.id).slice(-1)[0].action, "update");
+    assert.match(r.lastUpdate(dupTs).text, /^🔄 <@UAGENT> updated the Success escalation with fresh data · <https:\/\/slack\/p\/1\|View escalation>\.$/);
+    // New escalation…: a small form for the reason (pre-set to "new"), and the preview comes back in the thread.
+    await r.click("succ_dup_new", dupValue, { ts: dupTs, thread_ts: "9.1" });
+    const dform = r.client.calls.filter((c) => c[0] === "views.open").pop()[1].view;
+    assert.equal(dform.callback_id, "success_dup");
+    assert.equal(dform.blocks[1].element.initial_option.value, "new");
+    await r.submit("success_dup", { private_metadata: dform.private_metadata, state: { values: { f_choice: { v: { selected_option: { value: "new" } } }, f_new_reason: { v: { value: "Customer sent a second charge" } } } } });
+    const again = r.lastUpdate(dupTs);
+    assert.equal(actionsOf(again)[0].text.text, "Post escalation", "a new preview, on the same reply");
+    // Cancel
+    await r.click("succ_preview_cancel", actionsOf(again)[0].value, { ts: dupTs, thread_ts: "9.1" });
+    assert.equal(r.lastUpdate(dupTs).text, "✖️ <@UAGENT> cancelled the Success escalation. Nothing was posted.");
+  } finally { r.done(); }
+});
+
+test("thread preview: an ambiguous account match is confirmed on Post (no ids shown); a failed build says so in the reply", async () => {
+  const two = threadFlowRig({ cb: fakeCb([{ id: "c1" }, { id: "c2" }]) });
+  try {
+    await two.click("success_escalate", JSON.stringify({ t: "T2", test: 1 }));
+    const post = actionsOf(two.lastUpdate())[0];
+    assert.equal(post.confirm.title.text, "Check the account match");
+    assert.match(post.confirm.text.text, /^Chargebee: 2 customers on y@example\.com; totals combine them\. Confirm they're all this customer\.\n\nPost only if they all belong to this customer\.$/);
+    assert.deepStrictEqual([post.confirm.confirm.text, post.confirm.deny.text], ["They match, post", "Go back"]);
+    assert.doesNotMatch(JSON.stringify(two.lastUpdate().blocks), /\bc1\b|\bc2\b/, "no customer ids in the preview's text");
+  } finally { two.done(); }
+  const bad = threadFlowRig({ hubspot: { ...fakeHubspot(), fetchTicket: async () => { throw new Error("HubSpot 503"); } }, narrate: async () => { throw new Error("model down"); } });
+  try {
+    await bad.click("success_escalate", JSON.stringify({ t: "T3", test: 1 }));
+    assert.match(bad.lastUpdate().text, /^⚠️ Couldn't build the Success escalation \(model down\)\. Nothing was posted; click 🚨 Escalate to Success again in a minute\.$/);
+    assert.deepStrictEqual([bad.lastUpdate().blocks, bad.lastUpdate().attachments], [[], []]);
+  } finally { bad.done(); }
+});
