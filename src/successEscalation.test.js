@@ -234,18 +234,21 @@ test("approve form: full / full with 5% fee / partial in words; one Cancel subsc
   // 5% fee: the customer gets 95% back
   let r = sd.readDecision("approve", vals({ f_charge: cb, f_amount_mode: { selected_option: { value: "fee" } } }), esc);
   assert.deepStrictEqual([r.decision.amount, r.decision.amount_note, r.decision.scope], [282.15, "full $297 minus 5% fee of $14.85", null]);
-  assert.equal(sd.approvedReply({ initiator: "UZYRA" }, { ...r.decision, actor: "UK" }).split("\n")[1], "Amount: *$282.15* (full $297 minus 5% fee of $14.85) · approved by <@UK>");
+  assert.equal(sd.decisionReply({ ...r.decision, actor: "UK" }, "UZYRA"), `✅ *Refund approved* · <@UZYRA>\n\n*Refund here:* <${sf.chargebeeInvoiceLink("105041")}|AI Creator Lab, Aug 20, 2026 (Chargebee)>\n\n*Amount:* *$282.15* (full $297 minus 5% fee of $14.85)\n\n*Approved by:* <@UK>`);
   // partial in words, with a dollar figure: the figure is checked against the charge
   r = sd.readDecision("approve", vals({ f_charge: cb, f_amount_mode: { selected_option: { value: "partial" } }, f_amount: "$99, the last 3 months", f_cancel: { selected_options: [{ value: "cancel" }] } }), esc);
   assert.deepStrictEqual([r.decision.amount, r.decision.amount_note, r.decision.scope], [99, "$99, the last 3 months", "Cancel subscription"]);
-  assert.equal(sd.approvedReply({ initiator: "UZYRA" }, { ...r.decision, actor: "UK" }).split("\n")[1], "Amount: *$99* ($99, the last 3 months) · approved by <@UK> · Also cancel the subscription");
-  assert.match(sd.decisionLine({ ...r.decision, actor: "UK" }), /^🟢 <@UK> approved a refund of \*\$99\* \(\$99, the last 3 months\): <https:[^|]+\|AI Creator Lab, Aug 20, 2026 \(Chargebee\)>\. Also cancel the subscription$/);
+  assert.equal(sd.decisionReply({ ...r.decision, actor: "UK" }, "UZYRA"), `✅ *Refund and Cancel approved* · <@UZYRA>\n\n*Refund here:* <${sf.chargebeeInvoiceLink("105041")}|AI Creator Lab, Aug 20, 2026 (Chargebee)>\n\n*Amount:* *$99* ($99, the last 3 months)\n\n*Approved by:* <@UK>`, "Refund and Cancel first, then one line per detail");
+  assert.match(sd.decisionLine({ ...r.decision, actor: "UK" }), /^🟢 \*Refund and Cancel\* approved by <@UK>: \*\$99\* \(\$99, the last 3 months\), <https:[^|]+\|AI Creator Lab, Aug 20, 2026 \(Chargebee\)>$/);
   // partial in words only: "3" isn't money; whoever refunds works out the amount
   r = sd.readDecision("approve", vals({ f_charge: cb, f_amount_mode: { selected_option: { value: "partial" } }, f_amount: "last 3 months worth" }), esc);
   assert.deepStrictEqual([r.errors, r.decision.amount, r.decision.amount_note], [undefined, null, "last 3 months worth"]);
-  assert.equal(sd.approvedReply({ initiator: "UZYRA" }, { ...r.decision, actor: "UK" }).split("\n")[1], "Amount: last 3 months worth · approved by <@UK>");
+  assert.equal(sd.decisionReply({ ...r.decision, actor: "UK" }, "UZYRA").split("\n\n")[2], "*Amount:* last 3 months worth");
   assert.match(sd.readDecision("approve", vals({ f_charge: cb, f_amount_mode: { selected_option: { value: "partial" } }, f_amount: "$400 for everything" }), esc).errors.f_amount, /More than the charge \(\$297\)/);
   assert.match(sd.readDecision("approve", vals({ f_charge: cb, f_amount_mode: { selected_option: { value: "partial" } } }), esc).errors.f_amount, /Describe the partial amount/);
+  // the other decisions read the same way; typed text can't ping or link
+  assert.equal(sd.decisionReply({ action: "deny", actor: "UK", comment: "Past the 14 days <!channel>", status_to: "refund_denied" }, "UZYRA"), "🔴 *Refund denied* · <@UZYRA>\n\n*Reason:* Past the 14 days &lt;!channel&gt;\n\n*Denied by:* <@UK>");
+  assert.equal(sd.decisionReply({ action: "other", actor: "UK", comment: "Send their invoice", category: "Need More Information", status_to: "more_info" }), "🟠 *More information needed*\n\n*Response:* Send their invoice\n\n*From:* <@UK>");
 });
 
 test("who decides: anyone, openly, including the agent who escalated; re-open only while waiting on more info", () => {
@@ -383,14 +386,14 @@ test("approve: charges grouped by where they're refunded, what's left after refu
   assert.deepStrictEqual([r.decision.amount, r.decision.charge_ref], [6.95, "membership.io plan, Nov 4, 2026, $6.95 left of $119 (Chargebee)"], "a partly refunded invoice says what's left");
   r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "st|mio|pi_cl|27|USD" } }, f_amount_mode: { selected_option: { value: "full" } } }), esc);
   assert.deepStrictEqual([r.decision.amount, r.decision.charge_ref, r.decision.refund_link], [27, "AI Creator Lab Monthly, Oct 3, 2026 (Stripe)", MIO_LINK("payments/pi_cl")]);
-  assert.equal(sd.approvedReply({ initiator: "UZYRA" }, { ...r.decision, actor: "UANYONE" }), `<@UZYRA> Approved - Refund here: <${MIO_LINK("payments/pi_cl")}|AI Creator Lab Monthly, Oct 3, 2026 (Stripe)>\nAmount: *$27* · approved by <@UANYONE>`);
+  assert.equal(sd.decisionReply({ ...r.decision, actor: "UANYONE" }, "UZYRA"), `✅ *Refund approved* · <@UZYRA>\n\n*Refund here:* <${MIO_LINK("payments/pi_cl")}|AI Creator Lab Monthly, Oct 3, 2026 (Stripe)>\n\n*Amount:* *$27*\n\n*Approved by:* <@UANYONE>`);
   r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "st|tme|pi_t|997|USD" } }, f_amount_mode: { selected_option: { value: "partial" } }, f_amount: "1000" }), esc);
   assert.match(r.errors.f_amount, /More than the charge \(\$997\)/);
   r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "st|tme|pi_t|997|USD" } }, f_amount_mode: { selected_option: { value: "partial" } }, f_amount: "100" }), esc);
   assert.deepStrictEqual([r.decision.amount, r.decision.charge_ref, r.decision.refund_link], [100, "TME+ annual, Feb 1, 2026 (Stripe)", "https://dashboard.stripe.com/acct_1H1zSlHVmxAYi813/payments/pi_t"]);
   r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "other" } }, f_amount_mode: { selected_option: { value: "full" } }, f_note: "NR SamCart order 123", f_amount: "50" }), esc);
   assert.equal(r.decision.refund_link, undefined);
-  assert.equal(sd.approvedReply({ initiator: "UZYRA" }, { ...r.decision, actor: "UANYONE" }), "<@UZYRA> Approved - Refund here: NR SamCart order 123 (no direct link, find it in Chargebee or Stripe)\nAmount: *$50* · approved by <@UANYONE>");
+  assert.equal(sd.decisionReply({ ...r.decision, actor: "UANYONE" }, "UZYRA"), "✅ *Refund approved* · <@UZYRA>\n\n*Refund here:* NR SamCart order 123 (no direct link, find it in Chargebee or Stripe)\n\n*Amount:* *$50*\n\n*Approved by:* <@UANYONE>");
   const labels = el.option_groups.flatMap((g) => g.options.map((o) => o.text.text));
   assert.deepStrictEqual(labels, ["$119 · Nov 4, 2026 · membership.io plan", "$27 · Oct 3, 2026 · AI Creator Lab Monthly", "$997 · Feb 1, 2026 · TME+ annual", "Another charge (describe below)"], "the picker shows values, dates and what, no ids");
 });
@@ -497,16 +500,21 @@ test("live flow: post once, sync the card and thread, note written once and retr
     const t = s.transition("E1", 0, "refund_approved", { actor: "UKARLEIGH", action: "approve", charge_ref: "membership.io plan, Nov 4, 2026 (Chargebee)", amount: 119, currency: "USD", refund_link: link });
     await se.afterDecision(client, t.esc, s.decisions("E1").slice(-1)[0], d);
     const reply = client.calls.filter((c) => c[0] === "post").pop()[1];
-    assert.equal(reply.text, `<@UZYRA> Approved - Refund here: <${link}|membership.io plan, Nov 4, 2026 (Chargebee)>\nAmount: *$119* · approved by <@UKARLEIGH>`);
+    assert.equal(reply.text, `✅ *Refund approved* · <@UZYRA>\n\n*Refund here:* <${link}|membership.io plan, Nov 4, 2026 (Chargebee)>\n\n*Amount:* *$119*\n\n*Approved by:* <@UKARLEIGH>`);
     assert.equal(reply.thread_ts, posted.message_ts);
     const refreshed = client.calls.filter((c) => c[0] === "update" && c[1].ts === posted.message_ts).pop();
     assert.equal(refreshed[1].attachments[0].color, "#16A34A", "the card turns green on approval");
-    assert.match(JSON.stringify(refreshed[1].attachments), /approved a refund of \*\$119\*: <https:\/\/searchie\.chargebee\.com\/d\/invoices\/105041\|membership\.io plan, Nov 4, 2026 \(Chargebee\)>/, "the decision history on the post carries the link too");
+    assert.match(JSON.stringify(refreshed[1].attachments), /🟢 \*Refund\* approved by <@UKARLEIGH>: \*\$119\*, <https:\/\/searchie\.chargebee\.com\/d\/invoices\/105041\|membership\.io plan, Nov 4, 2026 \(Chargebee\)>/, "the decision history on the post carries the link too");
     assert.ok(client.calls.some((c) => c[0] === "update" && c[1].ts === s.get("E1").status_ts && /Refund approved, pending processing/.test(c[1].text)));
     assert.equal(notes.length, 3);
-    assert.match(notes[2].body, /Success decision on escalation E1:<\/b> Refund approved, pending processing/);
-    assert.match(notes[2].body, /<a href="https:\/\/searchie\.chargebee\.com\/d\/invoices\/105041">Refund here: membership\.io plan, Nov 4, 2026 \(Chargebee\)<\/a>/);
-    assert.ok(!/https:\/\/searchie\.chargebee\.com\/d\/invoices\/105041\)/.test(notes[2].body), "the link is in the note once, not repeated in the text");
+    assert.equal(notes[2].body, [
+      "<p><b>Refund approved (E1)</b></p>",
+      `<p><b>Refund here:</b> <a href="${link}">membership.io plan, Nov 4, 2026 (Chargebee)</a></p>`,
+      "<p><b>Amount:</b> <b>$119</b></p>",
+      "<p><b>Approved by:</b> Brandon B</p>",
+      "<p><a href=\"https://slack/p/1\">Open the escalation in Slack</a></p>",
+      "<p><i>Internal: never share spend or approval details with the customer.</i></p>",
+    ].join(""), "the note: a title, the same few labelled lines, the link once");
   } finally { s.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -524,7 +532,7 @@ test("test flow: posts in the tester's DM and shows HubSpot notes instead of wri
     assert.equal(posted.target_channel, "D1");
     assert.equal(wrote, 0);
     const note = client.calls.filter((c) => c[0] === "post").pop()[1];
-    assert.match(note.text, /HubSpot note \(test: NOT written to ticket T1\)/);
+    assert.match(note.text, /^📝 \*HubSpot note\* _\(test: not written to ticket T1\)_\n> \*Escalated to Success \(E9\)\*\n> \*Customer request:\* r\n> \*Review requested:\* y\n> \*Escalated by:\* Brandon B\n/);
     assert.match(client.calls.find((c) => c[0] === "post")[1].text, /^🧪 \*Test\* \(your DM only; nothing is written to HubSpot\)\. Hi Karleigh/);
   } finally { s.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

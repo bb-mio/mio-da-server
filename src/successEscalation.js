@@ -190,16 +190,15 @@ async function updateCard(client, channel, ts, text) {
 }
 
 // ---- HubSpot private notes, written once each, retried (PRD 9) ----
-const htmlText = (h) => String(h).replace(/<\/p>/g, "\n").replace(/<a href="([^"]+)">([^<]+)<\/a>/g, "$2: $1").replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").trim();
 async function writeNote(client, esc, kind, dec, d) {
   const ids = [esc.initiator, dec && dec.actor].filter(Boolean);
   const nm = {};
   for (const id of ids) nm[id] = await nameOf(client, id);
-  const body = draft.noteHtml(kind, esc, { decision: dec, names: nm });
   if (esc.test) {
-    await client.chat.postMessage({ channel: esc.target_channel, thread_ts: esc.message_ts, text: `📝 *HubSpot note (test: NOT written to ticket ${esc.ticket_id})*\n${htmlText(body)}` }).catch((e) => d.log(`test note post: ${e.message}`));
+    await client.chat.postMessage({ channel: esc.target_channel, thread_ts: esc.message_ts, text: draft.noteSlack(kind, esc, { decision: dec, names: nm }), unfurl_links: false }).catch((e) => d.log(`test note post: ${e.message}`));
     return;
   }
+  const body = draft.noteHtml(kind, esc, { decision: dec, names: nm });
   const key = `${esc.id}:${kind}${dec ? `:${dec.id}` : ""}`;
   if (!store().queueNote({ key, escalation_id: esc.id, ticket_id: esc.ticket_id, contact_id: esc.contact_id, body })) return;
   await flushNote(key, d);
@@ -222,18 +221,15 @@ async function retryNotes(d) { for (const n of store().pendingNotes(MAX_NOTE_TRI
 // ---- decisions (PRD 8) ----
 async function afterDecision(client, esc, dec, d) {
   try { await refreshPost(client, esc); } catch (e) { d.log(`success post update (${esc.id}): ${e.data ? e.data.error : e.message}`); }
-  let text;
-  if (dec.action === "approve") text = draft.approvedReply(esc, dec); // pings the agent who escalated, with where to refund
-  else {
-    let tag = "";
-    if (dec.action === "reopen") {
-      // the new information goes to whoever asked for it
-      const asker = store().decisions(esc.id).filter((x) => x.status_to === "more_info").slice(-1)[0];
-      if (!esc.test && asker && asker.actor !== dec.actor) tag = ` <@${asker.actor}>`;
-    } else if (esc.initiator !== dec.actor) tag = ` <@${esc.initiator}>`;
-    text = `${draft.decisionLine(dec)}${tag}`;
-  }
-  await client.chat.postMessage({ channel: esc.target_channel, thread_ts: esc.message_ts, text, unfurl_links: false }).catch((e) => d.log(`success decision reply (${esc.id}): ${e.message}`));
+  // Who's pinged: an approval always pings the agent who escalated (they process it); a re-open pings whoever
+  // asked for more information; anything else pings the agent unless they decided it themselves.
+  let ping = null;
+  if (dec.action === "approve") ping = esc.initiator;
+  else if (dec.action === "reopen") {
+    const asker = store().decisions(esc.id).filter((x) => x.status_to === "more_info").slice(-1)[0];
+    if (!esc.test && asker && asker.actor !== dec.actor) ping = asker.actor;
+  } else if (esc.initiator !== dec.actor) ping = esc.initiator;
+  await client.chat.postMessage({ channel: esc.target_channel, thread_ts: esc.message_ts, text: draft.decisionReply(dec, ping), unfurl_links: false }).catch((e) => d.log(`success decision reply (${esc.id}): ${e.message}`));
   await syncStatus(client, esc, d);
   await writeNote(client, esc, dec.action === "update" ? "updated" : "decision", dec, d);
 }

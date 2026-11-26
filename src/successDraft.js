@@ -389,7 +389,7 @@ const scopeText = (s) => (s === CANCEL_SCOPE ? "Also cancel the subscription" : 
 function decisionLine(d) {
   const who = `<@${d.actor}>`;
   const over = d.override_reason ? ` (changed the earlier decision: ${d.override_reason})` : "";
-  if (d.action === "approve") return `🟢 ${who} approved a refund of ${amountText(d)}: ${chargeLink(d)}${d.scope ? `. ${scopeText(d.scope)}` : ""}${d.comment ? `. Note: ${d.comment}` : ""}${over}`;
+  if (d.action === "approve") return `🟢 *${d.scope === CANCEL_SCOPE ? "Refund and Cancel" : "Refund"}* approved by ${who}: ${amountText(d)}, ${chargeLink(d)}${d.scope && d.scope !== CANCEL_SCOPE ? `. ${scopeText(d.scope)}` : ""}${d.comment ? `. Note: ${d.comment}` : ""}${over}`;
   if (d.action === "deny") return `🔴 ${who} denied the refund. Reason: ${d.comment}${over}`;
   if (d.action === "other") return `${d.status_to === "more_info" ? "🟠" : "🔵"} ${who}${d.category ? ` (${d.category})` : ""}: ${d.comment}${over}`;
   if (d.action === "reopen") return `↩️ ${who} re-opened the review: ${d.comment}`;
@@ -399,10 +399,34 @@ function decisionLine(d) {
 
 // The thread reply when a refund is approved (Brandon, 2026-11-25): the agent who escalated is pinged with
 // the page to refund on, Chargebee for a membership.io plan payment, Stripe for everything else.
-function approvedReply(esc, d) {
-  const where = d.refund_link ? `<${d.refund_link}|${d.charge_ref}>` : `${d.charge_ref} (no direct link, find it in Chargebee or Stripe)`;
-  const over = d.override_reason ? ` · changed the earlier decision: ${d.override_reason}` : "";
-  return `<@${esc.initiator}> Approved - Refund here: ${where}\nAmount: ${amountText(d)} · approved by <@${d.actor}>${d.scope ? ` · ${scopeText(d.scope)}` : ""}${d.comment ? ` · Note: ${d.comment}` : ""}${over}`;
+// A decision as a title and a few labelled lines, shared by the thread reply and the HubSpot note (Brandon,
+// 2026-11-26: "these messages are a mess. If the decision is to also cancel, then say 'Refund and Cancel' as
+// the first thing. Space it out more."). An entry is { label, text, url?, user?, bold? }.
+function decisionEntries(d) {
+  const by = (label) => ({ label, user: d.actor });
+  const over = d.override_reason ? [{ label: "Changed the earlier decision", text: d.override_reason }] : [];
+  const note = d.comment ? [{ label: "Note", text: d.comment }] : [];
+  if (d.action === "approve") {
+    const amount = d.amount != null ? { label: "Amount", text: amt(d.amount, d.currency || "USD"), bold: true, after: d.amount_note ? ` (${d.amount_note})` : "" } : { label: "Amount", text: d.amount_note || "not given" };
+    return {
+      emoji: "✅", title: d.scope === CANCEL_SCOPE ? "Refund and Cancel approved" : "Refund approved",
+      entries: [{ label: "Refund here", text: d.charge_ref, url: d.refund_link || null, after: d.refund_link ? "" : " (no direct link, find it in Chargebee or Stripe)" }, amount, ...(d.scope && d.scope !== CANCEL_SCOPE ? [{ label: "Scope", text: d.scope }] : []), by("Approved by"), ...note, ...over],
+    };
+  }
+  if (d.action === "deny") return { emoji: "🔴", title: "Refund denied", entries: [{ label: "Reason", text: d.comment }, by("Denied by"), ...over] };
+  if (d.action === "other") return { emoji: d.status_to === "more_info" ? "🟠" : "🔵", title: d.status_to === "more_info" ? "More information needed" : d.category || "Other response", entries: [{ label: "Response", text: d.comment }, by("From"), ...over] };
+  if (d.action === "reopen") return { emoji: "↩️", title: "Review re-opened", entries: [{ label: "New information", text: d.comment }, by("From")] };
+  return { emoji: "🔄", title: "Escalation updated", entries: [{ label: "What changed", text: d.comment }, by("By")] };
+}
+// One entry as Slack mrkdwn: text escaped (typed notes can't ping or link), a link on the text, a person mentioned.
+function entrySlack(e, nameOf = null) {
+  const val = e.user ? (nameOf ? esc_(nameOf(e.user)) : `<@${e.user}>`) : e.url ? `<${e.url}|${esc_(e.text)}>` : esc_(e.text);
+  return `*${e.label}:* ${e.bold ? `*${val}*` : val}${e.after ? esc_(e.after) : ""}`;
+}
+// The thread reply: the decision first, then one line per detail with space between (ping: who should see it).
+function decisionReply(d, ping = null) {
+  const { emoji, title, entries } = decisionEntries(d);
+  return [`${emoji} *${title}*${ping ? ` · <@${ping}>` : ""}`, ...entries.map((e) => entrySlack(e))].join("\n\n");
 }
 
 // The post: a one-line greeting, then the card (a status-colored attachment holding the blocks).
@@ -556,27 +580,35 @@ function readDecision(kind, values, esc) {
 
 // ---- HubSpot private notes (PRD 9) ----
 const esc_ = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const unSlack = (s) => String(s || "").replace(/<@([A-Z0-9]+)>/g, (m, id) => `@${id}`).replace(/<(https?:[^|>]+)\|([^>]+)>/g, "$2 ($1)").replace(/[*_]/g, "");
+// A HubSpot note's content: a title and the same labelled lines as the Slack reply, the Slack link, the warning.
+function noteContent(kind, esc, decision) {
+  const p = templateParts(esc);
+  if (kind === "posted") {
+    return { title: `Escalated to Success (${esc.id})`, entries: [{ label: "Customer request", text: p.request || "not given" }, { label: "Review requested", text: p.review || "not given" }, { label: "Escalated by", user: esc.initiator }] };
+  }
+  const { title, entries } = decisionEntries(decision);
+  return { title: `${title} (${esc.id})`, entries };
+}
+const INTERNAL = "Internal: never share spend or approval details with the customer.";
 function noteHtml(kind, esc, { decision = null, names = {}, permalink = null } = {}) {
   const who = (id) => names[id] || id;
   const link = permalink || esc.permalink;
-  const s = STATUS[esc.status] || { label: esc.status };
-  const p = templateParts(esc);
-  const parts = [];
-  if (kind === "posted") {
-    parts.push(`<p><b>Success escalation ${esc.id}</b> posted to #8-mio-success-questions by ${esc_(who(esc.initiator))}. Status: ${esc_(s.label)}.</p>`);
-    parts.push(`<p><b>Customer request:</b> ${esc_(p.request)}</p><p><b>Review requested:</b> ${esc_(p.review)}</p>`);
-  } else if (kind === "updated") {
-    parts.push(`<p><b>Success escalation ${esc.id} updated</b> by ${esc_(who(decision.actor))}: ${esc_(decision.comment)}</p>`);
-  } else {
-    // the line without its Slack link (the link gets its own line below, once)
-    const line = unSlack(decisionLine(decision).replace(/<(https?:[^|>]+)\|([^>]+)>/g, "$2")).replace(/@([A-Z0-9]{6,})/g, (m, id) => who(id));
-    parts.push(`<p><b>Success decision on escalation ${esc.id}:</b> ${esc_(STATUS[decision.status_to] ? STATUS[decision.status_to].label : decision.status_to)}.</p><p>${esc_(line)}</p>`);
-    if (decision.refund_link) parts.push(`<p><a href="${esc_(decision.refund_link)}">Refund here: ${esc_(decision.charge_ref)}</a></p>`);
-  }
-  if (link) parts.push(`<p><a href="${esc_(link)}">Open the escalation in Slack</a></p>`);
-  parts.push("<p><i>Internal: never share spend or approval details with the customer.</i></p>");
-  return parts.join("");
+  const { title, entries } = noteContent(kind, esc, decision);
+  const val = (e) => (e.user ? esc_(who(e.user)) : e.url ? `<a href="${esc_(e.url)}">${esc_(e.text)}</a>` : esc_(e.text));
+  return [
+    `<p><b>${esc_(title)}</b></p>`,
+    ...entries.map((e) => `<p><b>${esc_(e.label)}:</b> ${e.bold ? `<b>${val(e)}</b>` : val(e)}${e.after ? esc_(e.after) : ""}</p>`),
+    ...(link ? [`<p><a href="${esc_(link)}">Open the escalation in Slack</a></p>`] : []),
+    `<p><i>${INTERNAL}</i></p>`,
+  ].join("");
+}
+// The same note as Slack text, for a test escalation (shown in the thread instead of written to HubSpot): one quote,
+// names rather than mentions so nobody is pinged.
+function noteSlack(kind, esc, { decision = null, names = {}, permalink = null } = {}) {
+  const link = permalink || esc.permalink;
+  const { title, entries } = noteContent(kind, esc, decision);
+  const lines = [`*${esc_(title)}*`, ...entries.map((e) => entrySlack(e, (id) => names[id] || id)), ...(link ? [`<${link}|Open the escalation in Slack>`] : []), `_${INTERNAL}_`];
+  return `📝 *HubSpot note* _(test: not written to ticket ${esc.ticket_id})_\n${lines.map((l) => `> ${l}`).join("\n")}`;
 }
 
-module.exports = { fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, approvedReply, paymentRows, noteHtml, etTime, clip };
+module.exports = { fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, noteHtml, noteSlack, etTime, clip };
