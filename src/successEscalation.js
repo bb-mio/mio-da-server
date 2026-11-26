@@ -309,6 +309,9 @@ function register(app, { hubspot, log = () => {} } = {}) {
     });
   }
 
+  // "Open in HubSpot" is a link button; Slack still sends the click, and an unanswered one shows a warning.
+  app.action("succ_open_hubspot", async ({ ack }) => { await ack(); });
+
   app.view("succ_decision", async ({ ack, body, view, client }) => {
     const m = JSON.parse(view.private_metadata || "{}");
     const user = body.user.id;

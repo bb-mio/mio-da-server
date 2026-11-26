@@ -27,12 +27,19 @@ function cbMissing(cb) {
 }
 // Every payment we know of, newest first: membership.io plan invoices (Chargebee), Creator Lab and other
 // Membership.io Stripe sales, TME and North Results.
+// The product's name, with its line when the name doesn't already say it: "Creator Lab - The AI Hook Lab",
+// "V3 - Grow v1", "TME - TME+ annual".
+const LINE = { creator_lab: "Creator Lab", v3: "V3" };
+function productName(what, line) {
+  if (!what) return line ? `${line} purchase` : "purchase";
+  return line && !what.toLowerCase().includes(line.toLowerCase()) ? `${line} - ${what}` : what;
+}
 function paymentRows(f) {
   const rows = [];
   const cb = f.chargebee;
-  if (cb && cb.ok && !cb.notFound) for (const i of cb.invoices || []) rows.push({ date: i.date, amount: i.amount, currency: i.currency, what: "membership.io plan", refunded: i.refunded || 0, link: i.link || null });
-  if (f.mio && f.mio.ok) for (const p of f.mio.payments) rows.push({ date: p.date, amount: p.amount, currency: p.currency, what: p.what || "Membership.io purchase", refunded: p.refunded || 0, disputed: p.disputed, link: p.link });
-  if (f.stripe && f.stripe.ok) for (const a of f.stripe.accounts) for (const p of a.payments || []) rows.push({ date: p.date, amount: p.amount, currency: p.currency, what: p.what ? `${a.label}: ${p.what}` : `${a.label} payment`, refunded: p.refunded || 0, link: p.link });
+  if (cb && cb.ok && !cb.notFound) for (const i of cb.invoices || []) rows.push({ date: i.date, amount: i.amount, currency: i.currency, what: i.what || "membership.io plan", refunded: i.refunded || 0, link: i.link || null });
+  if (f.mio && f.mio.ok) for (const p of f.mio.payments) rows.push({ date: p.date, amount: p.amount, currency: p.currency, what: productName(p.what, LINE[p.category]), refunded: p.refunded || 0, disputed: p.disputed, link: p.link });
+  if (f.stripe && f.stripe.ok) for (const a of f.stripe.accounts) for (const p of a.payments || []) rows.push({ date: p.date, amount: p.amount, currency: p.currency, what: productName(p.what, a.label), refunded: p.refunded || 0, link: p.link });
   return rows.sort((a, b) => (b.date || 0) - (a.date || 0));
 }
 const refundNote = (r) => (!r.refunded ? "" : r.refunded >= r.amount ? "refunded" : `${amt(r.refunded, r.currency)} refunded`);
@@ -194,16 +201,40 @@ function paymentSections(rows) {
   if (rows.length > shown.length) out.push(context(`and ${rows.length - shown.length} older payment${rows.length - shown.length === 1 ? "" : "s"}`));
   return out;
 }
-// The facts part of the card, shared by the post and the preview.
-function summaryBlocks(esc) {
+// The purchase history as a Slack table (Brandon, 2026-11-26: "a Table (non-monospace, use Slack tables) listing
+// purchase/subscription history ... Product, Spend, Purchased ... Use strikeout for refunds across the row").
+// Slack sizes the columns itself (no width setting) and keeps them side by side at any width, unlike section
+// fields, which stack in a narrow thread view. Tables work in messages only, not modals (the preview keeps
+// paymentSections).
+const SHOWN_ROWS = 12;
+function cell(text, { link = null, bold = false, strike = false } = {}) {
+  const el = link ? { type: "link", text: String(text), url: link } : { type: "text", text: String(text) };
+  if (bold || strike) el.style = { ...(bold ? { bold: true } : {}), ...(strike ? { strike: true } : {}) };
+  return { type: "rich_text", elements: [{ type: "rich_text_section", elements: [el] }] };
+}
+function historyTable(rows) {
+  const shown = rows.slice(0, SHOWN_ROWS);
+  if (!shown.length) return [context("No purchases found in Chargebee or Stripe.")];
+  const body = shown.map((r) => {
+    const gone = Boolean(r.refunded) && r.refunded >= r.amount;
+    const spend = `${amt(r.amount, r.currency)}${!gone && r.refunded ? ` (${amt(r.refunded, r.currency)} refunded)` : ""}${r.disputed ? " ⚠️ disputed" : ""}`;
+    return [cell(r.what, { link: r.link, strike: gone }), cell(spend, { strike: gone }), cell(fmtDate(r.date) || "", { strike: gone })];
+  });
+  const out = [{ type: "table", column_settings: [{ is_wrapped: true }, { align: "right" }, { align: "left" }], rows: [["Product", "Spend", "Purchased"].map((h) => cell(h, { bold: true })), ...body] }];
+  if (rows.length > shown.length) out.push(context(`and ${rows.length - shown.length} older purchase${rows.length - shown.length === 1 ? "" : "s"}`));
+  return out;
+}
+
+// The facts part of the card: the post shows the history as a table (with Open in HubSpot as a button); the
+// preview modal, where tables aren't allowed, shows it as two-column fields and links the ticket.
+function summaryBlocks(esc, { table = false } = {}) {
   const f = esc.facts, d = esc.draft || {}, b = billingParts(f);
   const facts = [
     field("Customer", [f.name || "_name not found_", f.email || "_email not found_"].join("\n")),
-    field("Ticket", `<${f.ticket.url}|Open in HubSpot>${f.ticket.stage ? `\n${f.ticket.stage}` : ""}`),
-    field("Total paid (after refunds)", [`*${b.totalValue}*`, b.totalParts, b.totalGaps].filter(Boolean).join("\n")),
+    field("Total spend", [`*${b.totalValue}*`, b.totalParts, b.totalGaps].filter(Boolean).join("\n")),
     field("Membership.io plan", b.plan),
-    ...(b.creatorLab != null ? [field("Creator Lab", b.creatorLab)] : []),
     field("TME+", b.tme),
+    ...(table ? [] : [field("Ticket", `<${f.ticket.url}|Open in HubSpot>${f.ticket.stage ? `\n${f.ticket.stage}` : ""}`)]),
   ];
   const extras = [
     b.products.length ? `*Other TME:* ${b.products.join(", ")}` : null,
@@ -218,8 +249,7 @@ function summaryBlocks(esc) {
     context(cap(d.issue || "request")),
     { type: "section", fields: facts },
     ...(extras.length ? [section(extras.join("\n"))] : []),
-    { type: "divider" },
-    ...paymentSections(b.rows),
+    ...(table ? historyTable(b.rows) : [{ type: "divider" }, ...paymentSections(b.rows)]),
   ];
 }
 
@@ -308,7 +338,7 @@ function approvedReply(esc, d) {
 function postMessage(esc, decisions = []) {
   const p = templateParts(esc);
   const s = STATUS[esc.status] || { label: esc.status, emoji: "⚪" };
-  const blocks = [...summaryBlocks(esc), { type: "divider" },
+  const blocks = [...summaryBlocks(esc, { table: true }), { type: "divider" },
     section(`*Customer request*\n${p.request || "_Not provided_"}`),
     section(`*Reason*\n${p.reason || "_Not provided_"}`),
     section(`*Review requested*\n${p.review || "_Not provided_"}`)];
@@ -320,6 +350,7 @@ function postMessage(esc, decisions = []) {
   const btn = (text, action_id, style) => ({ type: "button", text: { type: "plain_text", text, emoji: true }, action_id, value: esc.id, ...(style ? { style } : {}) });
   const actions = [btn("Approve Refund", "succ_approve", "primary"), btn("Deny Refund", "succ_deny", "danger"), btn("Other", "succ_other")];
   if (esc.status === "more_info") actions.push(btn("↩️ Re-open review", "succ_reopen"));
+  actions.push({ type: "button", text: { type: "plain_text", text: "Open in HubSpot" }, action_id: "succ_open_hubspot", url: esc.facts.ticket.url });
   blocks.push({ type: "actions", block_id: "succ_actions", elements: actions });
   const text = `${esc.test ? "🧪 *Test* (your DM only; nothing is written to HubSpot). " : ""}Hi Karleigh and Success Team, escalating ${p.name}'s ${p.issue} for review.`;
   return { text, attachments: [{ color: STATUS_COLOR[esc.status] || "#9CA3AF", fallback: `Success escalation | ${p.name} | ${p.issue}`, blocks }] };
@@ -405,7 +436,7 @@ function readDecision(kind, values, esc) {
         const label = (STRIPE_ACCOUNTS[acct] || { label: acct }).label;
         const list = acct === "mio" ? (esc.facts.mio && esc.facts.mio.payments) : (((esc.facts.stripe && esc.facts.stripe.accounts) || []).find((a) => a.key === acct) || {}).payments;
         const p = (list || []).find((x) => x.id === id);
-        const what = p && p.what ? (acct === "mio" ? p.what : `${label}: ${p.what}`) : `${label} payment`;
+        const what = acct === "mio" ? productName(p && p.what, LINE[p && p.category]) : productName(p && p.what, label);
         base = `${what}${p && p.date ? `, ${fmtDate(p.date)}` : ""}${leftOf(p)} (Stripe)`;
         d.refund_link = stripePaymentLink(acct, id);
       } else {

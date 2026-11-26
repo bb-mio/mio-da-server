@@ -43,6 +43,16 @@ function couponLabel(k, id) {
   return `coupon "${k.name}" (${off}, ${couponTerm(k)})`;
 }
 
+// What an invoice was for, as Chargebee names it: the plan line ("Grow Offer Plan (Monthly)", the period from
+// the price id grow-notrl-USD-Monthly), else the first line ("Audience To Income Summit - All-Access Pass").
+function invoiceWhat(i) {
+  const lines = (i.lines || []).filter((l) => l.description);
+  const l = lines.find((x) => /plan/i.test(x.entityType)) || lines[0];
+  if (!l) return null;
+  const per = String(l.entityId || "").match(/(monthly|yearly|annual|quarterly|weekly)$/i);
+  return `${l.description}${per ? ` (${per[1][0].toUpperCase()}${per[1].slice(1).toLowerCase()})` : ""}${lines.length > 1 ? ` + ${lines.length - 1} more` : ""}`;
+}
+
 // ---- Chargebee (PRD 5.3) ----
 function chargebeeFacts(snap) {
   const subs = [...(snap.subscriptions || [])].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
@@ -137,7 +147,7 @@ function chargebeeFacts(snap) {
     // Chargebee page, where a membership.io refund is issued.
     invoices: charged.slice().sort((a, b) => when(b) - when(a)).slice(0, 10).map((i) => {
       const r = refundedOn[i.id] || 0;
-      return { id: i.id, amount: i.paid, currency: i.currency, date: when(i), refunded: r, refundable: round2(Math.max(0, i.paid - r)), link: chargebeeInvoiceLink(i.id) };
+      return { id: i.id, amount: i.paid, currency: i.currency, date: when(i), refunded: r, refundable: round2(Math.max(0, i.paid - r)), what: invoiceWhat(i), link: chargebeeInvoiceLink(i.id) };
     }),
     errors: snap.errors || [],
   };
