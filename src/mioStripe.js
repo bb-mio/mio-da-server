@@ -38,6 +38,17 @@ const isEmail = (s) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s);
 const day = (unix) => (unix ? new Date(unix * 1000).toISOString().slice(0, 10) : "?");
 const usd = (cents, cur = "usd") => `${String(cur).toLowerCase() === "usd" ? "$" : ""}${(Number(cents || 0) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${String(cur).toLowerCase() === "usd" ? "" : ` ${String(cur).toUpperCase()}`}`;
 
+// A charge with no description or checkout line items, named from its metadata: Creator Lab upsells carry only
+// sku "bundle_upgrade" (Brandon, 2026-11-26: "The first payment says 'payment', the metadata in stripe says its a
+// bundle upgrade for the Creator Lab"). "bundle_upgrade" → "Bundle upgrade".
+const META_NAME = ["product_name", "productName", "product", "item_name", "item", "offer", "plan", "sku"];
+function metaName(meta) {
+  for (const k of META_NAME) {
+    const v = meta && typeof meta[k] === "string" ? meta[k].trim() : "";
+    if (v && !/^(prod|price|plan|sku)_[A-Za-z0-9]{6,}$/.test(v)) { const t = v.replace(/[_-]+/g, " ").trim(); return t.charAt(0).toUpperCase() + t.slice(1); }
+  }
+  return null;
+}
 const isChargebee = (c) => Boolean(c && (c.application || /chargebee/i.test(c.description || "") || (c.metadata && c.metadata.customer_id && c.metadata.source)));
 const categoryOf = (names) => (names.some((n) => V3.test(n)) ? "v3" : names.some((n) => CL.test(n)) ? "creator_lab" : "other");
 
@@ -111,11 +122,12 @@ async function facts(emailsIn, { get = makeGet(), customerIds = [], detail = fal
       const cb = isChargebee(ch);
       const sess = ch.payment_intent ? byPi.get(ch.payment_intent) : null;
       const subCats = [...new Set(out.subscriptions.filter((s) => s.customer === c.id).map((s) => s.category))];
-      const category = cb ? null : sess ? sess.category : ch.description && categoryOf([ch.description]) !== "other" ? categoryOf([ch.description]) : subCats.length === 1 ? subCats[0] : "other";
+      const named = ch.description || metaName(ch.metadata);
+      const category = cb ? null : sess ? sess.category : named && categoryOf([named]) !== "other" ? categoryOf([named]) : subCats.length === 1 ? subCats[0] : "other";
       const rec = {
         id: ch.id, pi: ch.payment_intent || null, customer: c.id, created: ch.created, amount: ch.amount, currency: ch.currency || "usd", status: ch.status,
         refunded: ch.amount_refunded || 0, fullyRefunded: Boolean(ch.refunded), disputed: Boolean(ch.disputed), source: cb ? "chargebee" : "direct", category,
-        what: cb ? "membership.io plan payment (Chargebee)" : sess ? sess.items.join(" + ") : ch.description || "payment",
+        what: cb ? "membership.io plan payment (Chargebee)" : sess ? sess.items.join(" + ") : named || "payment",
         chargebeeCustomer: cb ? (ch.metadata && ch.metadata.customer_id) || cbId : null,
         failure: ch.status === "failed" ? { code: ch.failure_code || null, reason: (ch.outcome && ch.outcome.reason) || null, network: (ch.outcome && ch.outcome.network_status) || null, message: (ch.outcome && ch.outcome.seller_message) || ch.failure_message || null } : null,
         link: link.payment(ch.payment_intent || ch.id),
@@ -228,4 +240,4 @@ async function cli(argv) {
 }
 if (require.main === module) cli(process.argv.slice(2)).catch((e) => { console.error("FAILED", e.message); process.exit(1); });
 
-module.exports = { facts, report, timeline, valueParts, subLine, makeGet, isChargebee, categoryOf, link, ACCT, OUT_OF_TIME };
+module.exports = { facts, report, timeline, valueParts, subLine, makeGet, isChargebee, categoryOf, metaName, link, ACCT, OUT_OF_TIME };

@@ -75,6 +75,16 @@ test("Chargebee facts: refunds come off the lifetime net, a recurring coupon mak
   assert.doesNotMatch(f.renewal, /plan price/);
 });
 
+test("coupon status: one-time expires when used; limited ends at its term (or its last use if removed); forever lasts while subscribed", () => {
+  const bf = sf.chargebeeFacts({ customers: [{ id: "c1" }], subscriptions: [{ id: "s1", customerId: "c1", status: "active", currency: "USD", planItemPriceId: "p", billingPeriod: 1, billingPeriodUnit: "year", addons: [], coupons: [{ id: "BF40", appliedCount: 1 }, { id: "LOYAL", appliedCount: 3 }, { id: "SIX", appliedCount: 2, applyTill: day("2099-01-01T00:00:00Z") }], nextBillingAt: day("2099-11-28T15:00:00Z"), dues: 0 }],
+    invoices: [inv("1001", "2025-11-28T12:00:00Z", 294, { coupon: "BF40", off: 196 })], credits: [], errors: [],
+    coupons: { BF40: { id: "BF40", name: "Black Friday 2025 | 40% Off Start", durationType: "one_time", discountType: "percentage", percent: 40 }, LOYAL: { id: "LOYAL", name: "Loyalty", durationType: "forever", discountType: "percentage", percent: 10 }, SIX: { id: "SIX", name: "Six months", durationType: "limited_period", durationMonths: 6, discountType: "percentage", percent: 50 } }, itemPrices: {} });
+  const by = Object.fromEntries(bf.coupons.map((c) => [c.id, [c.status, c.until]]));
+  assert.deepStrictEqual(by, { BF40: ["Expired", day("2025-11-28T12:00:00Z")], LOYAL: ["Active", null], SIX: ["Active", day("2099-01-01T00:00:00Z")] });
+  const dca = sf.chargebeeFacts(DCA).coupons[0];
+  assert.deepStrictEqual([dca.status, sf.fmtDate(dca.until)], ["Expired", "Oct 4, 2026"]);
+});
+
 test("Stripe facts: TME+ status from TME Stripe subscriptions only; incomplete lookups are Unverified; possible matches not counted", () => {
   const base = { accounts: [{ key: "tme", label: "TME", customers: 2, paid: 8095, charges: 12, lastAt: Date.parse("2026-10-01T15:00:00Z") }, { key: "nr", label: "North Results", customers: 1, paid: 997, charges: 1 }], subscriptions: [], possible: [], shared: [], linked: [], partial: [], errors: [] };
   let s = sf.stripeFacts({ stripe: { ...base, subscriptions: [{ account: "TME", product: "The Membership Experience Plus", status: "active", since: Date.parse("2024-02-01T15:00:00Z") }, { account: "TME", product: "Connect Mastermind", status: "canceled", endedAt: Date.parse("2025-01-01T15:00:00Z") }] } });
@@ -328,15 +338,19 @@ test("gatherFacts: the Membership.io Stripe lookup is a source, and an outage is
     ["*👤 Customer*\nYvette Erger\ny@example.com", "*💰 Total spend*\n*$146*"],
     [`${PLAN_LABEL}\nGrow Offer Plan, $119/month, cancels Dec 4, 2026`, `${TME_LABEL}\nNo`],
   ], "two rows, each its own section so Slack spaces them apart; workspace emoji for the plan and TME+");
-  const small = blocks.find((b) => b.type === "context" && /^🏷️/.test(b.elements[0].text)).elements[0].text.split("\n");
-  assert.deepStrictEqual(small, [
-    '🏷️ "DCA Exclusive | 12 Months of Grow" 100% off, recurring for 12 months, used Jun 4, 2026 to Oct 4, 2026',
-    `⚠️ Failed payment: Nov 3, 2026 · $27 · <${MIO_LINK("payments/pi_f")}|AI Creator Lab Monthly> · insufficient funds`,
-  ], "coupons and warnings only; no spend breakdown on the card");
+  const small = blocks.find((b) => b.type === "context" && /^⚠️/.test(b.elements[0].text)).elements[0].text.split("\n");
+  assert.deepStrictEqual(small, [`⚠️ Failed payment: Nov 3, 2026 · $27 · <${MIO_LINK("payments/pi_f")}|AI Creator Lab Monthly> · insufficient funds`], "warnings only; coupons have their own table");
   assert.ok(t.includes("👇 Click *Show more* below for the purchase history, the customer's own words and the Approve / Deny buttons."));
   const at = (pred) => blocks.findIndex(pred);
-  const cta = at((b) => b.type === "context" && /Show more/.test(b.elements[0].text)), coupons = at((b) => b.type === "context" && /^🏷️/.test(b.elements[0].text));
-  assert.deepStrictEqual([cta, coupons > at((b) => b.type === "table")], [3 + 1, true], "only the fields and the Show more prompt above the fold; coupons and warnings after the table");
+  const tables = blocks.map((b, i) => (b.type === "table" ? i : -1)).filter((i) => i >= 0);
+  const cta = at((b) => b.type === "context" && /Show more/.test(b.elements[0].text)), warn = at((b) => b.type === "context" && /^⚠️/.test(b.elements[0].text));
+  assert.deepStrictEqual([cta, tables.length, warn > tables[1]], [3 + 1, 2, true], "only the fields and the Show more prompt above the fold; purchases, then coupons, then warnings");
+  const cellText = (c) => c.elements[0].elements[0].text;
+  assert.deepStrictEqual(blocks[tables[1]].rows.map((r) => r.map(cellText)), [
+    ["Coupon", "Discount", "Status", "Ends / ended"],
+    ["DCA Exclusive | 12 Months of Grow", "100% off, recurring for 12 months", "Expired", "Oct 4, 2026"],
+  ], "a separate coupons table: removed from the subscription before its 12 months were up, so it ended at its last use");
+  assert.ok(texts(blocks).includes("*🏷️ Coupons applied*"));
   assert.ok(t.includes("*🧾 Purchase history*"));
   const tbl = blocks.find((b) => b.type === "table");
   const read = (c) => { const e = c.elements[0].elements[0]; return [e.text, e.url || null, Boolean(e.style && e.style.strike), Boolean(e.style && e.style.bold)]; };
@@ -455,8 +469,7 @@ test("post: a status-colored card, values first, a history table, no ids in the 
   const facts = blocks.filter((b) => b.fields).map((b) => b.fields.map((x) => x.text));
   assert.deepStrictEqual(facts, [["*👤 Customer*\nYvette Erger\ny@example.com", "*💰 Total spend*\n*$119*"], [`${PLAN_LABEL}\nGrow Offer Plan, $119/month, cancels Dec 4, 2026`, `${TME_LABEL}\nNo`]], "two rows of label / value fields");
   assert.ok(!JSON.stringify(msg).includes("Membership.io plan"), "Membership.io in the label can't be auto-linked by Slack");
-  assert.equal(blocks.filter((b) => b.type === "table").length, 1, "the purchase history is one Slack table");
-  assert.ok(t.includes('🏷️ "DCA Exclusive | 12 Months of Grow" 100% off, recurring for 12 months, used Jun 4, 2026 to Oct 4, 2026'));
+  assert.equal(blocks.filter((b) => b.type === "table").length, 2, "purchase history and coupons applied");
   for (const s of ["*💬 Customer request*\nThe customer asks for a refund of $119.", "*🔎 Reason*\nCoupon ended.", "*✅ Review requested*\nRefund the $119 charge from Nov 4?"]) assert.ok(t.includes(s), s);
   // the Reason's quote lines render as Slack quotes; customer text can't ping or link
   const q = sd.postMessage({ ...esc, draft: { ...esc.draft, reason: "The coupon ended.\n\n> \"<!channel> I was charged & want a refund\"\n\nOpen question: was it renewed?" } }, []);

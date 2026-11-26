@@ -86,12 +86,14 @@ function billingParts(f) {
   const total = `*${totalValue}*${totalParts ? ` (${totalParts.replace(/ · /g, ", ")})` : ""}${totalGaps ? ` · ${totalGaps}` : ""}`;
   const creatorLab = !mio ? null : !mio.ok ? "_Unknown (Stripe lookup unavailable)_" : !mio.creatorLab ? "No" : mio.creatorLab.link ? `<${mio.creatorLab.link}|${mio.creatorLab.short}>` : mio.creatorLab.short;
   const tme = !st ? "_Unknown_" : !st.ok ? "_Unknown (lookup unavailable)_" : TME_STATUS[st.tme.status] || st.tme.status;
-  const coupons = miss ? [] : cb.coupons.map((c) => c.short || c.line);
+  const couponText = (c) => `${c.short || c.line}${c.status === "Active" ? `; active${c.until ? ` until ${fmtDate(c.until)}` : ""}` : c.status === "Expired" ? `; expired${c.until ? ` ${fmtDate(c.until)}` : ""}` : ""}`;
+  const coupons = miss ? [] : cb.coupons.map(couponText);
+  const couponRows = miss ? [] : cb.coupons;
   const failed = mio && mio.ok ? mio.failed.map((x) => `${fmtDate(x.date)} · ${amt(x.amount, x.currency)} · ${x.link ? `<${x.link}|${x.what}>` : x.what} · ${x.reason}`) : [];
   let disputes = mio && mio.ok ? mio.disputes.map((x) => `${amt(x.amount, x.currency)} · <${x.link}|${x.reason}> · ${x.status}${x.dueBy ? ` · evidence due ${fmtDate(x.dueBy)}` : ""}`) : [];
   if (!disputes.length && mio && mio.ok && mio.disputedCharges) disputes = [`${mio.disputedCharges} disputed payment${mio.disputedCharges === 1 ? "" : "s"}, see the payment in Stripe`];
   const rows = paymentRows(f);
-  return { plan, total, totalValue, totalParts, totalGaps, creatorLab, tme, coupons, failed, disputes, rows, dups: duplicates(rows), products: st && st.ok ? st.products : [], addons: cb && cb.addons ? cb.addons : [], dues: cb && cb.dues ? cb.dues : null };
+  return { plan, total, totalValue, totalParts, totalGaps, creatorLab, tme, coupons, couponRows, failed, disputes, rows, dups: duplicates(rows), products: st && st.ok ? st.products : [], addons: cb && cb.addons ? cb.addons : [], dues: cb && cb.dues ? cb.dues : null };
 }
 // Plain text for the model: no Slack links, bold or italics. An underscore inside a word stays; only italic
 // markers at a word's edge go.
@@ -278,6 +280,13 @@ function historyTable(rows, total) {
   return out;
 }
 
+// The coupons applied, as their own table under the purchase history: Coupon | Discount | Status | Ends / ended.
+function couponTable(list) {
+  if (!list.length) return [];
+  const rows = list.map((c) => [cell(c.name), cell(`${c.off}, ${c.term}`), cell(c.status === "Active" ? "🟢 Active" : c.status), cell(c.until ? fmtDate(c.until) : c.status === "Active" ? "while subscribed" : "")]);
+  return [section("*🏷️ Coupons applied*"), { type: "table", column_settings: [{ is_wrapped: true }, { is_wrapped: true }], rows: [["Coupon", "Discount", "Status", "Ends / ended"].map((h) => cell(h, { bold: true })), ...rows] }];
+}
+
 // The facts part of the card: the post shows the history as a table (with Open in HubSpot as a button); the
 // preview modal, where tables aren't allowed, shows it as two-column fields and links the ticket.
 // Brandon, 2026-11-26: "A bit text heavy for the customer information. Add a CTA to click 'Show More' ... Add
@@ -297,7 +306,7 @@ function summaryBlocks(esc, { table = false } = {}) {
     ...(table ? [] : [[field("🎫 Ticket", `<${f.ticket.url}|Open in HubSpot>${f.ticket.stage ? `\n${f.ticket.stage}` : ""}`)]]),
   ];
   const small = [
-    ...b.coupons.map((c) => `🏷️ ${c}`),
+    ...(table ? [] : b.coupons.map((c) => `🏷️ ${c}`)),
     ...b.failed.map((x) => `⚠️ Failed payment: ${x}`),
     ...b.disputes.map((x) => `⚠️ Dispute: ${x}`),
     b.dues ? `⚠️ Outstanding: ${b.dues}` : null,
@@ -310,7 +319,7 @@ function summaryBlocks(esc, { table = false } = {}) {
     ...rows.map((r) => ({ type: "section", fields: r })),
     // Coupons, failed payments, disputes and the like sit under the purchase history, below Slack's fold: above it
     // they pushed the Show more prompt out of sight (Brandon, 2026-11-26).
-    ...(table ? [context(SHOW_MORE), { type: "divider" }, section("*🧾 Purchase history*"), ...historyTable(b.rows, { value: b.totalValue, gaps: b.totalGaps })] : [{ type: "divider" }, ...paymentSections(b.rows, { value: b.totalValue, gaps: b.totalGaps })]),
+    ...(table ? [context(SHOW_MORE), { type: "divider" }, section("*🧾 Purchase history*"), ...historyTable(b.rows, { value: b.totalValue, gaps: b.totalGaps }), ...couponTable(b.couponRows)] : [{ type: "divider" }, ...paymentSections(b.rows, { value: b.totalValue, gaps: b.totalGaps })]),
     ...(small.length ? [context(small.join("\n"))] : []),
   ];
 }

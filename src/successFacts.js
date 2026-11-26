@@ -107,12 +107,37 @@ function chargebeeFacts(snap) {
     if (!u.last || i.date > u.last) u.last = i.date;
   }
   for (const s of subs) for (const c of s.coupons) if (!couponUse[c.id]) couponUse[c.id] = { id: c.id, invoices: 0, first: null, last: null, total: 0, onSubscription: true };
+  // Each coupon's status (Brandon, 2026-11-26: "Separate table for coupons applied, with status (active, expired),
+  // when the coupon expired"): one-time = expired the day it was used; limited = active while it still applies to a
+  // live subscription, else expired at its end (apply_till, or first use + its months; the last use if it was
+  // removed early); forever = active while the subscription is live.
+  const nowS = Math.floor(Date.now() / 1000);
+  const addMonths = (unix, n) => { const d = new Date(unix * 1000); d.setUTCMonth(d.getUTCMonth() + Number(n)); return Math.floor(d.getTime() / 1000); };
+  const couponStatus = (u, k) => {
+    const live = subs.find((x) => LIVE.includes(x.status) && x.coupons.some((c) => c.id === u.id));
+    const sc = live && live.coupons.find((c) => c.id === u.id);
+    const dt = k && !k.error ? k.durationType : null;
+    if (dt === "one_time") return u.invoices ? { status: "Expired", until: u.first } : { status: live ? "Active" : "Expired", until: null };
+    if (dt === "limited_period") {
+      const end = (sc && sc.applyTill) || (u.first && k.durationMonths ? addMonths(u.first, k.durationMonths) : null);
+      const left = !sc || !k.durationMonths || sc.appliedCount < k.durationMonths;
+      const active = Boolean(sc) && left && (!end || end > nowS);
+      return { status: active ? "Active" : "Expired", until: active ? end : end && end <= nowS ? end : u.last };
+    }
+    if (dt === "forever") {
+      if (live) return { status: "Active", until: null };
+      const had = subs.find((x) => x.coupons.some((c) => c.id === u.id));
+      return { status: "Expired", until: (had && (had.cancelledAt || had.currentTermEnd)) || u.last };
+    }
+    return { status: "Unknown", until: null };
+  };
   const coupons = Object.values(couponUse).map((u) => {
     const k = coupon(u.id);
     const where = u.invoices ? `applied on ${u.invoices} invoice${u.invoices === 1 ? "" : "s"} (${fmtDate(u.first)}${u.first !== u.last ? ` to ${fmtDate(u.last)}` : ""}), ${money(u.total)} off in total` : "on the subscription, not applied to an invoice yet";
     const off = !k || k.error ? "details unavailable" : k.discountType === "percentage" && k.percent != null ? `${k.percent}% off` : k.amount != null ? `${amt(k.amount)} off` : "discount";
     const short = `"${(k && k.name) || u.id}" ${off}, ${couponTerm(k)}${u.invoices ? `, used ${fmtDate(u.first)}${u.first !== u.last ? ` to ${fmtDate(u.last)}` : ""}` : ", not used yet"}`;
-    return { id: u.id, oneTime: !!(k && k.durationType === "one_time"), term: couponTerm(k), line: `${couponLabel(k, u.id)}: ${where}`, short };
+    const st = couponStatus(u, k);
+    return { id: u.id, name: (k && k.name) || u.id, off, oneTime: !!(k && k.durationType === "one_time"), term: couponTerm(k), line: `${couponLabel(k, u.id)}: ${where}`, short, status: st.status, until: st.until };
   });
 
   // History, newest first, consecutive look-alike invoices grouped ("Jun 4 to Oct 4: 5 invoices, $0.00 each").
