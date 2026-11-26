@@ -9,6 +9,8 @@ const sd = require("./successDraft");
 const se = require("./successEscalation");
 
 const day = (iso) => Math.floor(Date.parse(iso) / 1000);
+// The card's labels: workspace emoji, and a word joiner so Slack doesn't link "Membership.io".
+const PLAN_LABEL = "*:mio: Membership⁠.io plan*", TME_LABEL = "*:white-tme-logo: TME+*";
 // Every text a set of blocks shows (sections, fields, context, header, buttons).
 const texts = (blocks) => blocks.flatMap((b) => [b.text && b.text.text, ...(b.fields || []).map((x) => x.text), ...(b.elements || []).map((e) => (e.text && typeof e.text === "object" ? e.text.text : e.text))]).filter((t) => typeof t === "string");
 const inv = (id, iso, paid, { total = paid, status = "paid", coupon = null, off = 0, sub = "s1" } = {}) => ({
@@ -119,7 +121,7 @@ test("gatherFacts: two Chargebee customers on one email need confirmation; an ou
   assert.equal(f.chargebee.ok, false);
   assert.ok(f.warnings.some((w) => /Chargebee unavailable \(503\)/.test(w)));
   const t = texts(sd.summaryBlocks({ facts: f, draft: { issue: "refund request" } }));
-  assert.ok(t.includes("*📦 Membership.io plan*\n_Unknown (Chargebee unavailable)_"));
+  assert.ok(t.includes(`${PLAN_LABEL}\n_Unknown (Chargebee unavailable)_`));
   assert.ok(t.includes("*💰 Total spend*\n*$0*\n_incomplete: couldn't fully check membership.io_"), "an outage is named, never counted as $0 paid");
   f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot({ getTicketEmails: async () => [] }), cb: fakeCb(), assess: fakeAssess() });
   assert.ok(f.warnings.some((w) => /Couldn't retrieve the conversation/.test(w)));
@@ -273,13 +275,15 @@ test("gatherFacts: the Membership.io Stripe lookup is a source, and an outage is
   // The post: the high-level fields, then the purchase history as a Slack table.
   const blocks = sd.summaryBlocks({ facts: f, draft: { issue: "refund request" } }, { table: true });
   const t = texts(blocks);
-  assert.deepStrictEqual(blocks.find((b) => b.fields).fields.map((x) => x.text), ["*👤 Customer*\nYvette Erger\ny@example.com", "*💰 Total spend*\n*$146*", "*📦 Membership.io plan*\nGrow Offer Plan, $119/month, cancels Dec 4, 2026", "*⭐ TME+*\nNo"], "name, email, total spend, plan and TME+ at the top, light");
-  const small = blocks.find((b) => b.type === "context" && /^💳/.test(b.elements[0].text)).elements[0].text.split("\n");
+  assert.deepStrictEqual(blocks.filter((b) => b.fields).map((b) => b.fields.map((x) => x.text)), [
+    ["*👤 Customer*\nYvette Erger\ny@example.com", "*💰 Total spend*\n*$146*"],
+    [`${PLAN_LABEL}\nGrow Offer Plan, $119/month, cancels Dec 4, 2026`, `${TME_LABEL}\nNo`],
+  ], "two rows, each its own section so Slack spaces them apart; workspace emoji for the plan and TME+");
+  const small = blocks.find((b) => b.type === "context" && /^🏷️/.test(b.elements[0].text)).elements[0].text.split("\n");
   assert.deepStrictEqual(small, [
-    "💳 membership.io $119 · Creator Lab $27",
     '🏷️ "DCA Exclusive | 12 Months of Grow" 100% off, recurring for 12 months, used Jun 4, 2026 to Oct 4, 2026',
     `⚠️ Failed payment: Nov 3, 2026 · $27 · <${MIO_LINK("payments/pi_f")}|AI Creator Lab Monthly> · insufficient funds`,
-  ], "the breakdown, coupons and warnings in one small context block");
+  ], "coupons and warnings only; no spend breakdown on the card");
   assert.ok(t.includes("👇 Click *Show more* below for the purchase history, the customer's own words and the Approve / Deny buttons."));
   assert.ok(t.includes("*🧾 Purchase history*"));
   const tbl = blocks.find((b) => b.type === "table");
@@ -316,7 +320,7 @@ test("a duplicate charge (same product, amount and day) is stated by code, on th
   const f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), mio: async () => raw });
   const dup = "2 × $297 AI Creator Lab on Aug 20, 2026 (1 refunded)";
   assert.match(sd.plainLines(f).join("\n"), new RegExp(`Possible duplicate charges \\(same product, amount and day, each a separate charge\\): ${dup.replace(/[$()×]/g, "\\$&")}`));
-  assert.ok(texts(sd.summaryBlocks({ facts: f, draft: {} }, { table: true })).some((x) => x.includes(`⚠️ Possible duplicate: ${dup}`)));
+  assert.ok(!texts(sd.summaryBlocks({ facts: f, draft: {} }, { table: true })).some((x) => x.includes("Possible duplicate")), "on the card the table shows it; the note goes to the model only");
   const noDup = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), mio: async () => MIO_RAW });
   assert.doesNotMatch(sd.plainLines(noDup).join("\n"), /Possible duplicate/);
 });
@@ -387,8 +391,9 @@ test("post: a status-colored card, values first, a history table, no ids in the 
   assert.equal(blocks[0].type, "header");
   assert.equal(blocks[0].text.text, "🚨 Success Escalation | Yvette Erger");
   assert.equal(t[1], "Refund request after the first full-price month");
-  const facts = blocks.find((b) => b.fields && b.fields[0].text.startsWith("*👤 Customer*")).fields.map((x) => x.text);
-  assert.deepStrictEqual(facts, ["*👤 Customer*\nYvette Erger\ny@example.com", "*💰 Total spend*\n*$119*", "*📦 Membership.io plan*\nGrow Offer Plan, $119/month, cancels Dec 4, 2026", "*⭐ TME+*\nNo"], "two-column label / value fields");
+  const facts = blocks.filter((b) => b.fields).map((b) => b.fields.map((x) => x.text));
+  assert.deepStrictEqual(facts, [["*👤 Customer*\nYvette Erger\ny@example.com", "*💰 Total spend*\n*$119*"], [`${PLAN_LABEL}\nGrow Offer Plan, $119/month, cancels Dec 4, 2026`, `${TME_LABEL}\nNo`]], "two rows of label / value fields");
+  assert.ok(!JSON.stringify(msg).includes("Membership.io plan"), "Membership.io in the label can't be auto-linked by Slack");
   assert.equal(blocks.filter((b) => b.type === "table").length, 1, "the purchase history is one Slack table");
   assert.ok(t.includes('🏷️ "DCA Exclusive | 12 Months of Grow" 100% off, recurring for 12 months, used Jun 4, 2026 to Oct 4, 2026'));
   for (const s of ["*💬 Customer request*\nThe customer asks for a refund of $119.", "*🔎 Reason*\nCoupon ended.", "*✅ Review requested*\nRefund the $119 charge from Nov 4?"]) assert.ok(t.includes(s), s);

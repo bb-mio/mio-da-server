@@ -271,18 +271,19 @@ function historyTable(rows) {
 // more spacing and emojis." Four fields up top; the spend breakdown, coupons and warnings in one small grey line;
 // then a pointer to Slack's fold, which hides the rest of a long card.
 const SHOW_MORE = "👇 Click *Show more* below for the purchase history, the customer's own words and the Approve / Deny buttons.";
+// Brandon, 2026-11-26 (screenshot notes): the fields were "too tight" with "no gap" between rows, so each row is its
+// own section (Slack spaces blocks apart); ":white-tme-logo:" for TME+ and ":mio:" for the membership.io plan
+// (workspace emoji); the spend breakdown and the duplicate note were "not needed" on the card (the duplicate still
+// goes to the model). A word joiner keeps Slack from turning "Membership.io" into a link.
+const MIO_EMOJI = ":mio:", TME_EMOJI = ":white-tme-logo:", NOLINK_MIO = "Membership⁠.io";
 function summaryBlocks(esc, { table = false } = {}) {
   const f = esc.facts, d = esc.draft || {}, b = billingParts(f);
-  const facts = [
-    field("👤 Customer", [f.name || "_name not found_", f.email || "_email not found_"].join("\n")),
-    field("💰 Total spend", [`*${b.totalValue}*`, b.totalGaps].filter(Boolean).join("\n")),
-    field("📦 Membership.io plan", b.plan),
-    field("⭐ TME+", b.tme),
-    ...(table ? [] : [field("🎫 Ticket", `<${f.ticket.url}|Open in HubSpot>${f.ticket.stage ? `\n${f.ticket.stage}` : ""}`)]),
+  const rows = [
+    [field("👤 Customer", [f.name || "_name not found_", f.email || "_email not found_"].join("\n")), field("💰 Total spend", [`*${b.totalValue}*`, b.totalGaps].filter(Boolean).join("\n"))],
+    [field(`${MIO_EMOJI} ${NOLINK_MIO} plan`, b.plan), field(`${TME_EMOJI} TME+`, b.tme)],
+    ...(table ? [] : [[field("🎫 Ticket", `<${f.ticket.url}|Open in HubSpot>${f.ticket.stage ? `\n${f.ticket.stage}` : ""}`)]]),
   ];
   const small = [
-    b.totalParts && b.totalParts.includes(" · ") ? `💳 ${b.totalParts}` : null,
-    ...b.dups.map((x) => `⚠️ Possible duplicate: ${x}`),
     ...b.coupons.map((c) => `🏷️ ${c}`),
     ...b.failed.map((x) => `⚠️ Failed payment: ${x}`),
     ...b.disputes.map((x) => `⚠️ Dispute: ${x}`),
@@ -293,7 +294,7 @@ function summaryBlocks(esc, { table = false } = {}) {
   return [
     { type: "header", text: { type: "plain_text", text: clip(`🚨 Success Escalation | ${f.name || "Customer"}`, 150), emoji: true } },
     context(cap(d.issue || "request")),
-    { type: "section", fields: facts },
+    ...rows.map((r) => ({ type: "section", fields: r })),
     ...(small.length ? [context(small.join("\n"))] : []),
     ...(table ? [context(SHOW_MORE), { type: "divider" }, section("*🧾 Purchase history*"), ...historyTable(b.rows)] : [{ type: "divider" }, ...paymentSections(b.rows)]),
   ];
