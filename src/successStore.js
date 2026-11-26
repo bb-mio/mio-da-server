@@ -77,11 +77,6 @@ function openStore(file = DB_PATH()) {
     forTicket(ticketId, test = false) {
       return row(db.prepare("SELECT * FROM escalations WHERE ticket_id = ? AND test = ? AND superseded_by IS NULL ORDER BY created_at DESC LIMIT 1").get(String(ticketId), test ? 1 : 0));
     },
-    // Earlier escalations for the same customer (shown in the verification notes).
-    byEmail(email, test = false) {
-      if (!email) return [];
-      return db.prepare("SELECT id, ticket_id, status, permalink, created_at FROM escalations WHERE customer_email = ? AND test = ? AND message_ts IS NOT NULL ORDER BY created_at DESC LIMIT 5").all(String(email).toLowerCase(), test ? 1 : 0);
-    },
     // A record whose Slack post failed: drop it so the next click isn't treated as a duplicate.
     remove(id) { db.prepare("DELETE FROM escalations WHERE id = ? AND message_ts IS NULL").run(id); },
     setFields(id, fields) {

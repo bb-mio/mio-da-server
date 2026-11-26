@@ -293,12 +293,13 @@ test("gatherFacts: the Membership.io Stripe lookup is a source, and an outage is
     [["membership.io plan", sf.chargebeeInvoiceLink("105041"), false, false], ["$119", null, false, false], ["Nov 4, 2026", null, false, false]],
     [["AI Creator Lab Monthly", MIO_LINK("payments/pi_cl"), false, false], ["$27", null, false, false], ["Oct 3, 2026", null, false, false]],
     [["Creator Lab - Hook Lab workshop", MIO_LINK("payments/pi_ws"), true, false], ["$47", null, true, false], ["Sep 1, 2026", null, true, false]],
+    [["Total", null, false, true], ["$146", null, false, true], ["after refunds", null, false, false]],
   ], "Product | Spend | Purchased, newest first; a refund is struck through across the row; ids only in links");
   assert.deepStrictEqual(tbl.column_settings, [{ is_wrapped: true }, { align: "right" }, { align: "left" }]);
   // The preview (modals can't hold a table): the same history as two-column fields, and the ticket as a field.
   const modal = sd.summaryBlocks({ facts: f, draft: {} });
   assert.ok(!modal.some((b) => b.type === "table"));
-  assert.deepStrictEqual(modal.find((b) => b.fields && b.fields[0].text === "*Payments*").fields.slice(-2).map((x) => x.text), [`<${MIO_LINK("payments/pi_ws")}|Creator Lab - Hook Lab workshop> · Sep 1, 2026`, "~$47~ refunded"]);
+  assert.deepStrictEqual(modal.find((b) => b.fields && b.fields[0].text === "*Payments*").fields.slice(-4).map((x) => x.text), [`<${MIO_LINK("payments/pi_ws")}|Creator Lab - Hook Lab workshop> · Sep 1, 2026`, "~$47~ refunded", "*Total*", "*$146* after refunds"]);
   assert.ok(texts(modal).some((x) => x.startsWith("*🎫 Ticket*\n<")));
   assert.ok(!texts(modal).some((x) => x.includes("Show more")), "the preview has no fold, so no Show more prompt");
   const lines = sd.plainLines(f).join("\n");

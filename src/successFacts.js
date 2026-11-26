@@ -214,7 +214,7 @@ function mioFacts(m) {
 }
 
 // ---- gather everything for one ticket (PRD 4, steps 3-5) ----
-async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, priorEscalations = () => [], log = () => {}, now = Date.now }) {
+async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, log = () => {}, now = Date.now }) {
   const f = { at: now(), ticket: { id: String(ticketId), url: `https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${ticketId}` }, contact: null, name: null, email: null, correspondence: [], chargebee: null, stripe: null, mio: null, deals: null, warnings: [], verification: [], sources: [], needsConfirm: false, matched: {} };
   const warn = (m) => { f.warnings.push(m); log(`success facts ${ticketId}: ${m}`); };
   let t = null;
@@ -301,7 +301,6 @@ async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, priorEsc
     }
   }
   if (f.contact) f.matched.hubspotContact = f.contact.id;
-  for (const p of priorEscalations(email) || []) f.verification.push(`Earlier Success escalation ${p.id} (${p.status}) on ticket ${p.ticket_id}${p.permalink ? `: ${p.permalink}` : ""}`);
   return f;
 }
 

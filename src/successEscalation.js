@@ -108,10 +108,7 @@ async function openFlow({ client, trigger_id, ticketId, test, user, card, source
 async function buildPreview({ client, viewId, ticketId, test, user, card, source, mode, existing = null, newReason = "", dossier = null, d }) {
   try {
     if (dossier == null && source && source.channel) dossier = (await fromThread(client, source.channel, source.ts)).dossier;
-    const f = await facts.gatherFacts({
-      ticketId, hubspot: d.hubspot, cb: d.cb, assess: d.assess, mio: d.mio, log: d.log,
-      priorEscalations: (email) => store().byEmail(email, test).filter((e) => !existing || e.id !== existing.id),
-    });
+    const f = await facts.gatherFacts({ ticketId, hubspot: d.hubspot, cb: d.cb, assess: d.assess, mio: d.mio, log: d.log });
     const nd = await d.narrate({ facts: f, dossier: dossier || "", note: newReason });
     const draftId = crypto.randomUUID();
     store().saveDraft(draftId, { ticketId, test, user, card: card || null, source: source || null, mode, existingId: existing ? existing.id : null, newReason: newReason || null, facts: f, draft: nd });
@@ -378,7 +375,7 @@ async function cli(argv) {
     console.log(`test card posted in ${im} (${r.ts})`);
   } else {
     const d = makeDeps({ hubspot, log: (m) => console.log(m) });
-    const f = await facts.gatherFacts({ ticketId, hubspot, cb: d.cb, assess: d.assess, mio: d.mio, log: d.log, priorEscalations: (email) => store().byEmail(email, true) });
+    const f = await facts.gatherFacts({ ticketId, hubspot, cb: d.cb, assess: d.assess, mio: d.mio, log: d.log });
     const nd = await d.narrate({ facts: f, dossier: "" });
     const { esc } = store().create({ id: newId(), draft_id: crypto.randomUUID(), ticket_id: ticketId, test: true, initiator: user, created_at: Date.now(), snapshot_at: f.at, customer_email: f.email, contact_id: f.contact && f.contact.id, matched_ids: f.matched, facts: f, draft: nd });
     const posted = await postEscalation(client, esc, d);

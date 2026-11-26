@@ -231,14 +231,15 @@ const amountCell = (r) => {
   return `*${a}*${r.refunded ? ` · ${amt(r.refunded, r.currency)} refunded` : ""}${r.disputed ? " · ⚠️ disputed" : ""}`;
 };
 // Two columns: what and when | amount. Slack allows 10 fields per section, so a header row plus 4 rows, then 5.
-function paymentSections(rows) {
+function paymentSections(rows, total) {
   const shown = rows.slice(0, SHOWN_PAYMENTS);
   if (!shown.length) return [context("No payments found in Chargebee or Stripe.")];
   const cells = [{ type: "mrkdwn", text: "*Payments*" }, { type: "mrkdwn", text: "*Amount*" },
-    ...shown.flatMap((r) => [{ type: "mrkdwn", text: clip(`${r.link ? `<${r.link}|${r.what}>` : r.what} · ${fmtDate(r.date)}`, 1990) }, { type: "mrkdwn", text: amountCell(r) }])];
+    ...shown.flatMap((r) => [{ type: "mrkdwn", text: clip(`${r.link ? `<${r.link}|${r.what}>` : r.what} · ${fmtDate(r.date)}`, 1990) }, { type: "mrkdwn", text: amountCell(r) }]),
+    { type: "mrkdwn", text: "*Total*" }, { type: "mrkdwn", text: `*${total.value}* ${totalNote(total)}` }];
   const out = [];
   for (let i = 0; i < cells.length; i += 10) out.push({ type: "section", fields: cells.slice(i, i + 10) });
-  if (rows.length > shown.length) out.push(context(`and ${rows.length - shown.length} older payment${rows.length - shown.length === 1 ? "" : "s"}`));
+  if (rows.length > shown.length) out.push(context(olderNote(rows.length - shown.length)));
   return out;
 }
 // The purchase history as a Slack table (Brandon, 2026-11-26: "a Table (non-monospace, use Slack tables) listing
@@ -252,7 +253,11 @@ function cell(text, { link = null, bold = false, strike = false } = {}) {
   if (bold || strike) el.style = { ...(bold ? { bold: true } : {}), ...(strike ? { strike: true } : {}) };
   return { type: "rich_text", elements: [{ type: "rich_text_section", elements: [el] }] };
 }
-function historyTable(rows) {
+// The last row is the total spend after refunds (Brandon, 2026-11-26: 'Add a "Total" row at the end of the payments
+// table'): the same figure as Total spend, so it also counts purchases beyond the rows shown.
+const totalNote = (total) => `after refunds${total.gaps ? ", incomplete" : ""}`;
+const olderNote = (n) => `and ${n} older purchase${n === 1 ? "" : "s"}, included in the total`;
+function historyTable(rows, total) {
   const shown = rows.slice(0, SHOWN_ROWS);
   if (!shown.length) return [context("No purchases found in Chargebee or Stripe.")];
   const body = shown.map((r) => {
@@ -260,8 +265,9 @@ function historyTable(rows) {
     const spend = `${amt(r.amount, r.currency)}${!gone && r.refunded ? ` (${amt(r.refunded, r.currency)} refunded)` : ""}${r.disputed ? " ⚠️ disputed" : ""}`;
     return [cell(r.what, { link: r.link, strike: gone }), cell(spend, { strike: gone }), cell(fmtDate(r.date) || "", { strike: gone })];
   });
-  const out = [{ type: "table", column_settings: [{ is_wrapped: true }, { align: "right" }, { align: "left" }], rows: [["Product", "Spend", "Purchased"].map((h) => cell(h, { bold: true })), ...body] }];
-  if (rows.length > shown.length) out.push(context(`and ${rows.length - shown.length} older purchase${rows.length - shown.length === 1 ? "" : "s"}`));
+  const totalRow = [cell("Total", { bold: true }), cell(total.value, { bold: true }), cell(totalNote(total))];
+  const out = [{ type: "table", column_settings: [{ is_wrapped: true }, { align: "right" }, { align: "left" }], rows: [["Product", "Spend", "Purchased"].map((h) => cell(h, { bold: true })), ...body, totalRow] }];
+  if (rows.length > shown.length) out.push(context(olderNote(rows.length - shown.length)));
   return out;
 }
 
@@ -296,7 +302,7 @@ function summaryBlocks(esc, { table = false } = {}) {
     context(cap(d.issue || "request")),
     ...rows.map((r) => ({ type: "section", fields: r })),
     ...(small.length ? [context(small.join("\n"))] : []),
-    ...(table ? [context(SHOW_MORE), { type: "divider" }, section("*🧾 Purchase history*"), ...historyTable(b.rows)] : [{ type: "divider" }, ...paymentSections(b.rows)]),
+    ...(table ? [context(SHOW_MORE), { type: "divider" }, section("*🧾 Purchase history*"), ...historyTable(b.rows, { value: b.totalValue, gaps: b.totalGaps })] : [{ type: "divider" }, ...paymentSections(b.rows, { value: b.totalValue, gaps: b.totalGaps })]),
   ];
 }
 // Narrative text into Slack: &, < and > escaped (a customer's "<!channel>" or "<@U…>" can't ping anyone); a line
