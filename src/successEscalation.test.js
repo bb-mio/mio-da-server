@@ -242,7 +242,8 @@ test("decision modals: charge + full/partial amount, required reasons, and an ov
   assert.equal(r.decision.status_to, "more_info");
   assert.match(sd.readDecision("deny", vals({ f_reason: "policy" }), { ...ESC, status: "refund_approved" }).errors.f_override, /why/i);
   const view = sd.decisionView({ kind: "approve", esc: ESC, version: 0 });
-  assert.equal(view.blocks.find((b) => b.block_id === "f_charge").element.initial_option.value, "cb|105041|119|USD");
+  const pick = view.blocks.find((b) => b.block_id === "f_charge").element;
+  assert.deepStrictEqual([pick.type, pick.initial_options, pick.initial_option], ["multi_static_select", undefined, undefined], "one or more charges, nothing picked for the approver");
   assert.match(JSON.stringify(view), /No money moves/);
 });
 
@@ -412,7 +413,7 @@ test("approve: charges grouped by where they're refunded, what's left after refu
     ["TME Stripe: refund in Stripe", ["st|tme|pi_t|997|USD"]],
     ["Not listed", ["other"]],
   ], "the refunded invoice and the refunded workshop aren't offered");
-  assert.equal(el.initial_option.value, "cb|105041|119|USD");
+  assert.equal(el.type, "multi_static_select");
 
   let r = sd.readDecision("approve", vals({ f_charge: { selected_option: { value: "cb|105041|119|USD" } }, f_amount_mode: { selected_option: { value: "full" } } }), esc);
   assert.match(r.decision.refund_link, /^https:\/\/[^/]+\/d\/invoices\/105041$/);
@@ -439,6 +440,41 @@ test("approve: charges grouped by where they're refunded, what's left after refu
   assert.equal(sd.decisionReply({ ...r.decision, actor: "UANYONE" }, "UZYRA"), "✅ *Refund approved* · <@UZYRA>\n\n*Refund here:* NR SamCart order 123 (no direct link, find it in Chargebee or Stripe)\n\n*Amount:* *$50*\n\n*Approved by:* <@UANYONE>");
   const labels = el.option_groups.flatMap((g) => g.options.map((o) => o.text.text));
   assert.deepStrictEqual(labels, ["$119 · Nov 4, 2026 · membership.io plan", "$27 · Oct 3, 2026 · AI Creator Lab Monthly", "$997 · Feb 1, 2026 · TME+ annual", "Another charge (describe below)"], "the picker shows values, dates and what, no ids");
+});
+
+test("a refund can cover several charges: their total, one Refund here line each, a Cancel here per subscription", async () => {
+  const f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), mio: async () => MIO_RAW });
+  const esc = { ...ESC, facts: f };
+  const two = { selected_options: [{ value: "cb|105041|119|USD" }, { value: "st|mio|pi_cl|27|USD" }] };
+  const cancel = { selected_options: [{ value: "cancel" }] };
+  let r = sd.readDecision("approve", vals({ f_charge: two, f_amount_mode: { selected_option: { value: "full" } }, f_cancel: cancel }), esc);
+  assert.deepStrictEqual([r.decision.amount, r.decision.charges.length, r.decision.charges.map((c) => c.amount)], [146, 2, [119, 27]]);
+  const reply = sd.decisionReply({ ...r.decision, actor: "UK" }, "UZYRA");
+  assert.equal(reply, [
+    "✅ *Refund and Cancel approved* · <@UZYRA>",
+    `*Refund here:*\n• <${sf.chargebeeInvoiceLink("105041")}|membership.io plan, Nov 4, 2026 (Chargebee)> · $119\n• <${MIO_LINK("payments/pi_cl")}|AI Creator Lab Monthly, Oct 3, 2026 (Stripe)> · $27`,
+    `*Cancel here:*\n• <${sf.chargebeeInvoiceLink("105041").replace("/invoices/105041", "/subscriptions/s1")}|membership.io plan subscription (Chargebee)>\n• <${MIO_LINK("subscriptions/sub_cl")}|AI Creator Lab subscription (Stripe)>`,
+    "*Amount:* *$146* (2 charges)",
+    "*Approved by:* <@UK>",
+  ].join("\n\n"));
+  assert.match(sd.decisionLine({ ...r.decision, actor: "UK" }), /approved by <@UK>: \*\$146\*, 2 charges: <https:[^|]+\|membership\.io plan, Nov 4, 2026 \(Chargebee\)>; <https:[^|]+\|AI Creator Lab Monthly, Oct 3, 2026 \(Stripe\)>/);
+  assert.match(sd.noteHtml("decision", { id: "E1", facts: f, draft: {}, permalink: null }, { decision: { ...r.decision, actor: "UK" }, names: { UK: "Karleigh" } }), /<p><b>Refund here:<\/b><br>• <a href="[^"]+">membership\.io plan, Nov 4, 2026 \(Chargebee\)<\/a> · \$119<br>• <a href="[^"]+">AI Creator Lab Monthly, Oct 3, 2026 \(Stripe\)<\/a> · \$27<\/p>/);
+  // the 5% fee and a partial amount apply to the charges together
+  r = sd.readDecision("approve", vals({ f_charge: two, f_amount_mode: { selected_option: { value: "fee" } } }), esc);
+  assert.deepStrictEqual([r.decision.amount, r.decision.amount_note], [138.7, "full $146 minus 5% fee of $7.30"]);
+  assert.match(sd.readDecision("approve", vals({ f_charge: two, f_amount_mode: { selected_option: { value: "partial" } }, f_amount: "$150" }), esc).errors.f_amount, /More than the charges \(\$146\)/);
+  // nothing picked, or a listed charge plus one that isn't
+  assert.match(sd.readDecision("approve", vals({ f_charge: { selected_options: [] }, f_amount_mode: { selected_option: { value: "full" } } }), esc).errors.f_charge, /Pick the charge/);
+  const plus = sd.readDecision("approve", vals({ f_charge: { selected_options: [{ value: "cb|105041|119|USD" }, { value: "other" }] }, f_amount_mode: { selected_option: { value: "full" } } }), esc);
+  assert.ok(plus.errors.f_note && /enter the total/.test(plus.errors.f_amount), "an unlisted charge needs a description and the total");
+  // stored and read back from the database as JSON
+  const { file, dir } = storeFile();
+  const st = openStore(file);
+  try {
+    st.create({ id: "E1", draft_id: "d1", ticket_id: "T", initiator: "U1" });
+    st.transition("E1", 0, "refund_approved", { ...sd.readDecision("approve", vals({ f_charge: two, f_amount_mode: { selected_option: { value: "full" } } }), esc).decision, actor: "UK" });
+    assert.match(sd.decisionReply(st.decisions("E1")[0], "UZYRA"), /\*Refund here:\*\n• .+ · \$119\n• .+ · \$27/);
+  } finally { st.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("store: an older database gains the refund link column, and decisions keep it", () => {

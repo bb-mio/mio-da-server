@@ -408,7 +408,9 @@ function decisionLine(d) {
   const who = `<@${d.actor}>`;
   const over = d.override_reason ? ` (changed the earlier decision: ${d.override_reason})` : "";
   const cancel = d.scope === CANCEL_SCOPE ? `. Cancel: ${d.cancel_link ? `<${d.cancel_link}|${d.cancel_label || "the subscription"}>` : "the subscription"}` : d.scope ? `. ${scopeText(d.scope)}` : "";
-  if (d.action === "approve") return `🟢 *${d.scope === CANCEL_SCOPE ? "Refund and Cancel" : "Refund"}* approved by ${who}: ${amountText(d)}, ${chargeLink(d)}${cancel}${d.comment ? `. Note: ${d.comment}` : ""}${over}`;
+  const many = chargesOf(d);
+  const charges = many ? `${many.length} charges: ${many.map((c) => (c.link ? `<${c.link}|${c.ref}>` : c.ref)).join("; ")}` : chargeLink(d);
+  if (d.action === "approve") return `🟢 *${d.scope === CANCEL_SCOPE ? "Refund and Cancel" : "Refund"}* approved by ${who}: ${amountText(d)}, ${charges}${cancel}${d.comment ? `. Note: ${d.comment}` : ""}${over}`;
   if (d.action === "deny") return `🔴 ${who} denied the refund. Reason: ${d.comment}${over}`;
   if (d.action === "other") return `${d.status_to === "more_info" ? "🟠" : "🔵"} ${who}${d.category ? ` (${d.category})` : ""}: ${d.comment}${over}`;
   if (d.action === "reopen") return `↩️ ${who} re-opened the review: ${d.comment}`;
@@ -421,17 +423,26 @@ function decisionLine(d) {
 // A decision as a title and a few labelled lines, shared by the thread reply and the HubSpot note (Brandon,
 // 2026-11-26: "these messages are a mess. If the decision is to also cancel, then say 'Refund and Cancel' as
 // the first thing. Space it out more."). An entry is { label, text, url?, user?, bold? }.
+// The charges a decision covers when there are several (stored as JSON), else null.
+function chargesOf(d) {
+  const c = typeof d.charges === "string" ? (() => { try { return JSON.parse(d.charges); } catch { return null; } })() : d.charges;
+  return Array.isArray(c) && c.length > 1 ? c : null;
+}
 function decisionEntries(d) {
   const by = (label) => ({ label, user: d.actor });
+  const many = chargesOf(d);
   const over = d.override_reason ? [{ label: "Changed the earlier decision", text: d.override_reason }] : [];
   const note = d.comment ? [{ label: "Note", text: d.comment }] : [];
   if (d.action === "approve") {
-    const amount = d.amount != null ? { label: "Amount", text: amt(d.amount, d.currency || "USD"), bold: true, after: d.amount_note ? ` (${d.amount_note})` : "" } : { label: "Amount", text: d.amount_note || "not given" };
+    const amount = d.amount != null ? { label: "Amount", text: amt(d.amount, d.currency || "USD"), bold: true, after: d.amount_note ? ` (${d.amount_note})` : many ? ` (${many.length} charges)` : "" } : { label: "Amount", text: d.amount_note || "not given" };
+    const refund = many
+      ? { label: "Refund here", items: many.map((c) => ({ text: c.ref, url: c.link || null, after: ` · ${amt(c.amount, c.currency || "USD")}` })) }
+      : { label: "Refund here", text: d.charge_ref, url: d.refund_link || null, after: d.refund_link ? "" : " (no direct link, find it in Chargebee or Stripe)" };
+    const cancels = d.scope !== CANCEL_SCOPE ? [] : many ? [...new Map(many.filter((c) => c.cancelLink).map((c) => [c.cancelLink, { text: c.cancelLabel || "the subscription", url: c.cancelLink }])).values()] : d.cancel_link ? [{ text: d.cancel_label || "the subscription", url: d.cancel_link }] : [];
+    const cancel = d.scope !== CANCEL_SCOPE ? [] : cancels.length > 1 ? [{ label: "Cancel here", items: cancels }] : cancels.length ? [{ label: "Cancel here", ...cancels[0] }] : [{ label: "Cancel here", text: "the subscription", after: " (find it in Chargebee or Stripe)" }];
     return {
       emoji: "✅", title: d.scope === CANCEL_SCOPE ? "Refund and Cancel approved" : "Refund approved",
-      entries: [{ label: "Refund here", text: d.charge_ref, url: d.refund_link || null, after: d.refund_link ? "" : " (no direct link, find it in Chargebee or Stripe)" },
-        ...(d.scope === CANCEL_SCOPE ? [{ label: "Cancel here", text: d.cancel_label || "the subscription", url: d.cancel_link || null, after: d.cancel_link ? "" : " (find it in Chargebee or Stripe)" }] : []),
-        amount, ...(d.scope && d.scope !== CANCEL_SCOPE ? [{ label: "Scope", text: d.scope }] : []), by("Approved by"), ...note, ...over],
+      entries: [refund, ...cancel, amount, ...(d.scope && d.scope !== CANCEL_SCOPE ? [{ label: "Scope", text: d.scope }] : []), by("Approved by"), ...note, ...over],
     };
   }
   if (d.action === "deny") return { emoji: "🔴", title: "Refund denied", entries: [{ label: "Reason", text: d.comment }, by("Denied by"), ...over] };
@@ -441,6 +452,7 @@ function decisionEntries(d) {
 }
 // One entry as Slack mrkdwn: text escaped (typed notes can't ping or link), a link on the text, a person mentioned.
 function entrySlack(e, nameOf = null) {
+  if (e.items) return `*${e.label}:*\n${e.items.map((i) => `• ${i.url ? `<${i.url}|${esc_(i.text)}>` : esc_(i.text)}${i.after ? esc_(i.after) : ""}`).join("\n")}`;
   const val = e.user ? (nameOf ? esc_(nameOf(e.user)) : `<@${e.user}>`) : e.url ? `<${e.url}|${esc_(e.text)}>` : esc_(e.text);
   return `*${e.label}:* ${e.bold ? `*${val}*` : val}${e.after ? esc_(e.after) : ""}`;
 }
@@ -490,7 +502,7 @@ function decisionView({ kind, esc, version, current }) {
     const left = (x) => (x.refundable != null ? x.refundable : x.amount);
     const groups = [];
     const inv = ((esc.facts.chargebee && esc.facts.chargebee.invoices) || []).filter((i) => left(i) > 0);
-    if (inv.length) groups.push({ label: "Membership.io plan: refund in Chargebee", options: inv.map((i) => opt(`${amt(left(i), i.currency)} · ${fmtDate(i.date)} · membership.io plan${i.refunded ? ` (${amt(i.refunded, i.currency)} refunded)` : ""}`, `cb|${i.id}|${left(i)}|${i.currency}`)) });
+    if (inv.length) groups.push({ label: "Membership.io plan: refund in Chargebee", options: inv.map((i) => opt(`${amt(left(i), i.currency)} · ${fmtDate(i.date)} · ${i.what || "membership.io plan"}${i.refunded ? ` (${amt(i.refunded, i.currency)} refunded)` : ""}`, `cb|${i.id}|${left(i)}|${i.currency}`)) });
     const stripe = (acct, list, label) => {
       const ok = (list || []).filter((p) => left(p) > 0).slice(0, 10);
       if (ok.length) groups.push({ label, options: ok.map((p) => opt(`${amt(left(p), p.currency)} · ${fmtDate(p.date)} · ${p.what || "payment"}${p.refunded ? ` (${amt(p.refunded, p.currency)} refunded)` : ""}`, `st|${acct}|${p.id}|${left(p)}|${p.currency}`)) });
@@ -499,13 +511,13 @@ function decisionView({ kind, esc, version, current }) {
     for (const a of (esc.facts.stripe && esc.facts.stripe.accounts) || []) stripe(a.key, a.payments, `${a.label} Stripe: refund in Stripe`);
     groups.push({ label: "Not listed", options: [opt("Another charge (describe below)", "other")] });
     const option_groups = groups.map((g) => ({ label: { type: "plain_text", text: clip(g.label, 75) }, options: g.options }));
-    const last = esc.facts.chargebee && esc.facts.chargebee.last;
-    const initial = last ? option_groups.flatMap((g) => g.options).find((o) => o.value.startsWith(`cb|${last.invoice}|`)) : null;
     return {
       type: "modal", callback_id: "succ_decision", private_metadata: meta, title: { type: "plain_text", text: "Approve refund" },
       submit: { type: "plain_text", text: "Record approval" }, close: { type: "plain_text", text: "Cancel" },
       blocks: [head, context("This records the decision only. No money moves here: the agent who escalated is pinged with the page to refund on (Chargebee for a membership.io plan, Stripe for everything else)."),
-        { type: "input", block_id: "f_charge", label: { type: "plain_text", text: "Charge to refund" }, element: { type: "static_select", action_id: "v", option_groups, ...(initial ? { initial_option: initial } : {}) } },
+        // One or more charges, nothing picked for you: a refund can cover several (the last 3 months, a duplicate and
+        // its upsell).
+        { type: "input", block_id: "f_charge", label: { type: "plain_text", text: "Charges to refund" }, hint: { type: "plain_text", text: "Pick every charge being refunded. The amount below covers them together." }, element: { type: "multi_static_select", action_id: "v", placeholder: { type: "plain_text", text: "Pick one or more" }, option_groups } },
         // Brandon, 2026-11-26: a "Full amount with 5% fee" choice; one scope checkbox, "Cancel subscription"
         // ("a member doesn't always want to cancel"); no charge reference; a longer partial amount ("some cases we
         // can refund say last 3 months worth").
@@ -531,60 +543,74 @@ function decisionView({ kind, esc, version, current }) {
     blocks: [head, input("f_response", "The new information for Success")] };
 }
 
+// One picked charge ("cb|<invoice>|<left>|<cur>" or "st|<acct>|<payment>|<left>|<cur>") as the decision keeps it:
+// a readable name ("AI Creator Lab, Aug 20, 2026 (Stripe)"), the refund link, what's refundable, and where the
+// subscription is cancelled.
+function chargeOf(value, esc) {
+  const parts = value.split("|");
+  if (parts[0] === "st") {
+    const [, acct, id, full, cur] = parts;
+    const label = (STRIPE_ACCOUNTS[acct] || { label: acct }).label;
+    const list = acct === "mio" ? (esc.facts.mio && esc.facts.mio.payments) : (((esc.facts.stripe && esc.facts.stripe.accounts) || []).find((a) => a.key === acct) || {}).payments;
+    const p = (list || []).find((x) => x.id === id);
+    const what = acct === "mio" ? productName(p && p.what, LINE[p && p.category]) : productName(p && p.what, label);
+    const left = p && p.refunded ? `, ${amt(Number(full), cur)} left of ${amt(p.amount, cur)}` : "";
+    return { ref: `${what}${p && p.date ? `, ${fmtDate(p.date)}` : ""}${left} (Stripe)`, link: stripePaymentLink(acct, id), amount: Number(full), currency: cur || "USD", cancelLink: (p && p.cancelLink) || null, cancelLabel: (p && p.cancelLabel) || null };
+  }
+  const [, id, full, cur] = parts;
+  const i = ((esc.facts.chargebee && esc.facts.chargebee.invoices) || []).find((x) => x.id === id);
+  const left = i && i.refunded ? `, ${amt(Number(full), cur)} left of ${amt(i.amount, cur)}` : "";
+  return { ref: i ? `${i.what || "membership.io plan"}, ${fmtDate(i.date)}${left} (Chargebee)` : `membership.io plan invoice ${id} (Chargebee)`, link: chargebeeInvoiceLink(id), amount: Number(full), currency: cur || "USD", cancelLink: (i && i.cancelLink) || null, cancelLabel: (i && i.cancelLabel) || null };
+}
+
 // Read + check a decision modal: { errors } or { decision }.
 function readDecision(kind, values, esc) {
   const v = (b) => { const x = values[b] && values[b].v; return x ? (x.value != null ? String(x.value).trim() : x.selected_option ? x.selected_option.value : null) : null; };
   const errors = {};
   const d = { action: kind, override_reason: v("f_override") || null };
   if (kind === "approve") {
-    const charge = v("f_charge") || "", mode = v("f_amount_mode") || "full", partial = v("f_amount") || "", note = v("f_note");
+    const mode = v("f_amount_mode") || "full", partial = v("f_amount") || "", note = v("f_note");
+    // One or more charges (Brandon, 2026-11-26: a single pick "only covers one case, one charge gets refunded").
+    const x = values.f_charge && values.f_charge.v;
+    const picked = !x ? [] : x.selected_options ? x.selected_options.map((o) => o.value) : x.selected_option ? [x.selected_option.value] : [];
+    if (!picked.length) errors.f_charge = "Pick the charge, or charges, to refund.";
     // The partial amount is words or a figure: "$357, the last 3 months" has a dollar figure, checked against the
-    // charge; "last 3 months worth" has none (the "3" isn't money), so whoever refunds works it out.
+    // charges; "last 3 months worth" has none (the "3" isn't money), so whoever refunds works it out.
     const num = moneyIn(partial);
     const plain = /^\s*\$?\s*[\d,]+(\.\d{1,2})?\s*$/.test(partial);
     if (num != null && !(num > 0)) errors.f_amount = "Enter an amount like $59.50, or describe it.";
     const sel = values.f_cancel && values.f_cancel.v && values.f_cancel.v.selected_options;
     d.scope = sel && sel.some((o) => o.value === "cancel") ? CANCEL_SCOPE : null;
-    if (charge === "other") {
-      if (!note) errors.f_note = "Describe the charge: account, date and amount.";
-      if (!partial) errors.f_amount = "Enter the amount to refund for that charge.";
-      d.charge_ref = note || "another charge"; d.currency = "USD";
-      d.amount = num; d.amount_note = plain ? null : partial || null;
-    } else {
-      // A readable name for the charge, e.g. "AI Creator Lab, Aug 20, 2026 (Stripe)"; the id lives in the link.
-      let id, full, cur, base;
-      const leftOf = (x) => (x && x.refunded ? `, ${amt(Number(full), cur)} left of ${amt(x.amount, cur)}` : "");
-      if (charge.startsWith("st|")) {
-        let acct;
-        [, acct, id, full, cur] = charge.split("|");
-        const label = (STRIPE_ACCOUNTS[acct] || { label: acct }).label;
-        const list = acct === "mio" ? (esc.facts.mio && esc.facts.mio.payments) : (((esc.facts.stripe && esc.facts.stripe.accounts) || []).find((a) => a.key === acct) || {}).payments;
-        const p = (list || []).find((x) => x.id === id);
-        const what = acct === "mio" ? productName(p && p.what, LINE[p && p.category]) : productName(p && p.what, label);
-        base = `${what}${p && p.date ? `, ${fmtDate(p.date)}` : ""}${leftOf(p)} (Stripe)`;
-        d.refund_link = stripePaymentLink(acct, id);
-        if (d.scope === CANCEL_SCOPE && p && p.cancelLink) { d.cancel_link = p.cancelLink; d.cancel_label = p.cancelLabel; }
-      } else {
-        [, id, full, cur] = charge.split("|");
-        const i = ((esc.facts.chargebee && esc.facts.chargebee.invoices) || []).find((x) => x.id === id);
-        base = i ? `${i.what || "membership.io plan"}, ${fmtDate(i.date)}${leftOf(i)} (Chargebee)` : `membership.io plan invoice ${id} (Chargebee)`;
-        d.refund_link = chargebeeInvoiceLink(id);
-        if (d.scope === CANCEL_SCOPE && i && i.cancelLink) { d.cancel_link = i.cancelLink; d.cancel_label = i.cancelLabel; }
-      }
-      d.charge_ref = base;
-      d.currency = cur || "USD";
-      d.comment = note || null;
-      if (mode === "partial") {
-        if (!partial) errors.f_amount = "Describe the partial amount, e.g. $357, the last 3 months.";
-        else if (num != null && num > Number(full)) errors.f_amount = `More than the charge (${amt(Number(full), cur)}).`;
-        d.amount = num; d.amount_note = plain ? null : partial;
-      } else if (mode === "fee") {
-        // The customer gets the charge back less a 5% fee.
-        const fee = round2(Number(full) * 0.05);
-        d.amount = round2(Number(full) - fee);
-        d.amount_note = `full ${amt(Number(full), cur)} minus 5% fee of ${amt(fee, cur)}`;
-      } else d.amount = Number(full);
+    const other = picked.includes("other");
+    const items = picked.filter((p) => p !== "other").map((p) => chargeOf(p, esc));
+    const curs = [...new Set(items.map((c) => c.currency))];
+    if (curs.length > 1) errors.f_charge = "Pick charges in one currency.";
+    const full = round2(items.reduce((t, c) => t + c.amount, 0));
+    const cur = curs[0] || "USD";
+    d.currency = cur;
+    d.comment = note || null;
+    if (other) {
+      if (!note) errors.f_note = "Describe the other charge: account, date and amount.";
+      if (!partial) errors.f_amount = items.length ? "Another charge isn't listed: enter the total to refund." : "Enter the amount to refund for that charge.";
     }
+    if (items.length === 1 && !other) { d.charge_ref = items[0].ref; d.refund_link = items[0].link; }
+    else if (!items.length) { d.charge_ref = note || "another charge"; d.refund_link = null; d.comment = null; }
+    else {
+      d.charge_ref = [...items.map((c) => c.ref), ...(other ? [note || "another charge"] : [])].join("; ");
+      d.refund_link = items[0].link;
+      d.charges = items.map((c) => ({ ref: c.ref, link: c.link, amount: c.amount, currency: c.currency, cancelLink: c.cancelLink, cancelLabel: c.cancelLabel }));
+    }
+    if (d.scope === CANCEL_SCOPE && items[0] && items[0].cancelLink) { d.cancel_link = items[0].cancelLink; d.cancel_label = items[0].cancelLabel; }
+    if (mode === "partial" || other) {
+      if (!partial) errors.f_amount = errors.f_amount || "Describe the partial amount, e.g. $357, the last 3 months.";
+      else if (num != null && items.length && !other && num > full) errors.f_amount = `More than the charge${items.length > 1 ? "s" : ""} (${amt(full, cur)}).`;
+      d.amount = num; d.amount_note = plain ? null : partial || null;
+    } else if (mode === "fee") {
+      // The customer gets the charges back less a 5% fee.
+      const fee = round2(full * 0.05);
+      d.amount = round2(full - fee);
+      d.amount_note = `full ${amt(full, cur)} minus 5% fee of ${amt(fee, cur)}`;
+    } else d.amount = full;
     d.status_to = "refund_approved";
   } else if (kind === "deny") {
     d.comment = v("f_reason"); if (!d.comment) errors.f_reason = "A reason is required.";
@@ -620,7 +646,9 @@ function noteHtml(kind, esc, { decision = null, names = {}, permalink = null } =
   const val = (e) => (e.user ? esc_(who(e.user)) : e.url ? `<a href="${esc_(e.url)}">${esc_(e.text)}</a>` : esc_(e.text));
   return [
     `<p><b>${esc_(title)}</b></p>`,
-    ...entries.map((e) => `<p><b>${esc_(e.label)}:</b> ${e.bold ? `<b>${val(e)}</b>` : val(e)}${e.after ? esc_(e.after) : ""}</p>`),
+    ...entries.map((e) => (e.items
+      ? `<p><b>${esc_(e.label)}:</b><br>${e.items.map((i) => `• ${val(i)}${i.after ? esc_(i.after) : ""}`).join("<br>")}</p>`
+      : `<p><b>${esc_(e.label)}:</b> ${e.bold ? `<b>${val(e)}</b>` : val(e)}${e.after ? esc_(e.after) : ""}</p>`)),
     ...(link ? [`<p><a href="${esc_(link)}">Open the escalation in Slack</a></p>`] : []),
     `<p><i>${INTERNAL}</i></p>`,
   ].join("");
