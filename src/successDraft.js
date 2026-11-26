@@ -113,6 +113,7 @@ const plainLines = (f) => {
     ...(b.failed.length ? [`Failed payments: ${b.failed.join("; ")}`] : []),
     ...(b.disputes.length ? [`Disputes: ${b.disputes.join("; ")}`] : []),
     ...usagePlain(f),
+    ...featurePlain(f),
   ].map(noLinks);
 };
 
@@ -127,7 +128,7 @@ function narrativePrompt({ facts, dossier = "", note = "" }) {
     "- request: one or two short sentences: what the CUSTOMER actually asked for, and any relevant reply from our team. Only from the correspondence. Say who said what (\"The customer says...\", \"Our team replied...\").",
     "- reason_parts: why this needs Success judgment, as 2 to 5 short items that alternate facts and the customer's own words: {\"fact\": \"one short sentence\"} and {\"quote\": \"words copied EXACTLY, character for character, from a CUSTOMER message, at most 25 words\"}. Use 1 or 2 quotes when the customer wrote something relevant, each placed next to the fact it supports. Never paraphrase inside a quote, never quote OUR TEAM or INTERNAL ANALYSIS, never put a quote's words in a fact. At most one fact may start \"Open question:\".",
     "- review_requested: one sentence: the decision Success needs to make. For a refund, name the charge by amount, date and what it was for, as BILLING FACTS gives it.",
-    "Rules: never attribute a refund request the customer didn't make; customer_asked_for_refund is true only if they asked for money back. Use only numbers, dates, coupon and plan names, and billing periods (monthly or yearly) that appear in BILLING FACTS or the correspondence; never invent or calculate one, and never call a monthly plan annual. Never write ids or reference numbers (payment, invoice, subscription, customer). For how much they used the product, use only the Usage lines; never say they didn't use it unless Usage shows 0 hours, 0 videos and no members. Don't say a discount applies to future renewals unless BILLING FACTS says so. A one-time or expired coupon followed by a full-price charge is not a pricing error by itself. INTERNAL ANALYSIS is our team's conclusions, not the customer's words. Plain, short sentences a busy person can scan, no markdown, no em dashes. Each field under 300 characters.",
+    "Rules: never attribute a refund request the customer didn't make; customer_asked_for_refund is true only if they asked for money back. Use only numbers, dates, coupon and plan names, and billing periods (monthly or yearly) that appear in BILLING FACTS or the correspondence; never invent or calculate one, and never call a monthly plan annual. Never write ids or reference numbers (payment, invoice, subscription, customer). For how much they used the product, use only the Usage and Features lines; never say they didn't use it unless Usage shows 0 hours, 0 videos and no members. Don't say a discount applies to future renewals unless BILLING FACTS says so. A one-time or expired coupon followed by a full-price charge is not a pricing error by itself. INTERNAL ANALYSIS is our team's conclusions, not the customer's words. Plain, short sentences a busy person can scan, no markdown, no em dashes. Each field under 300 characters.",
     "",
     `TICKET: ${facts.ticket.subject || "(no subject)"} (stage: ${facts.ticket.stage || "unknown"})`,
     `CUSTOMER: ${facts.name || "name unknown"} <${facts.email || "email unknown"}>`,
@@ -331,6 +332,83 @@ const usagePlain = (f) => {
   return ["Usage:", ...u.rows.map((r) => `  ${r.label}: ${r.value}`), ...u.hubs.map((h) => `  Hub "${h.title}"${h.trashed ? " (trashed)" : ""}: ${h.contentHours != null ? `${h.contentHours} hrs content` : "content unknown"}, custom domain ${h.domain ? "yes" : "no"}, payments ${h.payments ? "set up" : "not set up"}, last edited ${h.edited ? fmtDate(Math.floor(h.edited / 1000)) : "unknown"}`)];
 };
 
+// ---- 🧩 Features (successFeatures.js; Brandon, 2026-11-26: "if they have used any automations, zapier, webhooks,
+// segmentation, or other features available to their plan - we want to know the extents of their usage"): one row per
+// feature they set up (what, how much, when they last changed it) with whether the plan includes it, then one row
+// naming what the plan includes that they never set up. ----
+// The Chargebee entitlement names (lowercase) behind each row; [] = not a plan feature.
+const PLAN_KEYS = {
+  segments: ["segmenting"], automations: ["playlist scheduling", "playlist automation"], zapier: [], webhooks: ["webhooks"], locked: ["segmenting"],
+  attributes: ["audience attributes"], questions: ["custom hub onboarding"], achievements: ["achievements"], spaces: ["discussions"],
+  emailHost: ["custom email host"], emails: ["send email"], imports: [], seats: ["team accounts"], sources: [], widgets: ["widgets"], switcher: ["hub switcher"], mobile: [],
+};
+function planCell(plan, keys) {
+  if (!keys.length) return "";
+  if (!plan) return "?";
+  const v = keys.map((k) => plan[k]).find((x) => x != null);
+  if (v == null) return "✗ Not in plan";
+  return /^true$/i.test(v) ? "✓" : v;
+}
+const nOf = (n, one, many = `${one}s`) => `${Number(n || 0).toLocaleString("en-US")} ${Number(n) === 1 ? one : many}`;
+function featureRows(f) {
+  const x = f.features;
+  if (!x) return null;
+  if (!x.ok) return { rows: [], unused: [], note: x.off ? null : `🧩 Features: couldn't read their setup (${x.reason || "the lookup failed"}).` };
+  const day = (t) => (t ? fmtDate(Math.floor(t / 1000)) : null);
+  const used = [], unused = [];
+  const add = (key, label, isUsed, value) => {
+    const plan = planCell(x.plan, PLAN_KEYS[key]);
+    if (isUsed) used.push({ label, value, plan });
+    else if (plan && !/^✗/.test(plan)) unused.push(label); // in the plan (or plan unknown) and not set up
+  };
+  const sg = x.segments, pl = x.playlists, sp = x.spaces, wh = x.webhooks, z = x.zapier;
+  if (sg) add("segments", "Segments", sg.count > 0, [`${nOf(sg.count, "segment")}${sg.more ? "+" : ""}, ${sg.withMembers} with members`, sg.rules.length ? `rules on ${sg.rules.join(", ")}` : null, sg.last ? `last change ${day(sg.last)}` : null].filter(Boolean).join(" · "));
+  if (sg || pl || x.kit != null) {
+    const parts = [sg && sg.drip ? `${nOf(sg.drip, "drip segment")} (by signup date)` : null, pl && pl.scheduled ? `${nOf(pl.scheduled, "scheduled playlist")}` : null, x.kit ? "Kit connected" : null].filter(Boolean);
+    add("automations", "Automations", parts.length > 0, parts.join(" · "));
+  }
+  if (z) add("zapier", "Zapier", z.count > 0 || x.zapierApp, z.count ? `${nOf(z.count, "zap")} (${z.on} on)${z.last ? ` · last added ${day(z.last)}` : ""}` : "Zapier app connected, no zaps");
+  if (wh) {
+    const to = Object.entries(wh.to || {}).filter(([k]) => k !== "other").map(([k, n]) => `${n} to ${k === "make" ? "Make" : k === "n8n" ? "n8n" : k[0].toUpperCase() + k.slice(1)}`);
+    add("webhooks", "Webhooks", wh.count > 0, [`${nOf(wh.count, "webhook")} (${wh.on} on)${to.length ? `, ${to.join(", ")}` : ""}`, wh.events.length ? `on ${wh.events.slice(0, 3).join(", ")}` : null, wh.last ? `last added ${day(wh.last)}` : null].filter(Boolean).join(" · "));
+  }
+  if (pl || sp) { const l = (pl && pl.locked) || 0, s = (sp && sp.locked) || 0; add("locked", "Segment-locked content", l + s > 0, [l ? `${nOf(l, "playlist")}${pl.read < pl.count ? "+" : ""}` : null, s ? nOf(s, "space") : null].filter(Boolean).join(", ")); }
+  if (x.attributes) add("attributes", "Audience attributes", x.attributes.count > 0, `${nOf(x.attributes.count, "attribute")}${x.attributes.last ? ` · last added ${day(x.attributes.last)}` : ""}`);
+  if (x.questions) add("questions", "Onboarding questions", x.questions.count > 0, `${nOf(x.questions.count, "question")} on ${nOf(x.questions.hubs, "hub")}`);
+  if (x.achievements) add("achievements", "Achievements", x.achievements.count > 0, x.achievements.on ? `${x.achievements.on} on, of ${x.achievements.count}` : `${x.achievements.count} made, none on`);
+  if (sp) add("spaces", "Community spaces", sp.made > 0, `${nOf(sp.made, "space")} made${sp.secret ? ` (${sp.secret} secret)` : ""}`);
+  if (x.emailHost) {
+    const set = x.emailHost.filter((h) => h.set);
+    add("emailHost", "Custom email host", set.length > 0, set.map((h) => `${h.failingSince ? `⚠️ failing since ${day(h.failingSince)}` : h.enabled ? "on, working" : "set up, off"}${x.hubs > 1 && h.hub ? ` (${h.hub})` : ""}`).join("; "));
+  }
+  if (x.emails) add("emails", "Hub emails", x.emails.count > 0, `${nOf(x.emails.count, "custom email")}`);
+  if (x.imports) add("imports", "Member imports", x.imports.count > 0, `${nOf(x.imports.count, "import")}${x.imports.failed ? ` (${x.imports.failed} failed)` : ""}${x.imports.last ? ` · last ${day(x.imports.last)}` : ""}`);
+  if (x.seats) add("seats", "Team seats", x.seats.count > 1 || x.seats.pending > 0, `${nOf(x.seats.count, "person", "people")}${x.seats.pending ? `, ${x.seats.pending} invite pending` : ""} · ${x.seats.active30} active in the last 30 days`);
+  if (x.sources) add("sources", "Import sources", x.sources.length > 0, x.sources.join(", "));
+  if (x.widgets) add("widgets", "Widgets", x.widgets.count > 0, nOf(x.widgets.count, "widget"));
+  if (x.switcher != null) add("switcher", "Hub switcher", x.switcher > 0, `on ${nOf(x.switcher, "hub")}`);
+  if (x.mobileApp != null) add("mobile", "Mobile app", x.mobileApp > 0, `on ${nOf(x.mobileApp, "hub")}`);
+  const gaps = [x.skippedHubs ? `${nOf(x.skippedHubs, "hub")} on another team not read` : null, x.errors && x.errors.length ? `couldn't read ${x.errors.join(", ")}` : null].filter(Boolean);
+  return { rows: used, unused, note: gaps.length ? `🧩 ${gaps.join(" · ")}` : null };
+}
+function featureTables(f) {
+  const r = featureRows(f);
+  if (!r) return [];
+  if (!r.rows.length && !r.unused.length) return r.note ? [context(r.note)] : [];
+  const body = r.rows.map((x) => [cell(x.label, { bold: true }), cell(x.value), cell(x.plan)]);
+  if (r.unused.length) body.push([cell("Not set up", { bold: true }), cell(r.unused.join(", ")), cell(f.features.plan ? "✓ in plan" : "")]);
+  return [section("*🧩 Features used*"), { type: "table", column_settings: [{ is_wrapped: true }, { is_wrapped: true }, { align: "left" }], rows: [["Feature", "Their setup", "Plan"].map((h) => cell(h, { bold: true })), ...body] }, ...(r.note ? [context(r.note)] : [])];
+}
+const featurePlain = (f) => {
+  const r = featureRows(f);
+  if (!r) return [];
+  return [
+    ...(r.rows.length ? ["Features they set up (read from their account):", ...r.rows.map((x) => `  ${x.label}: ${x.value}${x.plan && x.plan !== "?" ? ` [plan: ${x.plan === "✓" ? "included" : x.plan}]` : ""}`)] : []),
+    ...(r.unused.length ? [`In their plan but never set up: ${r.unused.join(", ")}`] : []),
+    ...(r.note ? [r.note.replace(/^🧩 /, "Features: ")] : []),
+  ];
+};
+
 // Everything recurring, as one table (Brandon, 2026-11-26: "Other TME ... Add-ons ... need to be made more
 // prominent, recurring addons need to be in a table"): the membership.io plan and its add-ons (Chargebee), other
 // live Chargebee subscriptions, Membership.io Stripe subscriptions (live, or a former Creator Lab / V3 one), and
@@ -404,9 +482,10 @@ function summaryBlocks(esc, { table = false } = {}) {
     ...rows.map((r) => ({ type: "section", fields: r })),
     // Coupons, failed payments, disputes and the like sit under the purchase history, below Slack's fold: above it
     // they pushed the Show more prompt out of sight (Brandon, 2026-11-26).
-    ...(table ? [context(SHOW_MORE), { type: "divider" }, ...usageTables(f), ...subscriptionTable(subscriptionRows(f)), section("*🧾 Purchase history*"), ...historyTable(b.rows, { value: b.totalValue, gaps: b.totalGaps }), ...couponTable(b.couponRows)] : [{ type: "divider" }, ...paymentSections(b.rows, { value: b.totalValue, gaps: b.totalGaps })]),
+    ...(table ? [context(SHOW_MORE), { type: "divider" }, ...usageTables(f), ...featureTables(f), ...subscriptionTable(subscriptionRows(f)), section("*🧾 Purchase history*"), ...historyTable(b.rows, { value: b.totalValue, gaps: b.totalGaps }), ...couponTable(b.couponRows)] : [{ type: "divider" }, ...paymentSections(b.rows, { value: b.totalValue, gaps: b.totalGaps })]),
     ...(small.length ? [context(small.join("\n"))] : []),
     ...(!table && usageRows(f) ? [section(`*📊 Usage*\n${usageRows(f).rows.map((r) => `${r.label}: ${r.value}`).join("\n")}`)] : []),
+    ...(!table && featureRows(f) && (featureRows(f).rows.length || featureRows(f).unused.length) ? [section(`*🧩 Features used*\n${[...featureRows(f).rows.map((r) => `${r.label}: ${r.value}`), ...(featureRows(f).unused.length ? [`Not set up: ${featureRows(f).unused.join(", ")}`] : [])].join("\n")}`)] : []),
   ];
 }
 // Narrative text into Slack: &, < and > escaped (a customer's "<!channel>" or "<@U…>" can't ping anyone); a line
@@ -755,4 +834,4 @@ function noteHtml(kind, esc, { decision = null, names = {}, permalink = null } =
     `<p><i>${INTERNAL}</i></p>`,
   ].join("");
 }
-module.exports = { fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, usageRows, noteHtml, ownWords, etTime, clip };
+module.exports = { featureRows, fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, usageRows, noteHtml, ownWords, etTime, clip };

@@ -841,3 +841,147 @@ test("a failed post leaves no record behind, so the next click isn't a duplicate
     assert.match(client.calls.find((c) => c[0] === "post")[1].text, /I'm not a member of <#C075KKQHSHW>/);
   } finally { s.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// ---- 🧩 Features (successFeatures.js): their setup, read as the team's owner ----
+// The least a card needs: the real test ticket's Chargebee billing, nothing else.
+const baseCardFacts = () => ({ at: Date.now(), ticket: { id: "1", url: sf.ticketLink("1") }, name: "Yvette Erger", email: "y@example.com", correspondence: [], chargebee: sf.chargebeeFacts(DCA), stripe: null, mio: null, usage: null, features: null, deals: null, warnings: [], verification: [], sources: [], matched: {} });
+// What owner-read hands back for a team with two readable hubs and one on another team (files already redacted).
+function featureFixture(dir) {
+  const save = (name, body) => { const f = path.join(dir, name); fs.writeFileSync(f, JSON.stringify(body)); return f; };
+  const H1 = "AAAAAAAAAA", H2 = "BBBBBBBBBB";
+  const reads = [
+    { path: "hubs/{hub}?include=esp", hub: H1, file: save("01.json", { data: { esp: { mail_host: "smtp.example.com", mail_password: "[redacted]", is_enabled: true, credentials_failed_at: "2026-10-02T12:00:00.000000Z" }, hub_switchers: [{ id: 1 }], has_mobile_app: false } }) },
+    { path: "hubs/{hub}?include=esp", hub: H2, file: save("02.json", { data: { esp: null, hub_switchers: [], has_mobile_app: true } }) },
+    { path: "hubs/{hub}/attributes", hub: H1, file: save("03.json", { total: 3, data: [{}, {}, {}] }) },
+    { path: "hubs/{hub}/attributes", hub: H2, file: save("04.json", { total: 0, data: [] }) },
+    { path: "hubs/{hub}/discussion-category", hub: H1, file: save("05.json", { data: [{ is_default: true, access_level: "public" }, { is_default: false, access_level: "secret", segment_id: 5 }] }) },
+    { path: "hubs/{hub}/discussion-category", hub: H2, file: save("06.json", { data: [{ is_default: true, access_level: "public" }] }) },
+    { path: "hubs/{hub}/email-templates", hub: H1, error: "HTTP 500" },
+    { path: "hubs/{hub}/email-templates", hub: H2, file: save("07.json", { data: [] }) },
+    { path: "segments?limit=100", file: save("08.json", { total: 3, data: [
+      { title: "VIP buyers", audiences_count: 12, created_at: "2026-03-01T12:00:00.000000Z", updated_at: "2026-09-14T12:00:00.000000Z", groups: [{ conditions: [{ condition: "tags" }, { condition: "27049" }] }] },
+      { title: "Week 2 drip", audiences_count: 0, created_at: "2026-04-01T12:00:00.000000Z", updated_at: null, groups: [{ conditions: [{ condition: "date_registered" }] }] },
+      { title: "Paid", audiences_count: 4, created_at: "2026-05-01T12:00:00.000000Z", groups: [{ conditions: [{ condition: "plans" }] }] }] }) },
+    { path: "webhooks?limit=100", file: save("09.json", { data: [
+      { url: "https://hooks.zapier.com/hooks/catch/1/abc", secret: "[redacted]", enabled: true, created_at: "2026-07-01T12:00:00Z", events: [{ event: "segment.audience.added" }] },
+      { url: "https://hooks.zapier.com/hooks/catch/1/def", enabled: false, created_at: "2026-08-20T12:00:00Z", events: [] },
+      { url: "https://hook.us1.make.com/xyz", enabled: true, created_at: "2026-06-01T12:00:00Z", events: [{ event: "audience.activity.added" }, { event: "hub.audience.onboarding_completed" }] }] }) },
+    { path: "data/attributes?limit=100", file: save("10.json", { total: 33, data: [{ created_at: "2026-02-01T12:00:00Z" }] }) },
+    { path: "achievements?limit=100", file: save("11.json", { total: 3, data: [{ enabled: true }, { enabled: false }, { enabled: false }] }) },
+    { path: "playlists?limit=100", truncated: true, file: save("12.json", { total: 216, data: [{ scheduled_at: "2026-12-01 00:00:00", segments: [] }, { scheduled_at: null, segments: [{ id: 1 }] }] }) },
+    { path: "team-invitations?limit=100", file: save("13.json", { data: [{ email: "owner@example.com", status: "accepted", last_seen_at: new Date(Date.now() - 5 * 864e5).toISOString() }, { email: "va@example.com", status: "accepted", last_seen_at: "2025-01-01T12:00:00Z" }, { email: "new@example.com", status: "pending" }] }) },
+    { path: "audience/imports?limit=100", file: save("14.json", { total: 2, data: [{ status: "done", created_at: "2026-08-12T14:38:39.000000Z" }, { status: "failed", created_at: "2026-05-01T12:00:00Z" }] }) },
+    { path: "connections", file: save("15.json", { data: [{ type: "zoom" }, { type: "local" }, { type: "graph" }, { type: "convertkit" }] }) },
+    { path: "widgets", file: save("16.json", { total: 0, data: [] }) },
+  ];
+  return { ok: true, seconds: 9, hub: { id: 1, hash: H1 }, hubs: [{ id: 1, hash: H1, title: "Ops Course", readable: true }, { id: 2, hash: H2, title: "Members", readable: true }, { id: 3, hash: "CCCCCCCCCC", title: "Other", readable: false }], reads };
+}
+const ENTITLEMENTS = [["Segmenting", "true"], ["Audience Attributes", "true"], ["Achievements", "true"], ["Discussions", "true"], ["Custom Email Host", "true"], ["Custom Hub Onboarding", "true"], ["Team Accounts", "5"], ["Widgets", "Unlimited"], ["Hub Switcher", "true"], ["Playlist Scheduling", "true"], ["Send Email", "true"], ["Copilot", "false"]]
+  .map(([feature_name, value]) => ({ feature_name, value, is_enabled: true })).concat([{ feature_name: "Webhooks", value: "true", is_enabled: false }]);
+
+test("features: their setup counted from the owner's reads; no titles, emails, URLs or secrets kept", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "feat-"));
+  try {
+    const x = require("./successFeatures").summarize(featureFixture(dir), (f) => JSON.parse(fs.readFileSync(f, "utf8")));
+    assert.deepStrictEqual(x.segments, { count: 3, more: false, withMembers: 2, rules: ["tags", "member attributes", "signup date (drip)", "paid plans"], drip: 1, last: Date.parse("2026-09-14T12:00:00Z") });
+    assert.deepStrictEqual([x.zapier.count, x.zapier.on, x.zapier.last], [2, 1, Date.parse("2026-08-20T12:00:00Z")], "Zapier hooks are zaps, not webhooks");
+    assert.deepStrictEqual([x.webhooks.count, x.webhooks.on, x.webhooks.to, x.webhooks.events], [1, 1, { make: 1 }, ["member activity", "onboarding done"]]);
+    assert.deepStrictEqual([x.attributes.count, x.achievements, x.playlists], [33, { count: 3, on: 1, more: false }, { count: 216, read: 2, scheduled: 1, locked: 1 }]);
+    assert.deepStrictEqual([x.seats, x.imports], [{ count: 2, pending: 1, active30: 1 }, { count: 2, failed: 1, last: Date.parse("2026-08-12T14:38:39Z") }]);
+    assert.deepStrictEqual([x.sources, x.kit, x.zapierApp, x.widgets], [["Zoom", "OneDrive"], true, false, { count: 0 }]);
+    assert.deepStrictEqual(x.emailHost, [{ hub: "Ops Course", set: true, enabled: true, failingSince: Date.parse("2026-10-02T12:00:00Z") }, { hub: "Members", set: false, enabled: false, failingSince: null }]);
+    assert.deepStrictEqual([x.switcher, x.mobileApp, x.questions, x.spaces, x.emails], [1, 1, { count: 3, hubs: 1 }, { count: 3, made: 1, secret: 1, locked: 1 }, { count: 0 }]);
+    assert.deepStrictEqual([x.hubs, x.skippedHubs, x.errors], [2, 1, ["hub emails"]], "the hub on another team and the failed read are named, not counted as zero");
+    assert.doesNotMatch(JSON.stringify(x), /hooks\.zapier|make\.com|catch|smtp\.example|redacted|@example|VIP buyers|Week 2|"Paid"/, "only counts and kinds leave the summary");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("features: one row per feature set up, the plan beside it, and one row for what the plan has that they never set up", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "feat-"));
+  try {
+    const sfe = require("./successFeatures");
+    const x = sfe.summarize(featureFixture(dir), (f) => JSON.parse(fs.readFileSync(f, "utf8")));
+    const f = { features: { ok: true, ...x, plan: sfe.planFeatures(ENTITLEMENTS) } };
+    const r = sd.featureRows(f);
+    assert.deepStrictEqual(r.rows.map((x) => [x.label, x.value, x.plan]), [
+      ["Segments", "3 segments, 2 with members · rules on tags, member attributes, signup date (drip), paid plans · last change Sep 14, 2026", "✓"],
+      ["Automations", "1 drip segment (by signup date) · 1 scheduled playlist · Kit connected", "✓"],
+      ["Zapier", "2 zaps (1 on) · last added Aug 20, 2026", ""],
+      ["Webhooks", "1 webhook (1 on), 1 to Make · on member activity, onboarding done · last added Jun 1, 2026", "✗ Not in plan"],
+      ["Segment-locked content", "1 playlist+, 1 space", "✓"],
+      ["Audience attributes", "33 attributes · last added Feb 1, 2026", "✓"],
+      ["Onboarding questions", "3 questions on 1 hub", "✓"],
+      ["Achievements", "1 on, of 3", "✓"],
+      ["Community spaces", "1 space made (1 secret)", "✓"],
+      ["Custom email host", "⚠️ failing since Oct 2, 2026 (Ops Course)", "✓"],
+      ["Member imports", "2 imports (1 failed) · last Aug 12, 2026", ""],
+      ["Team seats", "2 people, 1 invite pending · 1 active in the last 30 days", "5"],
+      ["Import sources", "Zoom, OneDrive", ""],
+      ["Hub switcher", "on 1 hub", "✓"],
+      ["Mobile app", "on 1 hub", ""],
+    ]);
+    assert.deepStrictEqual(r.unused, ["Hub emails", "Widgets"], "in the plan, never set up; a feature neither used nor in the plan isn't listed");
+    assert.equal(r.note, "🧩 1 hub on another team not read · couldn't read hub emails");
+    // On the card: under Usage, before Subscriptions, as a three-column table with the "Not set up" row last.
+    const esc = { id: "E1", status: "pending_review", initiator: "U1", created_at: Date.now(), facts: { ...baseCardFacts(), ...f }, draft: { issue: "refund request" } };
+    const blocks = sd.postMessage(esc, []).attachments[0].blocks;
+    const heads = blocks.map((b) => (b.type === "section" && b.text ? b.text.text : "")).filter((t) => /^\*(📊|🧩|🔁|🧾)/.test(t));
+    assert.deepStrictEqual(heads, ["*🧩 Features used*", "*🔁 Subscriptions*", "*🧾 Purchase history*"], "right under Usage (none here), before the billing tables");
+    const read = (c) => c.elements[0].elements.map((e) => e.text).join("");
+    const table = blocks.find((b) => b.type === "table" && read(b.rows[0][0]) === "Feature");
+    assert.deepStrictEqual(table.rows[0].map(read), ["Feature", "Their setup", "Plan"]);
+    assert.deepStrictEqual(table.rows[table.rows.length - 1].map(read), ["Not set up", "Hub emails, Widgets", "✓ in plan"]);
+    assert.ok(table.rows.every((row) => row.every((c) => read(c).length > 0)), "no empty cell (Slack refuses them)");
+    assert.ok(texts(blocks).includes("🧩 1 hub on another team not read · couldn't read hub emails"));
+    // For the model: the same lines, and it may cite them.
+    const lines = sd.plainLines(esc.facts).join("\n");
+    assert.match(lines, /Features they set up \(read from their account\):\n  Segments: 3 segments, 2 with members/);
+    assert.match(lines, /  Webhooks: .* \[plan: ✗ Not in plan\]/);
+    assert.match(lines, /In their plan but never set up: Hub emails, Widgets/);
+    assert.match(sd.narrativePrompt({ facts: esc.facts }), /use only the Usage and Features lines/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("features: read as the owner of the billed team's live hubs, files deleted after; failures are a short reason; a switch turns it off", async () => {
+  const sfe = require("./successFeatures");
+  const team = { id: 89725, name: "Ops", hubs: [{ id: 1, title: "Ops Course" }, { id: 2, title: "Old", trashed: true }, { id: 3, title: "Members" }, { id: 4, title: "A" }, { id: 5, title: "B" }, { id: 6, title: "C" }] };
+  let seen = null;
+  const ok = await sfe.featureFacts({ team }, { run: async (hubs, dir) => { seen = { hubs, dir }; const res = featureFixture(dir); res.hubs = res.hubs.slice(0, 2); return res; } });
+  assert.deepStrictEqual(seen.hubs, [1, 3, 4, 5], "live hubs only, at most 4");
+  assert.equal(fs.existsSync(seen.dir), false, "the owner's raw reads are deleted");
+  assert.deepStrictEqual([ok.ok, ok.segments.count, ok.emailHost[0].hub], [true, 3, "Ops Course"]);
+  // a file outside the run's folder is never read
+  const outside = await sfe.featureFacts({ team }, { run: async (hubs, dir) => ({ ok: true, hub: { id: 1, hash: "AAAAAAAAAA" }, reads: [{ path: "segments?limit=100", file: "/etc/hosts" }] }) });
+  assert.deepStrictEqual([outside.segments, outside.errors], [undefined, ["segments", "webhooks", "attributes", "achievements", "playlists", "team seats", "imports", "import sources", "widgets", "hub settings", "onboarding questions", "spaces", "hub emails"]], "unreadable, so named, not zero");
+  const cases = [
+    ["hub AAAA isn't readable as its owner (HTTP 403); the owner's active team may be another team, and switching it would change the customer's account, so stop here", "their account is switched to another team"],
+    ["Nova session expired: run node ~/mio-da-server/src/novaReauth.js auto", "the Nova sign-in had expired"],
+    ["CRITICAL: still impersonating — run node ~/mio-da-server/src/novaReauth.js auto before anything else", "the sign-out check failed (Nova needs a re-login)"],
+    ["timed out", "it took too long"],
+    ["Nova hub 12: HTTP 500 for team owner@example.com", "the lookup failed"],
+  ];
+  for (const [error, reason] of cases) assert.deepStrictEqual(await sfe.featureFacts({ team }, { run: async () => ({ ok: false, error }) }), { ok: false, reason }, error);
+  assert.deepStrictEqual(await sfe.featureFacts({ team: { hubs: [{ id: 2, trashed: true }] } }, { run: async () => assert.fail("no read without a live hub") }), { ok: false, reason: "no live hub to read" });
+  process.env.SUCCESS_FEATURES = "off";
+  try { assert.equal((await sfe.featureFacts({ team }, { run: async () => assert.fail("switched off") })).off, true); } finally { delete process.env.SUCCESS_FEATURES; }
+  // On the card: a failure is one grey line; switched off shows nothing.
+  assert.ok(texts(sd.summaryBlocks({ facts: { ...baseCardFacts(), features: { ok: false, reason: "the Nova sign-in had expired" } }, draft: {} }, { table: true })).includes("🧩 Features: couldn't read their setup (the Nova sign-in had expired)."));
+  assert.ok(!texts(sd.summaryBlocks({ facts: { ...baseCardFacts(), features: { ok: false, off: true, reason: "x" } }, draft: {} }, { table: true })).some((t) => /Features/.test(t)));
+});
+
+test("features: gatherFacts reads them for the billed team once usage finds it, with the plan's entitlements from its subscription", async () => {
+  let asked = null, sub = null;
+  const usage = async () => ({ teams: [{ id: 7, billed: false, hubs: [] }, { id: 89725, billed: true, name: "Ops", hubs: [{ id: 1, title: "Ops Course" }] }], memberOf: [], app: null, tickets: null, errors: [] });
+  const features = async ({ team }) => { asked = team.id; return { ok: true, hubs: 1, segments: { count: 2, more: false, withMembers: 1, rules: ["tags"], drip: 0, last: null }, errors: [] }; };
+  const cb = { ...fakeCb(), entitlements: async (id) => { sub = id; return ENTITLEMENTS; } };
+  const f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb, assess: fakeAssess(), usage, features });
+  assert.deepStrictEqual([asked, sub, f.features.ok, f.features.plan.segmenting, f.features.plan.webhooks], [89725, "s1", true, "true", undefined]);
+  assert.ok(f.sources.some((s) => /^Features: their setup, read as the team's owner \(Nova, 1 hub\), plan entitlements \(Chargebee\)$/.test(s)));
+  // the plan unknown (no subscription read): the Plan column says "?" rather than guessing
+  const g = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), usage, features });
+  assert.equal(g.features.plan, null);
+  assert.equal(sd.featureRows(g).rows[0].plan, "?");
+  // a features failure never stops the card
+  const h = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), usage, features: async () => { throw new Error("boom"); } });
+  assert.deepStrictEqual([h.features.ok, h.features.reason], [false, "the lookup failed"]);
+});

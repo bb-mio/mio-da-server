@@ -235,7 +235,13 @@ function createChargebeeClient({ apiKey, site } = {}) {
     return out;
   }
 
-  return { lookup, summarize, findCustomersByEmail, getCustomer, isCustomer, consoleUrl, site, recentBilling, valueByEmail, valueByCustomerIds, findCustomersByName, customerCards, billingSnapshot };
+  // What a subscription's plan includes (Success escalations, 2026-11-26): its entitlements, e.g. Segmenting = true,
+  // Team Accounts = 5. Read-only.
+  async function entitlements(subscriptionId) {
+    const d = await get(`subscriptions/${encodeURIComponent(subscriptionId)}/subscription_entitlements`, { limit: 100 });
+    return (d.list || []).map((x) => x.subscription_entitlement || x);
+  }
+  return { lookup, summarize, findCustomersByEmail, getCustomer, isCustomer, consoleUrl, site, recentBilling, valueByEmail, valueByCustomerIds, findCustomersByName, customerCards, billingSnapshot, entitlements };
 }
 
 module.exports = { createChargebeeClient, summarizeSub, DEFAULT_SITE };

@@ -85,7 +85,7 @@ function chargebeeFacts(snap) {
     const name = (ip && ip.name) || current.planItemPriceId || "Unknown plan";
     const per = periodLabel(current.billingPeriod, current.billingPeriodUnit);
     const regular = ip && ip.price != null ? ip.price : current.planUnitPrice;
-    plan = { name, period: per, unit: current.billingPeriodUnit || null, every: Number(current.billingPeriod) || 1, status: current.status, regularPrice: regular, currency: current.currency, link: chargebeeSubscriptionLink(current.id), label: `${name}${per ? `, ${per}` : ""}, ${current.status.replace(/_/g, "-")}${regular != null ? ` (plan price ${money(regular, current.currency)})` : ""}` };
+    plan = { name, subscriptionId: current.id, period: per, unit: current.billingPeriodUnit || null, every: Number(current.billingPeriod) || 1, status: current.status, regularPrice: regular, currency: current.currency, link: chargebeeSubscriptionLink(current.id), label: `${name}${per ? `, ${per}` : ""}, ${current.status.replace(/_/g, "-")}${regular != null ? ` (plan price ${money(regular, current.currency)})` : ""}` };
     const recurring = current.coupons.map((c) => ({ ...c, k: coupon(c.id) })).filter((c) => c.k && !c.k.error && c.k.durationType !== "one_time" && !(c.k.durationType === "limited_period" && c.appliedCount >= (c.k.durationMonths || 0)));
     if (current.status === "non_renewing") { renewal = `Set to cancel at the end of the term on ${fmtDate(current.currentTermEnd) || "an unknown date"}; no further renewal is scheduled`; renewalShort = `cancels ${fmtDate(current.currentTermEnd) || "at the end of the term"}`; }
     else if (current.status === "cancelled") { renewal = `Cancelled ${fmtDate(current.cancelledAt) || "(date unknown)"}${current.cancelReason ? ` (${current.cancelReason.replace(/_/g, " ")})` : ""}`; renewalShort = `cancelled ${fmtDate(current.cancelledAt) || ""}`.trim(); }
@@ -267,8 +267,8 @@ function mioFacts(m) {
 }
 
 // ---- gather everything for one ticket (PRD 4, steps 3-5) ----
-async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, usage = null, log = () => {}, now = Date.now }) {
-  const f = { at: now(), ticket: { id: String(ticketId), url: `https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${ticketId}` }, contact: null, name: null, email: null, correspondence: [], chargebee: null, stripe: null, mio: null, usage: null, deals: null, warnings: [], verification: [], sources: [], needsConfirm: false, matched: {} };
+async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, usage = null, features = null, log = () => {}, now = Date.now }) {
+  const f = { at: now(), ticket: { id: String(ticketId), url: `https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${ticketId}` }, contact: null, name: null, email: null, correspondence: [], chargebee: null, stripe: null, mio: null, usage: null, features: null, deals: null, warnings: [], verification: [], sources: [], needsConfirm: false, matched: {} };
   const warn = (m) => { f.warnings.push(m); log(`success facts ${ticketId}: ${m}`); };
   let t = null;
   try {
@@ -292,6 +292,8 @@ async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, usage = 
   // Usage (successUsage.js): the team billed on these Chargebee customers, its content, hubs and members, app activity,
   // earlier tickets. Started now, alongside what follows; read at the end.
   const usageP = email && usage ? soft(usage({ email, chargebeeIds: (cbCustomers || []).map((c) => String(c.id)), contactId: contact && contact.id, ticketId, ticketAt: Date.parse((t && t.createdAt) || "") || null }), "Usage lookup") : null;
+  // Features (successFeatures.js): their setup, read as the team's owner, once the usage lookup has found the team.
+  const featuresP = usageP && features ? usageP.then((u) => { const team = u && (u.teams.find((x) => x.billed) || u.teams[0]); return team ? features({ team }).catch((e) => ({ ok: false, reason: "the lookup failed", error: e.message })) : null; }) : null;
 
   // HubSpot (5.1)
   f.correspondence = (emails || []).map((m) => ({ at: m.ts || null, from: m.from || "", who: m.from && !STAFF.test(m.from) ? "customer" : "us", subject: m.subject || "", text: String(m.text || "").replace(/\n{3,}/g, "\n\n").slice(0, 2500) }));
@@ -363,6 +365,15 @@ async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, usage = 
     if (u) {
       for (const e of u.errors) warn(`Usage: ${e}; that part of the usage is unknown`);
       f.sources.push(`Usage: ${u.teams.length ? `team ${u.teams.map((x) => x.id).join(", ")} (Nova)` : `no creator account${(u.memberOf || []).length ? `, member of ${u.memberOf.length} hub${u.memberOf.length === 1 ? "" : "s"}` : ""} (Nova)`}${u.app ? ", app activity (PostHog)" : ""}${u.tickets ? ", earlier tickets (HubSpot)" : ""}`);
+    }
+  }
+  if (featuresP) {
+    const sub = f.chargebee && f.chargebee.ok && f.chargebee.plan && f.chargebee.plan.subscriptionId;
+    const [fx, ent] = await Promise.all([featuresP, sub && cb && cb.entitlements ? cb.entitlements(sub).catch(() => null) : null]);
+    if (fx) {
+      f.features = { ...fx, plan: require("./successFeatures").planFeatures(ent) };
+      if (fx.ok) f.sources.push(`Features: their setup, read as the team's owner (Nova, ${fx.hubs} hub${fx.hubs === 1 ? "" : "s"})${ent ? ", plan entitlements (Chargebee)" : ""}`);
+      else log(`success facts ${ticketId}: features not read (${fx.reason}${fx.error ? `: ${fx.error}` : ""})`);
     }
   }
   if (f.contact) f.matched.hubspotContact = f.contact.id;
