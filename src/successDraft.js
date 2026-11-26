@@ -387,8 +387,6 @@ function duplicateView({ existing, ticketId, test, card, source }) {
 }
 
 // ---- the post in #8-mio-success-questions (PRD 7, 8) ----
-// The charge, linked to the page it's refunded on when there is one.
-const chargeLink = (d) => (d.refund_link ? `<${d.refund_link}|${d.charge_ref}>` : d.charge_ref);
 const radio = (text, value) => ({ text: { type: "plain_text", text }, value });
 const round2 = (n) => Math.round(Number(n) * 100) / 100;
 const CANCEL_SCOPE = "Cancel subscription";
@@ -407,10 +405,10 @@ const scopeText = (s) => (s === CANCEL_SCOPE ? "Also cancel the subscription" : 
 function decisionLine(d) {
   const who = `<@${d.actor}>`;
   const over = d.override_reason ? ` (changed the earlier decision: ${d.override_reason})` : "";
-  const cancel = d.scope === CANCEL_SCOPE ? `. Cancel: ${d.cancel_link ? `<${d.cancel_link}|${d.cancel_label || "the subscription"}>` : "the subscription"}` : d.scope ? `. ${scopeText(d.scope)}` : "";
-  const many = chargesOf(d);
-  const charges = many ? `${many.length} charges: ${many.map((c) => (c.link ? `<${c.link}|${c.ref}>` : c.ref)).join("; ")}` : chargeLink(d);
-  if (d.action === "approve") return `🟢 *${d.scope === CANCEL_SCOPE ? "Refund and Cancel" : "Refund"}* approved by ${who}: ${amountText(d)}, ${charges}${cancel}${d.comment ? `. Note: ${d.comment}` : ""}${over}`;
+  // The card's history is a summary (Brandon, 2026-11-26: "Dont need to list the links to the invoices in decision
+  // history. Just show number of charges"); the links are in the thread reply and the HubSpot note.
+  const n = (chargesOf(d) || [d.charge_ref].filter(Boolean)).length;
+  if (d.action === "approve") return `🟢 *${d.scope === CANCEL_SCOPE ? "Refund and Cancel" : "Refund"}* approved by ${who}: ${amountText(d)}, ${n} charge${n === 1 ? "" : "s"}${d.scope && d.scope !== CANCEL_SCOPE ? `. ${scopeText(d.scope)}` : ""}${d.comment ? `. Note: ${d.comment}` : ""}${over}`;
   if (d.action === "deny") return `🔴 ${who} denied the refund. Reason: ${d.comment}${over}`;
   if (d.action === "other") return `${d.status_to === "more_info" ? "🟠" : "🔵"} ${who}${d.category ? ` (${d.category})` : ""}: ${d.comment}${over}`;
   if (d.action === "reopen") return `↩️ ${who} re-opened the review: ${d.comment}`;

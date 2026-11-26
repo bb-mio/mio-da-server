@@ -266,7 +266,7 @@ test("approve form: full / full with 5% fee / partial in words; one Cancel subsc
   r = sd.readDecision("approve", vals({ f_charge: cb, f_amount_mode: { selected_option: { value: "partial" } }, f_amount: "$99, the last 3 months", f_cancel: { selected_options: [{ value: "cancel" }] } }), esc);
   assert.deepStrictEqual([r.decision.amount, r.decision.amount_note, r.decision.scope], [99, "$99, the last 3 months", "Cancel subscription"]);
   assert.equal(sd.decisionReply({ ...r.decision, actor: "UK" }, "UZYRA"), `✅ *Refund and Cancel approved* · <@UZYRA>\n\n*Refund here:* <${sf.chargebeeInvoiceLink("105041")}|AI Creator Lab, Aug 20, 2026 (Chargebee)>\n\n*Cancel here:* <https://cb.example/d/subscriptions/s1|AI Creator Lab subscription (Chargebee)>\n\n*Amount:* *$99* ($99, the last 3 months)\n\n*Approved by:* <@UK>`, "Refund and Cancel first, where to refund and where to cancel, then one line per detail");
-  assert.match(sd.decisionLine({ ...r.decision, actor: "UK" }), /^🟢 \*Refund and Cancel\* approved by <@UK>: \*\$99\* \(\$99, the last 3 months\), <https:[^|]+\|AI Creator Lab, Aug 20, 2026 \(Chargebee\)>\. Cancel: <https:\/\/cb\.example\/d\/subscriptions\/s1\|AI Creator Lab subscription \(Chargebee\)>$/);
+  assert.equal(sd.decisionLine({ ...r.decision, actor: "UK" }), "🟢 *Refund and Cancel* approved by <@UK>: *$99* ($99, the last 3 months), 1 charge", "the history is a summary; the links are in the reply");
   // partial in words only: "3" isn't money; whoever refunds works out the amount
   r = sd.readDecision("approve", vals({ f_charge: cb, f_amount_mode: { selected_option: { value: "partial" } }, f_amount: "last 3 months worth" }), esc);
   assert.deepStrictEqual([r.errors, r.decision.amount, r.decision.amount_note], [undefined, null, "last 3 months worth"]);
@@ -457,7 +457,7 @@ test("a refund can cover several charges: their total, one Refund here line each
     "*Amount:* *$146* (2 charges)",
     "*Approved by:* <@UK>",
   ].join("\n\n"));
-  assert.match(sd.decisionLine({ ...r.decision, actor: "UK" }), /approved by <@UK>: \*\$146\*, 2 charges: <https:[^|]+\|membership\.io plan, Nov 4, 2026 \(Chargebee\)>; <https:[^|]+\|AI Creator Lab Monthly, Oct 3, 2026 \(Stripe\)>/);
+  assert.equal(sd.decisionLine({ ...r.decision, actor: "UK" }), "🟢 *Refund and Cancel* approved by <@UK>: *$146*, 2 charges", "the number of charges, no links");
   assert.match(sd.noteHtml("decision", { id: "E1", facts: f, draft: {}, permalink: null }, { decision: { ...r.decision, actor: "UK" }, names: { UK: "Karleigh" } }), /<p><b>Refund here:<\/b><br>• <a href="[^"]+">membership\.io plan, Nov 4, 2026 \(Chargebee\)<\/a> · \$119<br>• <a href="[^"]+">AI Creator Lab Monthly, Oct 3, 2026 \(Stripe\)<\/a> · \$27<\/p>/);
   // the 5% fee and a partial amount apply to the charges together
   r = sd.readDecision("approve", vals({ f_charge: two, f_amount_mode: { selected_option: { value: "fee" } } }), esc);
@@ -583,7 +583,7 @@ test("live flow: post once, sync the card and thread, note written once and retr
     assert.equal(reply.thread_ts, posted.message_ts);
     const refreshed = client.calls.filter((c) => c[0] === "update" && c[1].ts === posted.message_ts).pop();
     assert.equal(refreshed[1].attachments[0].color, "#16A34A", "the card turns green on approval");
-    assert.match(JSON.stringify(refreshed[1].attachments), /🟢 \*Refund\* approved by <@UKARLEIGH>: \*\$119\*, <https:\/\/searchie\.chargebee\.com\/d\/invoices\/105041\|membership\.io plan, Nov 4, 2026 \(Chargebee\)>/, "the decision history on the post carries the link too");
+    assert.match(JSON.stringify(refreshed[1].attachments), /🟢 \*Refund\* approved by <@UKARLEIGH>: \*\$119\*, 1 charge/, "the card's decision history: a summary without links");
     assert.ok(client.calls.some((c) => c[0] === "update" && c[1].ts === s.get("E1").status_ts && /Refund approved, pending processing/.test(c[1].text)));
     assert.equal(notes.length, 3);
     assert.equal(notes[2].body, [
