@@ -85,7 +85,7 @@ function chargebeeFacts(snap) {
     const name = (ip && ip.name) || current.planItemPriceId || "Unknown plan";
     const per = periodLabel(current.billingPeriod, current.billingPeriodUnit);
     const regular = ip && ip.price != null ? ip.price : current.planUnitPrice;
-    plan = { name, period: per, unit: current.billingPeriodUnit || null, every: Number(current.billingPeriod) || 1, status: current.status, regularPrice: regular, currency: current.currency, label: `${name}${per ? `, ${per}` : ""}, ${current.status.replace(/_/g, "-")}${regular != null ? ` (plan price ${money(regular, current.currency)})` : ""}` };
+    plan = { name, period: per, unit: current.billingPeriodUnit || null, every: Number(current.billingPeriod) || 1, status: current.status, regularPrice: regular, currency: current.currency, link: chargebeeSubscriptionLink(current.id), label: `${name}${per ? `, ${per}` : ""}, ${current.status.replace(/_/g, "-")}${regular != null ? ` (plan price ${money(regular, current.currency)})` : ""}` };
     const recurring = current.coupons.map((c) => ({ ...c, k: coupon(c.id) })).filter((c) => c.k && !c.k.error && c.k.durationType !== "one_time" && !(c.k.durationType === "limited_period" && c.appliedCount >= (c.k.durationMonths || 0)));
     if (current.status === "non_renewing") { renewal = `Set to cancel at the end of the term on ${fmtDate(current.currentTermEnd) || "an unknown date"}; no further renewal is scheduled`; renewalShort = `cancels ${fmtDate(current.currentTermEnd) || "at the end of the term"}`; }
     else if (current.status === "cancelled") { renewal = `Cancelled ${fmtDate(current.cancelledAt) || "(date unknown)"}${current.cancelReason ? ` (${current.cancelReason.replace(/_/g, " ")})` : ""}`; renewalShort = `cancelled ${fmtDate(current.cancelledAt) || ""}`.trim(); }
@@ -167,6 +167,18 @@ function chargebeeFacts(snap) {
     customers: snap.customers || [],
     plan, renewal, renewalShort,
     addons: current ? current.addons.map((a) => `${(price(a.id) || {}).name || a.id}${a.quantity > 1 ? ` x${a.quantity}` : ""}`) : [],
+    // The recurring add-ons and the other live subscriptions, for the card's Subscriptions table (Brandon,
+    // 2026-11-26: "recurring addons need to be in a table").
+    addonList: current ? current.addons.map((a) => {
+      const ip = price(a.id) || {};
+      const each = ip.price != null ? ip.price : a.quantity ? a.amount / a.quantity : null;
+      return { name: ip.name || a.id, quantity: a.quantity || 1, total: a.amount || (each != null ? each * (a.quantity || 1) : null), currency: ip.currency || current.currency, every: ip.period || current.billingPeriod, unit: ip.periodUnit || current.billingPeriodUnit };
+    }) : [],
+    otherLive: others.filter((s) => LIVE.includes(s.status)).map((s) => {
+      const ip = price(s.planItemPriceId) || {};
+      const when = s.status === "non_renewing" ? `cancels ${fmtDate(s.currentTermEnd)}` : s.nextBillingAt ? `renews ${fmtDate(s.nextBillingAt)}` : "";
+      return { name: ip.name || s.planItemPriceId || s.id, status: s.status, price: ip.price != null ? ip.price : s.planUnitPrice, currency: s.currency, every: s.billingPeriod, unit: s.billingPeriodUnit, when, link: chargebeeSubscriptionLink(s.id) };
+    }),
     dues: current && current.dues > 0 ? money(current.dues, current.currency) : null,
     otherSubscriptions: others.map((s) => `${(price(s.planItemPriceId) || {}).name || s.planItemPriceId || s.id} (${s.status.replace(/_/g, " ")}, ${s.id})`),
     net, gross, refunded,
@@ -242,8 +254,12 @@ function mioFacts(m) {
   });
   const failed = m.failed.slice().sort((a, b) => (b.created || 0) - (a.created || 0)).slice(0, 3).map((c) => ({ date: c.created, amount: round2(c.amount / 100), currency: String(c.currency || "usd").toUpperCase(), what: c.what, reason: String(c.failure.reason || c.failure.code || "no reason given").replace(/_/g, " "), link: c.link }));
   const disputes = m.disputes.map((d) => ({ id: d.id, amount: round2(d.amount / 100), currency: String(d.currency || "usd").toUpperCase(), reason: String(d.reason || "").replace(/_/g, " "), status: String(d.status || "").replace(/_/g, " "), dueBy: d.dueBy, link: d.link }));
+  // Live subscriptions, plus a former Creator Lab or V3 membership, for the Subscriptions table.
+  const keep = (m.subscriptions || []).filter((s) => s.live);
+  for (const s of [m.creatorLab, m.v3Plan]) if (s && !s.live && !keep.some((k) => k.id === s.id)) keep.push(s);
+  const subs = keep.map((s) => ({ name: s.products.join(" + ") || "subscription", category: s.category, amount: s.amount != null ? round2(s.amount / 100) : null, currency: String(s.currency || "usd").toUpperCase(), interval: s.interval, status: s.status, live: s.live, periodEnd: s.periodEnd, cancelAtPeriodEnd: s.cancelAtPeriodEnd, ended: s.endedAt || s.canceledAt || null, link: s.link }));
   return {
-    ok: true, customers: m.customers.length, creatorLab, payments: stripePayments("mio", direct), failed, disputes,
+    ok: true, customers: m.customers.length, creatorLab, subs, payments: stripePayments("mio", direct), failed, disputes,
     disputedCharges: m.charges.filter((c) => c.disputed).length,
     netUsd: round2(m.directNetUsd || 0), byCategory: Object.fromEntries(Object.entries(m.byCategory).map(([k, v]) => [k, round2(v / 100)])),
     partial: Boolean(m.partial), errors: m.errors || [],

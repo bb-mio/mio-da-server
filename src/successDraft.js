@@ -105,7 +105,7 @@ const plainLines = (f) => {
     `Membership.io plan: ${b.plan}`,
     ...(b.creatorLab != null ? [`Creator Lab: ${b.creatorLab}`] : []),
     `TME+: ${b.tme}`,
-    ...(b.products.length ? [`Other TME: ${b.products.join(", ")}`] : []),
+    ...(() => { const r = subscriptionRows(f); return r.length ? ["Subscriptions:", ...r.map((x) => `  ${x.name.replace(/^➕ /, "")}: ${[x.price, x.status.replace(/^(🟢|⚠️) /, ""), x.when].filter(Boolean).join(", ")}`)] : []; })(),
     ...(b.coupons.length ? [`Coupons: ${b.coupons.join("; ")}`] : []),
     ...(b.dups.length ? [`Possible duplicate charges (same product, amount and day, each a separate charge): ${b.dups.join("; ")}`] : []),
     "Payments (newest first, one charge per line):",
@@ -258,7 +258,9 @@ function paymentSections(rows, total) {
 // paymentSections).
 const SHOWN_ROWS = 12;
 function cell(text, { link = null, bold = false, strike = false } = {}) {
-  const el = link ? { type: "link", text: String(text), url: link } : { type: "text", text: String(text) };
+  // Slack refuses an empty cell ("must be more than 0 characters"): a blank one is a single space.
+  const t = String(text == null ? "" : text).trim() ? String(text) : " ";
+  const el = link ? { type: "link", text: t, url: link } : { type: "text", text: t };
   if (bold || strike) el.style = { ...(bold ? { bold: true } : {}), ...(strike ? { strike: true } : {}) };
   return { type: "rich_text", elements: [{ type: "rich_text_section", elements: [el] }] };
 }
@@ -278,6 +280,41 @@ function historyTable(rows, total) {
   const out = [{ type: "table", column_settings: [{ is_wrapped: true }, { align: "right" }, { align: "left" }], rows: [["Product", "Spend", "Purchased"].map((h) => cell(h, { bold: true })), ...body, totalRow] }];
   if (rows.length > shown.length) out.push(context(olderNote(rows.length - shown.length)));
   return out;
+}
+
+// Everything recurring, as one table (Brandon, 2026-11-26: "Other TME ... Add-ons ... need to be made more
+// prominent, recurring addons need to be in a table"): the membership.io plan and its add-ons (Chargebee), other
+// live Chargebee subscriptions, Membership.io Stripe subscriptions (live, or a former Creator Lab / V3 one), and
+// TME / North Results subscriptions (Stripe's TME lookup has no price, so that cell stays empty, never guessed).
+const STATUS_WORD = { active: "🟢 Active", in_trial: "In trial", trialing: "In trial", non_renewing: "Cancelling", cancelled: "Cancelled", canceled: "Cancelled", paused: "Paused", future: "Starts later", past_due: "⚠️ Past due", unpaid: "⚠️ Unpaid", incomplete: "Incomplete", incomplete_expired: "Expired" };
+const statusWord = (st) => STATUS_WORD[st] || cap(String(st || "").replace(/_/g, " "));
+const perText = (every, unit) => (!unit ? "" : Number(every) > 1 ? `/${every} ${unit}s` : `/${unit}`);
+function subscriptionRows(f) {
+  const rows = [];
+  const cb = f.chargebee;
+  if (cb && cb.ok && !cb.notFound && cb.plan) {
+    const p = cb.plan;
+    rows.push({ name: p.name, link: p.link || null, price: p.regularPrice != null ? `${amt(p.regularPrice, p.currency)}${perText(p.every, p.unit)}` : "", status: statusWord(p.status), when: cb.renewalShort || "" });
+    for (const a of cb.addonList || []) rows.push({ name: `➕ ${a.name}${a.quantity > 1 ? ` ×${a.quantity}` : ""} (add-on)`, price: a.total != null ? `${amt(a.total, a.currency)}${perText(a.every, a.unit)}` : "", status: statusWord(p.status), when: cb.renewalShort || "" });
+    for (const o of cb.otherLive || []) rows.push({ name: o.name, link: o.link, price: o.price != null ? `${amt(o.price, o.currency)}${perText(o.every, o.unit)}` : "", status: statusWord(o.status), when: o.when });
+  }
+  if (f.mio && f.mio.ok) {
+    for (const x of f.mio.subs || []) {
+      const when = x.live ? (x.cancelAtPeriodEnd ? `cancels ${fmtDate(x.periodEnd)}` : x.periodEnd ? `renews ${fmtDate(x.periodEnd)}` : "") : x.ended ? `ended ${fmtDate(x.ended)}` : "";
+      rows.push({ name: productName(x.name, LINE[x.category]), link: x.link, price: x.amount != null && x.interval ? `${amt(x.amount, x.currency)}/${x.interval}` : "", status: statusWord(x.status), when });
+    }
+  }
+  if (f.stripe && f.stripe.ok) {
+    const latest = new Map();
+    for (const x of f.stripe.subscriptions || []) { const k = `${x.account}|${x.product}`; if (!latest.has(k) || (x.since || 0) > (latest.get(k).since || 0)) latest.set(k, x); }
+    for (const x of latest.values()) rows.push({ name: productName(x.product, x.account), price: "", status: statusWord(x.status), when: x.endedAt ? `ended ${fmtMs(x.endedAt)}` : x.since ? `since ${fmtMs(x.since)}` : "" });
+  }
+  return rows;
+}
+function subscriptionTable(rows) {
+  if (!rows.length) return [];
+  const body = rows.slice(0, 12).map((r) => [cell(r.name, { link: r.link || null }), cell(r.price || ""), cell(r.status), cell(r.when || "")]);
+  return [section("*🔁 Subscriptions*"), { type: "table", column_settings: [{ is_wrapped: true }, { align: "right" }], rows: [["Subscription", "Price", "Status", "Renews / ends"].map((h) => cell(h, { bold: true })), ...body] }];
 }
 
 // The coupons applied, as their own table under the purchase history: Coupon | Discount | Status | Ends / ended.
@@ -310,8 +347,7 @@ function summaryBlocks(esc, { table = false } = {}) {
     ...b.failed.map((x) => `⚠️ Failed payment: ${x}`),
     ...b.disputes.map((x) => `⚠️ Dispute: ${x}`),
     b.dues ? `⚠️ Outstanding: ${b.dues}` : null,
-    b.products.length ? `🎟️ Other TME: ${b.products.join(", ")}` : null,
-    b.addons.length ? `➕ Add-ons: ${b.addons.join(", ")}` : null,
+    ...(table ? [] : [b.products.length ? `🎟️ Other TME: ${b.products.join(", ")}` : null, b.addons.length ? `➕ Add-ons: ${b.addons.join(", ")}` : null]),
   ].filter(Boolean);
   return [
     { type: "header", text: { type: "plain_text", text: clip(`🚨 Success Escalation | ${f.name || "Customer"}`, 150), emoji: true } },
@@ -319,7 +355,7 @@ function summaryBlocks(esc, { table = false } = {}) {
     ...rows.map((r) => ({ type: "section", fields: r })),
     // Coupons, failed payments, disputes and the like sit under the purchase history, below Slack's fold: above it
     // they pushed the Show more prompt out of sight (Brandon, 2026-11-26).
-    ...(table ? [context(SHOW_MORE), { type: "divider" }, section("*🧾 Purchase history*"), ...historyTable(b.rows, { value: b.totalValue, gaps: b.totalGaps }), ...couponTable(b.couponRows)] : [{ type: "divider" }, ...paymentSections(b.rows, { value: b.totalValue, gaps: b.totalGaps })]),
+    ...(table ? [context(SHOW_MORE), { type: "divider" }, ...subscriptionTable(subscriptionRows(f)), section("*🧾 Purchase history*"), ...historyTable(b.rows, { value: b.totalValue, gaps: b.totalGaps }), ...couponTable(b.couponRows)] : [{ type: "divider" }, ...paymentSections(b.rows, { value: b.totalValue, gaps: b.totalGaps })]),
     ...(small.length ? [context(small.join("\n"))] : []),
   ];
 }
@@ -651,4 +687,4 @@ function noteHtml(kind, esc, { decision = null, names = {}, permalink = null } =
     `<p><i>${INTERNAL}</i></p>`,
   ].join("");
 }
-module.exports = { fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, noteHtml, ownWords, etTime, clip };
+module.exports = { fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, noteHtml, ownWords, etTime, clip };
