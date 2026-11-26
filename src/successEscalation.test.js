@@ -620,6 +620,120 @@ test("pressing the switch: only the DA's admins; the mode flips at once, the cha
   } finally { if (before === undefined) delete process.env.SUCCESS_MODE_FILE; else process.env.SUCCESS_MODE_FILE = before; fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+// ---- usage (successUsage.js): a stand-in Nova / PostHog / HubSpot shaped like the real replies ----
+const novaField = (attribute, value, name) => ({ attribute, value, name: name || attribute });
+const novaRow = (id, fields) => ({ id: { value: id }, fields: Object.entries(fields).map(([k, v]) => novaField(k, v)) });
+function fakeUsageNova({ down = false } = {}) {
+  const calls = [];
+  const nova = async (p) => {
+    calls.push(p);
+    if (down) throw new Error("Nova: Unauthenticated.");
+    if (p.startsWith("/nova-api/users?search=")) return { resources: [novaRow(7, { email: "y@example.com", name: "Yvette" })] };
+    if (p.includes("viaResource=users")) return { resources: [novaRow(500, { name: "Other team", "owner->email": "boss@agency.com", quota: 3600, quota_used: 0, created_at: "2024-01-01 10:00:00" }), novaRow(89725, { name: "Yvette's team", "owner->email": "y@example.com", quota: 900000, quota_used: 94971, created_at: "2025-11-12 18:27:58" })] };
+    if (p === "/nova-api/teams/500") return { resource: { fields: [novaField("ComputedField", "cbOTHER", "Chargebee Customer ID")] } };
+    if (p === "/nova-api/teams/89725") return { resource: { fields: [novaField("quota", 900000), novaField("quota_used", 94971), novaField("ComputedField", "c1", "Chargebee Customer ID"), novaField("ComputedField", "<p><b>Total Video(s) Uploaded : 83</b> Total Hour(s) : 27 Total Zoom Video(s) Uploaded : 4 Total Zoom Hour(s) Uploaded : 7 Total Vimeo Video(s) Uploaded : 0</p>", "Uploaded Video(s)")] } };
+    if (p.startsWith("/nova-api/audiences/count?viaResource=teams&viaResourceId=89725")) return { count: 348 };
+    if (p.includes("viaResource=teams&viaResourceId=89725&viaRelationship=hubs")) return { resources: [novaRow(46050, { title: "Ops Course", domain: "training.example.com", paymentgateway: null, created_at: "2026-01-15 22:22:16", updated_at: "2026-02-11 02:14:33", deleted_at: null }), novaRow(43373, { title: "Old hub", domain: null, paymentgateway: "Stripe", created_at: "2025-11-12 18:30:00", updated_at: "2025-12-03 10:00:00", deleted_at: "2026-01-01 10:00:00" })] };
+    if (p === "/nova-api/hubs/46050") return { resource: { fields: [novaField("ComputedField", "22040 Seconds", "Total content length")] } };
+    if (p === "/nova-api/hubs/43373") return { resource: { fields: [novaField("ComputedField", "720 Seconds", "Total content length")] } };
+    throw new Error(`unexpected Nova read ${p}`);
+  };
+  return { nova, calls };
+}
+const fakePosthog = async (sql) => { assert.match(sql, /distinct_id = 'y@example\.com'/); assert.match(sql, /timestamp >= now\(\) - INTERVAL 365 DAY/); return { columns: ["day"], rows: [["2026-08-22"], ["2026-10-29"], ["2026-11-26"]] }; };
+const fakeHsTickets = { call: async (p) => (p.includes("/associations/tickets") ? { results: [{ toObjectId: 111 }, { toObjectId: 222 }, { toObjectId: 51893655964 }] } : { results: [{ id: "111", properties: { subject: "Renewal question", createdate: "2026-08-25T15:00:00Z" } }, { id: "222", properties: { subject: "Login help", createdate: "2026-01-13T15:00:00Z" } }, { id: "51893655964", properties: { subject: "Cancellation and Refund Request", createdate: "2026-11-26T13:00:00Z" } }] }) };
+
+test("usage: the billed team's members, content, hubs and tenure (Nova), app activity (PostHog), earlier tickets (HubSpot)", async () => {
+  const { nova, calls } = fakeUsageNova();
+  const u = await require("./successUsage").usageFacts({ email: "Y@example.com", chargebeeIds: ["c1"], contactId: "77", ticketId: "51893655964", ticketAt: Date.parse("2026-11-26T13:00:00Z") }, { nova, posthog: fakePosthog, hs: fakeHsTickets, now: () => Date.parse("2026-11-26T18:00:00Z") });
+  assert.deepStrictEqual(u.errors, []);
+  assert.equal(u.teams.length, 1, "the team billed on the Chargebee customer, not the other team this login is on");
+  const t = u.teams[0];
+  assert.deepStrictEqual([t.id, t.billed, t.hoursUsed, t.hoursPlan, t.videos, t.videoSources, t.members], [89725, true, 26.4, 250, 83, [{ source: "Zoom", count: 4 }], 348]);
+  assert.deepStrictEqual(t.hubs.map((h) => [h.title, h.contentHours, Boolean(h.domain), h.payments, h.trashed]), [["Ops Course", 6.1, true, false, false], ["Old hub", 0.2, false, true, true]]);
+  assert.deepStrictEqual(u.app.months.map((m) => [m.month, m.days]), [["2026-06", 0], ["2026-07", 0], ["2026-08", 1], ["2026-09", 0], ["2026-10", 1], ["2026-11", 1]]);
+  assert.deepStrictEqual([u.app.lastBeforeTicket, u.app.lastAny], ["2026-10-29", "2026-11-26"], "the day they came to cancel isn't counted as use");
+  assert.deepStrictEqual([u.tickets.count, u.tickets.latest.map((x) => x.subject)], [2, ["Renewal question", "Login help"]], "this ticket isn't an earlier one");
+  assert.ok(calls.every((p) => p.startsWith("/nova-api/")), "Nova reads only");
+});
+
+test("usage: an outage is named, never shown as zero; an unsafe email never reaches the PostHog query", async () => {
+  const { nova } = fakeUsageNova({ down: true });
+  let asked = 0;
+  const u = await require("./successUsage").usageFacts({ email: "o'brien@example.com" }, { nova, posthog: async () => { asked++; return { columns: ["day"], rows: [] }; } });
+  assert.equal(asked, 0);
+  assert.equal(u.teams.length, 0);
+  assert.match(u.errors.join(" "), /account \(Nova\): Nova: Unauthenticated/);
+  const rows = sd.usageRows({ usage: { ok: true, ...u } }).rows;
+  assert.deepStrictEqual(rows, [{ label: "Account", value: "Unknown (Nova unavailable)" }]);
+});
+
+test("usage on the card: a Usage table and a Hubs table first under the fold; the preview and the model get the same", async () => {
+  const { nova } = fakeUsageNova();
+  const usage = (args) => require("./successUsage").usageFacts(args, { nova, posthog: fakePosthog, hs: fakeHsTickets, now: () => Date.parse("2026-11-26T18:00:00Z") });
+  const hub = fakeHubspot({ fetchTicket: async (id) => ({ id, subject: "Cancellation and Refund Request", stageName: "New", senderEmail: "y@example.com", senderName: "Yvette", createdAt: "2026-11-26T13:00:00Z" }) });
+  const f = await sf.gatherFacts({ ticketId: "51893655964", hubspot: hub, cb: fakeCb(), assess: fakeAssess(), usage });
+  assert.ok(f.sources.some((x) => /^Usage: team 89725 \(Nova\), app activity \(PostHog\), earlier tickets \(HubSpot\)$/.test(x)));
+  const blocks = sd.summaryBlocks({ facts: f, draft: {} }, { table: true });
+  const read = (c) => { const e = c.elements[0].elements[0]; return e.style && e.style.strike ? `~${e.text}~` : e.text; };
+  const tables = blocks.filter((b) => b.type === "table");
+  assert.deepStrictEqual(tables[0].rows.map((r) => r.map(read)), [
+    ["Members", "348"],
+    ["Content", "26.4 of 250 hrs used · 83 videos (4 from Zoom)"],
+    ["Hubs", "1 live, 1 trashed"],
+    ["Customer since", "Nov 12, 2025"],
+    ["App activity (days active)", "Jun 0 · Jul 0 · Aug 1 · Sep 0 · Oct 1 · Nov 1 · last active before this ticket: Oct 29, 2026"],
+    ["Earlier tickets", "2 · latest Aug 25, 2026: Renewal question"],
+  ]);
+  assert.equal(tables[0].rows[5][1].elements[0].elements[0].url, sf.ticketLink("111"), "the latest earlier ticket links to HubSpot");
+  assert.deepStrictEqual(tables[1].rows.map((r) => r.map(read)), [
+    ["Hub", "Content", "Custom domain", "Payments", "Last edited"],
+    ["Ops Course", "6.1 hrs", "Yes", "No", "Feb 10, 2026"],
+    ["~Old hub~", "~0.2 hrs~", "~No~", "~Yes~", "~Dec 3, 2025~"],
+  ], "a trashed hub is struck through");
+  const order = blocks.map((b) => (b.type === "section" && b.text ? b.text.text : "")).filter((x) => /^\*(📊|🔁|🧾)/.test(x));
+  assert.deepStrictEqual(order, ["*📊 Usage*", "*🔁 Subscriptions*", "*🧾 Purchase history*"], "usage first under the fold");
+  assert.match(texts(sd.summaryBlocks({ facts: f, draft: {} })).join("\n"), /\*📊 Usage\*\nMembers: 348\nContent: 26\.4 of 250 hrs used/);
+  const lines = sd.plainLines(f).join("\n");
+  assert.match(lines, /Usage:\n  Members: 348\n  Content: 26\.4 of 250 hrs used · 83 videos \(4 from Zoom\)/);
+  assert.match(lines, /  Hub "Old hub" \(trashed\): 0\.2 hrs content, custom domain no, payments set up, last edited Dec 3, 2025/);
+  assert.match(sd.narrativePrompt({ facts: f }), /never say they didn't use it unless Usage shows 0 hours, 0 videos and no members/);
+  // the lookup failing outright is a warning and an "unknown" row
+  const bad = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), usage: async () => { throw new Error("timeout"); } });
+  assert.ok(bad.warnings.some((w) => /Usage lookup unavailable \(timeout\)/.test(w)));
+  assert.deepStrictEqual(sd.usageRows(bad).rows, [{ label: "Usage", value: "Unknown (the lookup failed)" }]);
+});
+
+test("usage: no creator account, but a member of a hub (a Creator Lab customer): named, not 'no account'", async () => {
+  const nova = async (p) => {
+    if (p.startsWith("/nova-api/users?search=")) return { resources: [] };
+    if (p.startsWith("/nova-api/audiences?search=")) return { resources: [novaRow(9, { email: "y@example.com" }), novaRow(10, { email: "someone@else.com" })] };
+    if (p.includes("viaResource=audiences&viaResourceId=9&viaRelationship=hubs")) return { resources: [novaRow(1, { title: "AI Creator Lab" })] };
+    throw new Error(`unexpected Nova read ${p}`);
+  };
+  const u = await require("./successUsage").usageFacts({ email: "y@example.com" }, { nova, posthog: async () => ({ columns: ["day"], rows: [] }) });
+  assert.deepStrictEqual(u.memberOf, ["AI Creator Lab"]);
+  assert.deepStrictEqual(sd.usageRows({ usage: { ok: true, ...u } }).rows[0], { label: "Account", value: "No creator account for this email · member of 1 hub: AI Creator Lab" });
+});
+
+test("a very long history is shortened to stay under Slack's 10,000-character table limit; the Total still covers it all", async () => {
+  const long = (n, i) => `${String.fromCharCode(65 + i)}`.repeat(n);
+  const snap = { ...DCA, invoices: Array.from({ length: 10 }, (_, i) => ({ ...inv(String(70000 + i), `2026-0${(i % 9) + 1}-04T15:00:00Z`, 119), lines: [{ description: long(600, i), entityType: "plan_item_price", entityId: "p-USD-Monthly" }] })) };
+  const f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb([{ id: "c1" }], snap), assess: fakeAssess() });
+  f.usage = { ok: true, teams: [{ id: 1, name: "T", since: null, hoursUsed: 1, hoursPlan: 50, videos: 1, videoSources: [], members: 2, moreHubs: 0, hubs: Array.from({ length: 6 }, (_, i) => ({ id: i, title: long(500, i), contentHours: 1, domain: null, payments: false, trashed: false, edited: null })) }], memberOf: [], app: null, tickets: null, errors: [] };
+  const esc = { id: "E1", status: "pending_review", initiator: "U1", created_at: Date.now(), facts: f, draft: { issue: "refund request" } };
+  const blocks = sd.postMessage(esc, []).attachments[0].blocks;
+  let n = 0;
+  for (const b of blocks.filter((x) => x.type === "table")) for (const r of b.rows) for (const c of r) for (const e of c.elements[0].elements) n += String(e.text || "").length + String(e.url || "").length;
+  assert.ok(n <= 9000, `table cells ${n} characters`);
+  const purchases = blocks.find((b) => b.type === "table" && b.rows[0][0].elements[0].elements[0].text === "Product");
+  assert.equal(purchases.rows.length, 1 + 6 + 1, "header, 6 purchases, Total");
+  assert.ok(texts(blocks).includes("and 4 older purchases, included in the total"));
+  assert.equal(blocks.find((b) => b.type === "table" && b.rows[0][0].elements[0].elements[0].text === "Hub").rows.length, 1 + 3);
+  const normal = sd.postMessage({ ...esc, facts: { ...f, usage: null, chargebee: { ...f.chargebee, invoices: f.chargebee.invoices.map((i) => ({ ...i, what: "Grow" })) } } }, []).attachments[0].blocks;
+  assert.equal(normal.find((b) => b.type === "table" && b.rows[0][0].elements[0].elements[0].text === "Product").rows.length, 1 + 10 + 1, "a normal card still shows up to 12");
+});
+
 // A fake Slack Web API that records calls.
 function fakeClient() {
   const calls = [];

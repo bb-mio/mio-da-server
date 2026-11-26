@@ -6,7 +6,7 @@
 // - templateParts(): the narrative and notes; summaryBlocks(): the facts as a card (fields + payments table).
 // - previewView / postMessage (a status-colored card) / decision modals / noteHtml: what people see.
 const { STATUS } = require("./successStore");
-const { amt, fmtDate, fmtMs, stripePaymentLink, chargebeeInvoiceLink, STRIPE_ACCOUNTS, MIO_LABEL } = require("./successFacts");
+const { amt, fmtDate, fmtMs, stripePaymentLink, chargebeeInvoiceLink, ticketLink, STRIPE_ACCOUNTS, MIO_LABEL } = require("./successFacts");
 
 const clip = (s, n) => { const t = String(s || "").trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const noDash = (s) => String(s || "").replace(/\s*[—–]\s*/g, ", ");
@@ -112,6 +112,7 @@ const plainLines = (f) => {
     ...(b.rows.length ? b.rows.slice(0, 10).map((r) => `  ${fmtDate(r.date)}: ${amt(r.amount, r.currency)} ${r.what}${r.refunded ? `, ${refundNote(r)}` : ""}${r.disputed ? ", disputed" : ""}`) : ["  none found"]),
     ...(b.failed.length ? [`Failed payments: ${b.failed.join("; ")}`] : []),
     ...(b.disputes.length ? [`Disputes: ${b.disputes.join("; ")}`] : []),
+    ...usagePlain(f),
   ].map(noLinks);
 };
 
@@ -126,7 +127,7 @@ function narrativePrompt({ facts, dossier = "", note = "" }) {
     "- request: one or two short sentences: what the CUSTOMER actually asked for, and any relevant reply from our team. Only from the correspondence. Say who said what (\"The customer says...\", \"Our team replied...\").",
     "- reason_parts: why this needs Success judgment, as 2 to 5 short items that alternate facts and the customer's own words: {\"fact\": \"one short sentence\"} and {\"quote\": \"words copied EXACTLY, character for character, from a CUSTOMER message, at most 25 words\"}. Use 1 or 2 quotes when the customer wrote something relevant, each placed next to the fact it supports. Never paraphrase inside a quote, never quote OUR TEAM or INTERNAL ANALYSIS, never put a quote's words in a fact. At most one fact may start \"Open question:\".",
     "- review_requested: one sentence: the decision Success needs to make. For a refund, name the charge by amount, date and what it was for, as BILLING FACTS gives it.",
-    "Rules: never attribute a refund request the customer didn't make; customer_asked_for_refund is true only if they asked for money back. Use only numbers, dates, coupon and plan names, and billing periods (monthly or yearly) that appear in BILLING FACTS or the correspondence; never invent or calculate one, and never call a monthly plan annual. Never write ids or reference numbers (payment, invoice, subscription, customer). Don't say a discount applies to future renewals unless BILLING FACTS says so. A one-time or expired coupon followed by a full-price charge is not a pricing error by itself. INTERNAL ANALYSIS is our team's conclusions, not the customer's words. Plain, short sentences a busy person can scan, no markdown, no em dashes. Each field under 300 characters.",
+    "Rules: never attribute a refund request the customer didn't make; customer_asked_for_refund is true only if they asked for money back. Use only numbers, dates, coupon and plan names, and billing periods (monthly or yearly) that appear in BILLING FACTS or the correspondence; never invent or calculate one, and never call a monthly plan annual. Never write ids or reference numbers (payment, invoice, subscription, customer). For how much they used the product, use only the Usage lines; never say they didn't use it unless Usage shows 0 hours, 0 videos and no members. Don't say a discount applies to future renewals unless BILLING FACTS says so. A one-time or expired coupon followed by a full-price charge is not a pricing error by itself. INTERNAL ANALYSIS is our team's conclusions, not the customer's words. Plain, short sentences a busy person can scan, no markdown, no em dashes. Each field under 300 characters.",
     "",
     `TICKET: ${facts.ticket.subject || "(no subject)"} (stage: ${facts.ticket.stage || "unknown"})`,
     `CUSTOMER: ${facts.name || "name unknown"} <${facts.email || "email unknown"}>`,
@@ -256,7 +257,7 @@ function paymentSections(rows, total) {
 // Slack sizes the columns itself (no width setting) and keeps them side by side at any width, unlike section
 // fields, which stack in a narrow thread view. Tables work in messages only, not modals (the preview keeps
 // paymentSections).
-const SHOWN_ROWS = 12;
+let SHOWN_ROWS = 12;
 function cell(text, { link = null, bold = false, strike = false } = {}) {
   // Slack refuses an empty cell ("must be more than 0 characters"): a blank one is a single space.
   const t = String(text == null ? "" : text).trim() ? String(text) : " ";
@@ -281,6 +282,54 @@ function historyTable(rows, total) {
   if (rows.length > shown.length) out.push(context(olderNote(rows.length - shown.length)));
   return out;
 }
+
+// ---- 📊 Usage (successUsage.js; Brandon, 2026-11-26: "we did not add any usage history for the client"): what the
+// Success team cites when deciding a refund: members, content uploaded, hubs, tenure, app activity, earlier tickets. ----
+const fmtDay = (d) => (d ? new Date(`${d}T12:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" }) : null);
+const monthName = (k) => new Date(`${k}-15T12:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", month: "short" });
+function usageRows(f) {
+  const u = f.usage;
+  if (!u) return null;
+  if (!u.ok) return { rows: [{ label: "Usage", value: "Unknown (the lookup failed)" }], hubs: [] };
+  const rows = [], hubs = [];
+  const many = u.teams.length > 1;
+  if (!u.teams.length) {
+    const member = (u.memberOf || []).length ? ` · member of ${u.memberOf.length} hub${u.memberOf.length === 1 ? "" : "s"}: ${u.memberOf.slice(0, 3).join(", ")}` : "";
+    rows.push({ label: "Account", value: u.errors.some((e) => /account \(Nova\)/.test(e)) ? "Unknown (Nova unavailable)" : `No creator account for this email${member}` });
+  }
+  for (const t of u.teams) {
+    const tag = many ? ` (${t.name || `team ${t.id}`})` : "";
+    const src = t.videoSources.map((x) => `${x.count} from ${x.source}`).join(", ");
+    const hrs = t.hoursUsed != null ? `${t.hoursUsed}${t.hoursPlan ? ` of ${t.hoursPlan}` : ""} hrs used` : "hours unknown";
+    const live = t.hubs.filter((h) => !h.trashed).length, trashed = t.hubs.length - live;
+    rows.push({ label: `Members${tag}`, value: t.members != null ? t.members.toLocaleString("en-US") : "Unknown" });
+    rows.push({ label: `Content${tag}`, value: `${hrs}${t.videos != null ? ` · ${t.videos} video${t.videos === 1 ? "" : "s"}${src ? ` (${src})` : ""}` : ""}` });
+    rows.push({ label: `Hubs${tag}`, value: t.hubs.length ? `${live} live${trashed ? `, ${trashed} trashed` : ""}${t.moreHubs ? ` (+${t.moreHubs} more not shown)` : ""}` : "None" });
+    if (t.since) rows.push({ label: `Customer since${tag}`, value: fmtDate(Math.floor(t.since / 1000)) });
+    hubs.push(...t.hubs);
+  }
+  if (u.app) rows.push({ label: "App activity (days active)", value: `${u.app.months.map((m) => `${monthName(m.month)} ${m.days}`).join(" · ")}${u.app.lastBeforeTicket ? ` · last active before this ticket: ${fmtDay(u.app.lastBeforeTicket)}` : u.app.yearDays ? " · not active before this ticket" : " · none in the last year"}` });
+  if (u.tickets) {
+    const l = u.tickets.latest[0];
+    rows.push({ label: "Earlier tickets", value: u.tickets.count ? `${u.tickets.count}${l ? ` · latest ${fmtDate(Math.floor(l.at / 1000)) || "?"}: ${l.subject}` : ""}` : "None", link: l ? ticketLink(l.id) : null });
+  }
+  return { rows, hubs };
+}
+function usageTables(f) {
+  const u = usageRows(f);
+  if (!u) return [];
+  const out = [section("*📊 Usage*"), { type: "table", column_settings: [{ is_wrapped: true }, { is_wrapped: true }], rows: u.rows.map((r) => [cell(r.label, { bold: true }), cell(r.value, { link: r.link || null })]) }];
+  if (u.hubs.length) {
+    const rows = u.hubs.map((h) => [cell(h.title, { strike: h.trashed }), cell(h.contentHours != null ? `${h.contentHours} hrs` : "", { strike: h.trashed }), cell(h.domain ? "Yes" : "No", { strike: h.trashed }), cell(h.payments ? "Yes" : "No", { strike: h.trashed }), cell(h.edited ? fmtDate(Math.floor(h.edited / 1000)) : "", { strike: h.trashed })]);
+    out.push({ type: "table", column_settings: [{ is_wrapped: true }, { align: "right" }], rows: [["Hub", "Content", "Custom domain", "Payments", "Last edited"].map((x) => cell(x, { bold: true })), ...rows] });
+  }
+  return out;
+}
+const usagePlain = (f) => {
+  const u = usageRows(f);
+  if (!u) return [];
+  return ["Usage:", ...u.rows.map((r) => `  ${r.label}: ${r.value}`), ...u.hubs.map((h) => `  Hub "${h.title}"${h.trashed ? " (trashed)" : ""}: ${h.contentHours != null ? `${h.contentHours} hrs content` : "content unknown"}, custom domain ${h.domain ? "yes" : "no"}, payments ${h.payments ? "set up" : "not set up"}, last edited ${h.edited ? fmtDate(Math.floor(h.edited / 1000)) : "unknown"}`)];
+};
 
 // Everything recurring, as one table (Brandon, 2026-11-26: "Other TME ... Add-ons ... need to be made more
 // prominent, recurring addons need to be in a table"): the membership.io plan and its add-ons (Chargebee), other
@@ -355,8 +404,9 @@ function summaryBlocks(esc, { table = false } = {}) {
     ...rows.map((r) => ({ type: "section", fields: r })),
     // Coupons, failed payments, disputes and the like sit under the purchase history, below Slack's fold: above it
     // they pushed the Show more prompt out of sight (Brandon, 2026-11-26).
-    ...(table ? [context(SHOW_MORE), { type: "divider" }, ...subscriptionTable(subscriptionRows(f)), section("*🧾 Purchase history*"), ...historyTable(b.rows, { value: b.totalValue, gaps: b.totalGaps }), ...couponTable(b.couponRows)] : [{ type: "divider" }, ...paymentSections(b.rows, { value: b.totalValue, gaps: b.totalGaps })]),
+    ...(table ? [context(SHOW_MORE), { type: "divider" }, ...usageTables(f), ...subscriptionTable(subscriptionRows(f)), section("*🧾 Purchase history*"), ...historyTable(b.rows, { value: b.totalValue, gaps: b.totalGaps }), ...couponTable(b.couponRows)] : [{ type: "divider" }, ...paymentSections(b.rows, { value: b.totalValue, gaps: b.totalGaps })]),
     ...(small.length ? [context(small.join("\n"))] : []),
+    ...(!table && usageRows(f) ? [section(`*📊 Usage*\n${usageRows(f).rows.map((r) => `${r.label}: ${r.value}`).join("\n")}`)] : []),
   ];
 }
 // Narrative text into Slack: &, < and > escaped (a customer's "<!channel>" or "<@U…>" can't ping anyone); a line
@@ -496,8 +546,26 @@ function decisionReply(d, ping = null) {
   return [`${emoji} *${title}*${ping ? ` · <@${ping}>` : ""}`, ...entries.map((e) => entrySlack(e))].join("\n\n");
 }
 
-// The post: a one-line greeting, then the card (a status-colored attachment holding the blocks).
+// Slack refuses a message whose table cells total over 10,000 characters: count them (text and links).
+function tableChars(blocks) {
+  let n = 0;
+  for (const b of blocks) if (b.type === "table") for (const r of b.rows) for (const c of r) for (const s of c.elements || []) for (const e of s.elements || []) n += String(e.text || "").length + String(e.url || "").length;
+  return n;
+}
+// The post: a one-line greeting, then the card (a status-colored attachment holding the blocks). A very long history
+// is shortened (purchases to 6 rows, hubs to 3) to stay under Slack's table limit; the Total row still covers everything.
 function postMessage(esc, decisions = []) {
+  const msg = buildPost(esc, decisions);
+  if (tableChars(msg.attachments[0].blocks) <= 9000) return msg;
+  const keep = SHOWN_ROWS;
+  SHOWN_ROWS = 6;
+  try {
+    const hubs = (esc.facts.usage && esc.facts.usage.teams) || [];
+    const short = { ...esc, facts: { ...esc.facts, usage: esc.facts.usage && { ...esc.facts.usage, teams: hubs.map((t) => ({ ...t, hubs: t.hubs.slice(0, 3), moreHubs: t.moreHubs + Math.max(0, t.hubs.length - 3) })) } } };
+    return buildPost(short, decisions);
+  } finally { SHOWN_ROWS = keep; }
+}
+function buildPost(esc, decisions = []) {
   const p = templateParts(esc);
   const s = STATUS[esc.status] || { label: esc.status, emoji: "⚪" };
   const blocks = [...summaryBlocks(esc, { table: true }), { type: "divider" },
@@ -687,4 +755,4 @@ function noteHtml(kind, esc, { decision = null, names = {}, permalink = null } =
     `<p><i>${INTERNAL}</i></p>`,
   ].join("");
 }
-module.exports = { fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, noteHtml, ownWords, etTime, clip };
+module.exports = { fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, usageRows, noteHtml, ownWords, etTime, clip };

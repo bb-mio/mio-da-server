@@ -267,8 +267,8 @@ function mioFacts(m) {
 }
 
 // ---- gather everything for one ticket (PRD 4, steps 3-5) ----
-async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, log = () => {}, now = Date.now }) {
-  const f = { at: now(), ticket: { id: String(ticketId), url: `https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${ticketId}` }, contact: null, name: null, email: null, correspondence: [], chargebee: null, stripe: null, mio: null, deals: null, warnings: [], verification: [], sources: [], needsConfirm: false, matched: {} };
+async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, usage = null, log = () => {}, now = Date.now }) {
+  const f = { at: now(), ticket: { id: String(ticketId), url: `https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${ticketId}` }, contact: null, name: null, email: null, correspondence: [], chargebee: null, stripe: null, mio: null, usage: null, deals: null, warnings: [], verification: [], sources: [], needsConfirm: false, matched: {} };
   const warn = (m) => { f.warnings.push(m); log(`success facts ${ticketId}: ${m}`); };
   let t = null;
   try {
@@ -288,6 +288,10 @@ async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, log = ()
     email && cb ? soft(cb.findCustomersByEmail(email), "Chargebee") : null,
     email && mio ? soft(mio([email]), "Membership.io Stripe") : null,
   ]);
+
+  // Usage (successUsage.js): the team billed on these Chargebee customers, its content, hubs and members, app activity,
+  // earlier tickets. Started now, alongside what follows; read at the end.
+  const usageP = email && usage ? soft(usage({ email, chargebeeIds: (cbCustomers || []).map((c) => String(c.id)), contactId: contact && contact.id, ticketId, ticketAt: Date.parse((t && t.createdAt) || "") || null }), "Usage lookup") : null;
 
   // HubSpot (5.1)
   f.correspondence = (emails || []).map((m) => ({ at: m.ts || null, from: m.from || "", who: m.from && !STAFF.test(m.from) ? "customer" : "us", subject: m.subject || "", text: String(m.text || "").replace(/\n{3,}/g, "\n\n").slice(0, 2500) }));
@@ -353,8 +357,18 @@ async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, log = ()
       f.matched.mioStripe = mioRaw.customers.map((c) => c.id);
     }
   }
+  if (usageP) {
+    const u = await usageP;
+    f.usage = u ? { ok: true, ...u } : { ok: false, teams: [], errors: [] };
+    if (u) {
+      for (const e of u.errors) warn(`Usage: ${e}; that part of the usage is unknown`);
+      f.sources.push(`Usage: ${u.teams.length ? `team ${u.teams.map((x) => x.id).join(", ")} (Nova)` : `no creator account${(u.memberOf || []).length ? `, member of ${u.memberOf.length} hub${u.memberOf.length === 1 ? "" : "s"}` : ""} (Nova)`}${u.app ? ", app activity (PostHog)" : ""}${u.tickets ? ", earlier tickets (HubSpot)" : ""}`);
+    }
+  }
   if (f.contact) f.matched.hubspotContact = f.contact.id;
   return f;
 }
 
-module.exports = { gatherFacts, chargebeeFacts, stripeFacts, mioFacts, stripePayments, stripePaymentLink, chargebeeInvoiceLink, STRIPE_ACCOUNTS, MIO_LABEL, money, amt, fmtDate, fmtMs, couponTerm, couponLabel };
+const ticketLink = (id) => `https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${id}`;
+
+module.exports = { ticketLink, gatherFacts, chargebeeFacts, stripeFacts, mioFacts, stripePayments, stripePaymentLink, chargebeeInvoiceLink, STRIPE_ACCOUNTS, MIO_LABEL, money, amt, fmtDate, fmtMs, couponTerm, couponLabel };
