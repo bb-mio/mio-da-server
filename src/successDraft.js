@@ -3,8 +3,8 @@
 // Success Escalation Workflow" v1.0, sections 6-8).
 // - narrate(): the model writes ONLY the narrative fields (issue, customer request, reason, review
 //   requested) from the correspondence; every figure comes from successFacts.
-// - templateParts(): the Success team's escalation format, filled from facts + narrative.
-// - previewView / postBlocks / decision modals / noteHtml: what people see.
+// - templateParts(): the narrative and notes; summaryBlocks(): the facts as a card (fields + payments table).
+// - previewView / postMessage (a status-colored card) / decision modals / noteHtml: what people see.
 const { STATUS } = require("./successStore");
 const { amt, fmtDate, fmtMs, stripePaymentLink, chargebeeInvoiceLink, STRIPE_ACCOUNTS, MIO_LABEL } = require("./successFacts");
 
@@ -36,7 +36,6 @@ function paymentRows(f) {
   return rows.sort((a, b) => (b.date || 0) - (a.date || 0));
 }
 const refundNote = (r) => (!r.refunded ? "" : r.refunded >= r.amount ? "refunded" : `${amt(r.refunded, r.currency)} refunded`);
-const rowSlack = (r) => [fmtDate(r.date), `*${amt(r.amount, r.currency)}*`, r.link ? `<${r.link}|${r.what}>` : r.what, refundNote(r), r.disputed ? "*disputed*" : ""].filter(Boolean).join(" · ");
 const TME_STATUS = { "Verified active": "Active", Historical: "Former member", "Not found": "No", Unverified: "Unknown (lookup incomplete)" };
 
 function billingParts(f) {
@@ -60,16 +59,17 @@ function billingParts(f) {
   const isUsd = (p) => String(p.c).toUpperCase() === "USD";
   const usd = Math.round(parts.filter(isUsd).reduce((s, p) => s + p.n, 0) * 100) / 100;
   const nonUsd = parts.filter((p) => !isUsd(p)).map((p) => amt(p.n, p.c));
-  let total = `*${amt(usd)}*${nonUsd.length ? ` + ${nonUsd.join(" + ")}` : ""}`;
-  if (parts.length) total += parts.length === 1 ? ` (${parts[0].label})` : ` (${parts.map((p) => `${p.label} ${amt(p.n, p.c)}`).join(", ")})`;
-  if (gaps.length) total += ` · _incomplete: couldn't fully check ${[...new Set(gaps)].join(", ")}_`;
+  const totalValue = `${amt(usd)}${nonUsd.length ? ` + ${nonUsd.join(" + ")}` : ""}`;
+  const totalParts = parts.length === 1 ? parts[0].label : parts.map((p) => `${p.label} ${amt(p.n, p.c)}`).join(" · ");
+  const totalGaps = gaps.length ? `_incomplete: couldn't fully check ${[...new Set(gaps)].join(", ")}_` : "";
+  const total = `*${totalValue}*${totalParts ? ` (${totalParts.replace(/ · /g, ", ")})` : ""}${totalGaps ? ` · ${totalGaps}` : ""}`;
   const creatorLab = !mio ? null : !mio.ok ? "_Unknown (Stripe lookup unavailable)_" : !mio.creatorLab ? "No" : mio.creatorLab.link ? `<${mio.creatorLab.link}|${mio.creatorLab.short}>` : mio.creatorLab.short;
   const tme = !st ? "_Unknown_" : !st.ok ? "_Unknown (lookup unavailable)_" : TME_STATUS[st.tme.status] || st.tme.status;
   const coupons = miss ? [] : cb.coupons.map((c) => c.short || c.line);
   const failed = mio && mio.ok ? mio.failed.map((x) => `${fmtDate(x.date)} · ${amt(x.amount, x.currency)} · ${x.link ? `<${x.link}|${x.what}>` : x.what} · ${x.reason}`) : [];
   let disputes = mio && mio.ok ? mio.disputes.map((x) => `${amt(x.amount, x.currency)} · <${x.link}|${x.reason}> · ${x.status}${x.dueBy ? ` · evidence due ${fmtDate(x.dueBy)}` : ""}`) : [];
   if (!disputes.length && mio && mio.ok && mio.disputedCharges) disputes = [`${mio.disputedCharges} disputed payment${mio.disputedCharges === 1 ? "" : "s"}, see the payment in Stripe`];
-  return { plan, total, creatorLab, tme, coupons, failed, disputes, rows: paymentRows(f), products: st && st.ok ? st.products : [], addons: cb && cb.addons ? cb.addons : [], dues: cb && cb.dues ? cb.dues : null };
+  return { plan, total, totalValue, totalParts, totalGaps, creatorLab, tme, coupons, failed, disputes, rows: paymentRows(f), products: st && st.ok ? st.products : [], addons: cb && cb.addons ? cb.addons : [], dues: cb && cb.dues ? cb.dues : null };
 }
 // Plain text for the model: no Slack links, bold or italics. An underscore inside a word stays; only italic
 // markers at a word's edge go.
@@ -165,30 +165,62 @@ async function narrate({ facts, dossier = "", note = "" }, { run = defaultRun, l
   };
 }
 
-// ---- the template (PRD 7), short: the values first, one line each, the payments once ----
-const SHOWN_PAYMENTS = 6;
+// ---- the template (PRD 7): the narrative and notes; the facts are a card (below) ----
 function templateParts(esc) {
-  const f = esc.facts, d = esc.draft, b = billingParts(f);
-  const name = f.name || "Unknown name";
-  const details = [
-    `*Customer:* ${[f.name || "_name not found_", f.email || "_email not found_", `<${f.ticket.url}|HubSpot ticket>`].join(" · ")}`,
-    `*Total paid (after refunds):* ${b.total}`,
-    `*Membership.io plan:* ${b.plan}`,
-    b.creatorLab != null ? `*Creator Lab:* ${b.creatorLab}` : null,
-    `*TME+:* ${b.tme}`,
+  const f = esc.facts, d = esc.draft || {};
+  const notes = [...f.warnings.map((w) => `⚠️ ${w}`), ...f.verification];
+  return { name: f.name || "Unknown name", issue: d.issue || "request", request: d.request, reason: d.reason, review: d.review_requested, checked: "Checked HubSpot, Chargebee and Stripe", notes };
+}
+
+// ---- the card (Brandon, 2026-11-25: "make it look more like a formatted card"): a status-colored bar, a title,
+// the facts as two-column label / value fields, then the payments as a two-column table. ----
+const SHOWN_PAYMENTS = 6;
+const STATUS_COLOR = { pending_review: "#EAB308", refund_approved: "#16A34A", refund_denied: "#DC2626", more_info: "#F97316", alternative: "#2563EB" };
+const field = (label, value) => ({ type: "mrkdwn", text: clip(`*${label}*\n${value}`, 1990) });
+const cap = (s) => String(s || "").replace(/^\w/, (c) => c.toUpperCase());
+const amountCell = (r) => {
+  const a = amt(r.amount, r.currency);
+  if (r.refunded && r.refunded >= r.amount) return `~${a}~ refunded`;
+  return `*${a}*${r.refunded ? ` · ${amt(r.refunded, r.currency)} refunded` : ""}${r.disputed ? " · ⚠️ disputed" : ""}`;
+};
+// Two columns: what and when | amount. Slack allows 10 fields per section, so a header row plus 4 rows, then 5.
+function paymentSections(rows) {
+  const shown = rows.slice(0, SHOWN_PAYMENTS);
+  if (!shown.length) return [context("No payments found in Chargebee or Stripe.")];
+  const cells = [{ type: "mrkdwn", text: "*Payments*" }, { type: "mrkdwn", text: "*Amount*" },
+    ...shown.flatMap((r) => [{ type: "mrkdwn", text: clip(`${r.link ? `<${r.link}|${r.what}>` : r.what} · ${fmtDate(r.date)}`, 1990) }, { type: "mrkdwn", text: amountCell(r) }])];
+  const out = [];
+  for (let i = 0; i < cells.length; i += 10) out.push({ type: "section", fields: cells.slice(i, i + 10) });
+  if (rows.length > shown.length) out.push(context(`and ${rows.length - shown.length} older payment${rows.length - shown.length === 1 ? "" : "s"}`));
+  return out;
+}
+// The facts part of the card, shared by the post and the preview.
+function summaryBlocks(esc) {
+  const f = esc.facts, d = esc.draft || {}, b = billingParts(f);
+  const facts = [
+    field("Customer", [f.name || "_name not found_", f.email || "_email not found_"].join("\n")),
+    field("Ticket", `<${f.ticket.url}|Open in HubSpot>${f.ticket.stage ? `\n${f.ticket.stage}` : ""}`),
+    field("Total paid (after refunds)", [`*${b.totalValue}*`, b.totalParts, b.totalGaps].filter(Boolean).join("\n")),
+    field("Membership.io plan", b.plan),
+    ...(b.creatorLab != null ? [field("Creator Lab", b.creatorLab)] : []),
+    field("TME+", b.tme),
+  ];
+  const extras = [
     b.products.length ? `*Other TME:* ${b.products.join(", ")}` : null,
     b.addons.length ? `*Add-ons:* ${b.addons.join(", ")}` : null,
-    b.dues ? `*Outstanding:* ${b.dues}` : null,
+    b.dues ? `⚠️ *Outstanding:* ${b.dues}` : null,
     b.coupons.length ? `*Coupons:* ${b.coupons.join("; ")}` : null,
-    b.failed.length ? `*Failed payments:* ${b.failed.join("; ")}` : null,
-    b.disputes.length ? `*Disputes:* ${b.disputes.join("; ")}` : null,
+    b.failed.length ? `⚠️ *Failed payments:* ${b.failed.join("; ")}` : null,
+    b.disputes.length ? `⚠️ *Disputes:* ${b.disputes.join("; ")}` : null,
   ].filter(Boolean);
-  const shown = b.rows.slice(0, SHOWN_PAYMENTS);
-  const payments = shown.length
-    ? `*Payments (newest first):*\n${shown.map(rowSlack).join("\n")}${b.rows.length > shown.length ? `\n_and ${b.rows.length - shown.length} older_` : ""}`
-    : "*Payments:* none found";
-  const notes = [...f.warnings.map((w) => `⚠️ ${w}`), ...f.verification];
-  return { name, issue: d.issue || "request", details, payments, request: d.request, reason: d.reason, review: d.review_requested, checked: "Checked HubSpot, Chargebee and Stripe (membership.io, TME, North Results).", notes };
+  return [
+    { type: "header", text: { type: "plain_text", text: clip(`Success Escalation | ${f.name || "Customer"}`, 150), emoji: true } },
+    context(cap(d.issue || "request")),
+    { type: "section", fields: facts },
+    ...(extras.length ? [section(extras.join("\n"))] : []),
+    { type: "divider" },
+    ...paymentSections(b.rows),
+  ];
 }
 
 // ---- the preview modal (PRD 6) ----
@@ -211,8 +243,7 @@ function previewView({ draftId, esc, where, mode = "new" }) {
   ];
   const warn = [...esc.facts.warnings, ...(esc.draft.aiFailed ? ["The AI summary failed: write the request, reason and review requested yourself."] : [])];
   if (warn.length) blocks.push(section(`⚠️ *Check before posting*\n${bullets(warn)}`));
-  blocks.push(section(`*${clip(`Success Team Escalation | ${p.name}`, 200)}*\n${p.details.join("\n")}`));
-  blocks.push(section(p.payments));
+  blocks.push(...summaryBlocks(esc));
   blocks.push({ type: "divider" });
   blocks.push(input("f_issue", "Issue / request (completes \"Escalating <name>'s ___ for review\")", p.issue, { multiline: false, max: 120 }));
   blocks.push(input("f_request", "Customer Request", p.request));
@@ -273,26 +304,25 @@ function approvedReply(esc, d) {
   return `<@${esc.initiator}> Approved - Refund here: ${where}\nAmount: *${amt(d.amount, d.currency || "USD")}* · approved by <@${d.actor}>${d.scope ? ` · Scope: ${d.scope}` : ""}${d.comment ? ` · Note: ${d.comment}` : ""}${over}`;
 }
 
-function postBlocks(esc, decisions = []) {
+// The post: a one-line greeting, then the card (a status-colored attachment holding the blocks).
+function postMessage(esc, decisions = []) {
   const p = templateParts(esc);
   const s = STATUS[esc.status] || { label: esc.status, emoji: "⚪" };
-  const blocks = [];
-  if (esc.test) blocks.push(context("🧪 *TEST escalation in your DMs.* Nothing is written to HubSpot; the HubSpot notes it would write are shown in the thread."));
-  blocks.push({ type: "header", text: { type: "plain_text", text: clip(`Success Team Escalation | ${p.name} | ${p.issue}`, 150), emoji: true } });
-  blocks.push(section(`Hi Karleigh and Success Team, escalating ${p.name}'s ${p.issue} for review.`));
-  blocks.push(section(p.details.join("\n")));
-  blocks.push(section(p.payments));
-  blocks.push(section(`*Customer request:* ${p.request || "_Not provided_"}\n*Reason:* ${p.reason || "_Not provided_"}\n*Review requested:* ${p.review || "_Not provided_"}`));
-  blocks.push(context(`${p.checked}${p.notes.length ? `\n${bullets(p.notes)}` : ""}`));
+  const blocks = [...summaryBlocks(esc), { type: "divider" },
+    section(`*Customer request*\n${p.request || "_Not provided_"}`),
+    section(`*Reason*\n${p.reason || "_Not provided_"}`),
+    section(`*Review requested*\n${p.review || "_Not provided_"}`)];
+  if (p.notes.length) blocks.push(context(bullets(p.notes)));
   blocks.push({ type: "divider" });
-  blocks.push(context(`${s.emoji} *${s.label}* · ${esc.id} · escalated by <@${esc.initiator}> · data as of ${etTime(esc.snapshot_at || esc.created_at)}`));
+  blocks.push(context(`${s.emoji} *${s.label}* · escalated by <@${esc.initiator}> · ${esc.id} · data as of ${etTime(esc.snapshot_at || esc.created_at)} · ${p.checked}`));
   const shown = decisions.filter((d) => d.action !== "update").slice(-6);
-  if (shown.length) blocks.push(context(`*Decision history:*\n${shown.map((d) => `${etTime(d.at)}: ${decisionLine(d)}`).join("\n")}`));
+  if (shown.length) blocks.push(context(`*Decision history*\n${shown.map((d) => `${etTime(d.at)}: ${decisionLine(d)}`).join("\n")}`));
   const btn = (text, action_id, style) => ({ type: "button", text: { type: "plain_text", text, emoji: true }, action_id, value: esc.id, ...(style ? { style } : {}) });
   const actions = [btn("Approve Refund", "succ_approve", "primary"), btn("Deny Refund", "succ_deny", "danger"), btn("Other", "succ_other")];
   if (esc.status === "more_info") actions.push(btn("↩️ Re-open review", "succ_reopen"));
   blocks.push({ type: "actions", block_id: "succ_actions", elements: actions });
-  return blocks;
+  const text = `${esc.test ? "🧪 *Test* (your DM only; nothing is written to HubSpot). " : ""}Hi Karleigh and Success Team, escalating ${p.name}'s ${p.issue} for review.`;
+  return { text, attachments: [{ color: STATUS_COLOR[esc.status] || "#9CA3AF", fallback: `Success escalation | ${p.name} | ${p.issue}`, blocks }] };
 }
 
 // ---- decision modals (PRD 8) ----
@@ -434,4 +464,4 @@ function noteHtml(kind, esc, { decision = null, names = {}, permalink = null } =
   return parts.join("");
 }
 
-module.exports = { fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postBlocks, decisionView, readDecision, decisionLine, approvedReply, paymentRows, noteHtml, etTime, clip };
+module.exports = { fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, decisionView, readDecision, decisionLine, approvedReply, paymentRows, noteHtml, etTime, clip };

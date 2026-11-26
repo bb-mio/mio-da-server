@@ -129,7 +129,7 @@ async function postEscalation(client, esc, d) {
   let r;
   try {
     const channel = await targetFor(client, esc);
-    r = await client.chat.postMessage({ channel, text: `Success Team Escalation | ${esc.facts.name || "Customer"} | ${esc.draft.issue}`, blocks: draft.postBlocks(esc, []), unfurl_links: false });
+    r = await client.chat.postMessage({ channel, ...draft.postMessage(esc, []), unfurl_links: false });
   } catch (e) {
     store().remove(esc.id);
     const err = e.data ? e.data.error : e.message;
@@ -154,7 +154,7 @@ async function postEscalation(client, esc, d) {
 
 async function refreshPost(client, esc) {
   if (!esc.message_ts) return;
-  await client.chat.update({ channel: esc.target_channel, ts: esc.message_ts, text: `Success Team Escalation | ${esc.facts.name || "Customer"} | ${esc.draft.issue}`, blocks: draft.postBlocks(esc, store().decisions(esc.id)) });
+  await client.chat.update({ channel: esc.target_channel, ts: esc.message_ts, ...draft.postMessage(esc, store().decisions(esc.id)) });
 }
 
 // The status line in the source thread, and on the ticket card itself (PRD 6, 9).

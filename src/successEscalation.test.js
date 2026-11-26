@@ -9,6 +9,8 @@ const sd = require("./successDraft");
 const se = require("./successEscalation");
 
 const day = (iso) => Math.floor(Date.parse(iso) / 1000);
+// Every text a set of blocks shows (sections, fields, context, header, buttons).
+const texts = (blocks) => blocks.flatMap((b) => [b.text && b.text.text, ...(b.fields || []).map((x) => x.text), ...(b.elements || []).map((e) => (e.text && typeof e.text === "object" ? e.text.text : e.text))]).filter((t) => typeof t === "string");
 const inv = (id, iso, paid, { total = paid, status = "paid", coupon = null, off = 0, sub = "s1" } = {}) => ({
   id, customerId: "c1", subscriptionId: sub, status, currency: "USD", date: day(iso), paidAt: status === "paid" ? day(iso) : null, paymentDate: paid > 0 ? day(iso) : null,
   total, paid, due: status === "paid" ? 0 : total, credits: 0, writeOff: 0, discounts: coupon ? [{ amount: off, type: "item_level_coupon", coupon, description: "" }] : [], lines: [],
@@ -116,9 +118,9 @@ test("gatherFacts: two Chargebee customers on one email need confirmation; an ou
   f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: { findCustomersByEmail: async () => { throw new Error("503"); } }, assess: fakeAssess() });
   assert.equal(f.chargebee.ok, false);
   assert.ok(f.warnings.some((w) => /Chargebee unavailable \(503\)/.test(w)));
-  const p = sd.templateParts({ facts: f, draft: { issue: "refund request", request: "x", reason: "y", review_requested: "z" } });
-  assert.match(p.details.join("\n"), /\*Membership\.io plan:\* _Unknown \(Chargebee unavailable\)_/);
-  assert.match(p.details.join("\n"), /\*Total paid \(after refunds\):\* \*\$0\* · _incomplete: couldn't fully check membership\.io_/, "an outage is named, never counted as $0 paid");
+  const t = texts(sd.summaryBlocks({ facts: f, draft: { issue: "refund request" } }));
+  assert.ok(t.includes("*Membership.io plan*\n_Unknown (Chargebee unavailable)_"));
+  assert.ok(t.includes("*Total paid (after refunds)*\n*$0*\n_incomplete: couldn't fully check membership.io_"), "an outage is named, never counted as $0 paid");
   f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot({ getTicketEmails: async () => [] }), cb: fakeCb(), assess: fakeAssess() });
   assert.ok(f.warnings.some((w) => /Couldn't retrieve the conversation/.test(w)));
 });
@@ -241,16 +243,18 @@ test("gatherFacts: the Membership.io Stripe lookup is a source, and an outage is
   assert.equal(f.mio.ok, true);
   assert.deepStrictEqual(f.matched.mioStripe, ["cus_1"]);
   assert.ok(f.sources.includes("Membership.io Stripe: 1 customer"));
-  const p = sd.templateParts({ facts: f, draft: { issue: "refund request" } });
-  assert.ok(p.details.includes(`*Creator Lab:* <${MIO_LINK("subscriptions/sub_cl")}|Member, $27/month, renews Dec 3, 2026>`));
-  assert.ok(p.details.includes("*Total paid (after refunds):* *$146* (membership.io $119, Creator Lab $27)"));
-  assert.ok(p.details.includes(`*Failed payments:* Nov 3, 2026 · $27 · <${MIO_LINK("payments/pi_f")}|AI Creator Lab Monthly> · insufficient funds`));
-  assert.equal(p.payments, [
-    "*Payments (newest first):*",
-    `Nov 4, 2026 · *$119* · <${sf.chargebeeInvoiceLink("105041")}|membership.io plan>`,
-    `Oct 3, 2026 · *$27* · <${MIO_LINK("payments/pi_cl")}|AI Creator Lab Monthly>`,
-    `Sep 1, 2026 · *$47* · <${MIO_LINK("payments/pi_ws")}|Hook Lab workshop> · refunded`,
-  ].join("\n"), "each payment once, newest first, the value in bold, the id only in the link");
+  const blocks = sd.summaryBlocks({ facts: f, draft: { issue: "refund request" } });
+  const t = texts(blocks);
+  assert.ok(t.includes(`*Creator Lab*\n<${MIO_LINK("subscriptions/sub_cl")}|Member, $27/month, renews Dec 3, 2026>`));
+  assert.ok(t.includes("*Total paid (after refunds)*\n*$146*\nmembership.io $119 · Creator Lab $27"));
+  assert.ok(t.some((x) => x.includes(`⚠️ *Failed payments:* Nov 3, 2026 · $27 · <${MIO_LINK("payments/pi_f")}|AI Creator Lab Monthly> · insufficient funds`)));
+  const table = blocks.filter((b) => b.fields && b.fields[0].text === "*Payments*")[0].fields.map((x) => x.text);
+  assert.deepStrictEqual(table, [
+    "*Payments*", "*Amount*",
+    `<${sf.chargebeeInvoiceLink("105041")}|membership.io plan> · Nov 4, 2026`, "*$119*",
+    `<${MIO_LINK("payments/pi_cl")}|AI Creator Lab Monthly> · Oct 3, 2026`, "*$27*",
+    `<${MIO_LINK("payments/pi_ws")}|Hook Lab workshop> · Sep 1, 2026`, "~$47~ refunded",
+  ], "a two-column table: each payment once, newest first, the id only in the link, a refund struck through");
   const lines = sd.plainLines(f).join("\n");
   assert.match(lines, /Creator Lab: Member, \$27\/month, renews Dec 3, 2026/);
   assert.match(lines, /  Oct 3, 2026: \$27 AI Creator Lab Monthly\n  Sep 1, 2026: \$47 Hook Lab workshop, refunded/);
@@ -258,8 +262,8 @@ test("gatherFacts: the Membership.io Stripe lookup is a source, and an outage is
   f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), mio: async () => { throw new Error("vault down"); } });
   assert.equal(f.mio.ok, false);
   assert.ok(f.warnings.some((w) => /Membership\.io Stripe unavailable \(vault down\)/.test(w)));
-  const d2 = sd.templateParts({ facts: f, draft: {} }).details.join("\n");
-  assert.match(d2, /\*Creator Lab:\* _Unknown \(Stripe lookup unavailable\)_/);
+  const d2 = texts(sd.summaryBlocks({ facts: f, draft: {} })).join("\n");
+  assert.match(d2, /\*Creator Lab\*\n_Unknown \(Stripe lookup unavailable\)_/);
   assert.match(d2, /_incomplete: couldn't fully check Creator Lab_/);
 });
 
@@ -310,18 +314,30 @@ test("store: an older database gains the refund link column, and decisions keep 
   } finally { s.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("post: short, values first, no ids in the text; three buttons (plus re-open on more info); a header within Slack's limit", async () => {
+test("post: a status-colored card, values first, no ids in the text; three buttons (plus re-open on more info)", async () => {
   const f = await sf.gatherFacts({ ticketId: "51667054454", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess() });
   const esc = { id: "E1", status: "pending_review", initiator: "UZYRA", created_at: Date.now(), snapshot_at: f.at, facts: f, draft: { issue: "refund request after the first full-price month", request: "The customer asks for a refund of $119.", reason: "Coupon ended.", review_requested: "Refund the $119 charge from Nov 4?" } };
-  const blocks = sd.postBlocks(esc, []);
-  const txt = JSON.stringify(blocks);
-  for (const s of ["Hi Karleigh and Success Team", "*Total paid (after refunds):* *$119* (membership.io)", "*Membership.io plan:* Grow Offer Plan, $119/month, cancels Dec 4, 2026", "*TME+:* No", "*Coupons:* \\\"DCA Exclusive | 12 Months of Grow\\\" 100% off, recurring for 12 months, used Jun 4, 2026 to Oct 4, 2026", "*Payments (newest first):*", "Nov 4, 2026 · *$119* · <https://", "|membership.io plan>", "*Review requested:* Refund the $119 charge", "Checked HubSpot, Chargebee and Stripe"]) assert.ok(txt.includes(s), s);
-  const visible = txt.replace(/<https?:[^|>]+\|/g, "<");
+  const msg = sd.postMessage(esc, []);
+  assert.equal(msg.text, "Hi Karleigh and Success Team, escalating Yvette Erger's refund request after the first full-price month for review.");
+  assert.equal(msg.attachments.length, 1);
+  assert.equal(msg.attachments[0].color, "#EAB308", "pending review is yellow");
+  const blocks = msg.attachments[0].blocks, t = texts(blocks);
+  assert.equal(blocks[0].type, "header");
+  assert.equal(blocks[0].text.text, "Success Escalation | Yvette Erger");
+  assert.equal(t[1], "Refund request after the first full-price month");
+  const facts = blocks.find((b) => b.fields && b.fields[0].text.startsWith("*Customer*")).fields.map((x) => x.text);
+  assert.deepStrictEqual(facts, ["*Customer*\nYvette Erger\ny@example.com", `*Ticket*\n<${f.ticket.url}|Open in HubSpot>\nWaiting on contact`, "*Total paid (after refunds)*\n*$119*\nmembership.io", "*Membership.io plan*\nGrow Offer Plan, $119/month, cancels Dec 4, 2026", "*TME+*\nNo"], "two-column label / value fields");
+  assert.ok(t.includes('*Coupons:* "DCA Exclusive | 12 Months of Grow" 100% off, recurring for 12 months, used Jun 4, 2026 to Oct 4, 2026'));
+  for (const s of ["*Customer request*\nThe customer asks for a refund of $119.", "*Reason*\nCoupon ended.", "*Review requested*\nRefund the $119 charge from Nov 4?"]) assert.ok(t.includes(s), s);
+  assert.ok(t.some((x) => /^🟡 \*Pending review\* · escalated by <@UZYRA> · E1 · data as of .* · Checked HubSpot, Chargebee and Stripe$/.test(x)));
+  const visible = JSON.stringify(msg).replace(/<https?:[^|>]+\|/g, "<");
   assert.ok(!/invoice 105041|\$119\.00|pi_|ch_|acct_/.test(visible), "no ids or .00 amounts in the visible text");
   const actions = blocks.find((b) => b.type === "actions").elements.map((e) => e.action_id);
   assert.deepStrictEqual(actions, ["succ_approve", "succ_deny", "succ_other"]);
-  assert.ok(blocks.find((b) => b.type === "header").text.text.length <= 150);
-  assert.ok(sd.postBlocks({ ...esc, status: "more_info" }, []).find((b) => b.type === "actions").elements.some((e) => e.action_id === "succ_reopen"));
+  const more = sd.postMessage({ ...esc, status: "more_info" }, []).attachments[0];
+  assert.equal(more.color, "#F97316");
+  assert.ok(more.blocks.find((b) => b.type === "actions").elements.some((e) => e.action_id === "succ_reopen"));
+  assert.equal(sd.postMessage({ ...esc, status: "refund_approved" }, []).attachments[0].color, "#16A34A");
   const pv = sd.previewView({ draftId: "d", esc: { ...esc, facts: { ...f, needsConfirm: true } }, where: "<#C1>" });
   assert.ok(pv.blocks.some((b) => b.block_id === "f_confirm" && !b.optional), "an ambiguous match must be confirmed");
   assert.equal(pv.submit.text, "Post escalation");
@@ -365,7 +381,7 @@ test("live flow: post once, sync the card and thread, note written once and retr
     assert.equal(posts[0][1].channel, "C075KKQHSHW");
     assert.match(posts[1][1].text, /Success escalation E1: 🟡 \*Pending review\* · <https:\/\/slack\/p\/1\|View escalation>/);
     assert.equal(posts[1][1].thread_ts, "9.1");
-    const cardUpdate = client.calls.find((c) => c[0] === "update" && c[1].attachments);
+    const cardUpdate = client.calls.find((c) => c[0] === "update" && c[1].ts === "9.1" && c[1].attachments);
     assert.equal(cardUpdate[1].attachments[0].color, "#16A34A");
     assert.deepStrictEqual(cardUpdate[1].attachments[0].blocks.map((b) => b.block_id || b.type), ["section", "succ_status", "actions"]);
     assert.equal(notes.length, 1);
@@ -384,7 +400,8 @@ test("live flow: post once, sync the card and thread, note written once and retr
     assert.equal(reply.text, `<@UZYRA> Approved - Refund here: <${link}|membership.io plan, Nov 4, 2026 (Chargebee)>\nAmount: *$119* · approved by <@UKARLEIGH>`);
     assert.equal(reply.thread_ts, posted.message_ts);
     const refreshed = client.calls.filter((c) => c[0] === "update" && c[1].ts === posted.message_ts).pop();
-    assert.match(JSON.stringify(refreshed[1].blocks), /approved a \*\$119\* refund: <https:\/\/searchie\.chargebee\.com\/d\/invoices\/105041\|membership\.io plan, Nov 4, 2026 \(Chargebee\)>/, "the decision history on the post carries the link too");
+    assert.equal(refreshed[1].attachments[0].color, "#16A34A", "the card turns green on approval");
+    assert.match(JSON.stringify(refreshed[1].attachments), /approved a \*\$119\* refund: <https:\/\/searchie\.chargebee\.com\/d\/invoices\/105041\|membership\.io plan, Nov 4, 2026 \(Chargebee\)>/, "the decision history on the post carries the link too");
     assert.ok(client.calls.some((c) => c[0] === "update" && c[1].ts === s.get("E1").status_ts && /Refund approved, pending processing/.test(c[1].text)));
     assert.equal(notes.length, 3);
     assert.match(notes[2].body, /Success decision on escalation E1:<\/b> Refund approved, pending processing/);
@@ -408,7 +425,7 @@ test("test flow: posts in the tester's DM and shows HubSpot notes instead of wri
     assert.equal(wrote, 0);
     const note = client.calls.filter((c) => c[0] === "post").pop()[1];
     assert.match(note.text, /HubSpot note \(test: NOT written to ticket T1\)/);
-    assert.match(JSON.stringify(client.calls.find((c) => c[0] === "post")[1].blocks), /TEST escalation in your DMs/);
+    assert.match(client.calls.find((c) => c[0] === "post")[1].text, /^🧪 \*Test\* \(your DM only; nothing is written to HubSpot\)\. Hi Karleigh/);
   } finally { s.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -418,7 +435,7 @@ test("a failed post leaves no record behind, so the next click isn't a duplicate
   se.useStore(s);
   try {
     const client = fakeClient();
-    client.chat.postMessage = async (a) => { if (a.blocks) throw Object.assign(new Error("x"), { data: { error: "not_in_channel" } }); client.calls.push(["post", a]); return { ts: "1" }; };
+    client.chat.postMessage = async (a) => { if (a.attachments) throw Object.assign(new Error("x"), { data: { error: "not_in_channel" } }); client.calls.push(["post", a]); return { ts: "1" }; };
     const f = await sf.gatherFacts({ ticketId: "T1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess() });
     const { esc } = s.create({ id: "E5", draft_id: "d5", ticket_id: "T1", initiator: "U1", created_at: 1, source_channel: "C1", source_ts: "1.1", facts: f, draft: { issue: "i" } });
     assert.equal(await se.postEscalation(client, esc, { log: () => {} }), null);
