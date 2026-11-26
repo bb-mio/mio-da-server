@@ -53,6 +53,9 @@ function openStore(file = DB_PATH()) {
   const cols = db.prepare("PRAGMA table_info(decisions)").all().map((c) => c.name);
   if (!cols.includes("refund_link")) db.exec("ALTER TABLE decisions ADD COLUMN refund_link TEXT");
   if (!cols.includes("amount_note")) db.exec("ALTER TABLE decisions ADD COLUMN amount_note TEXT");
+  // 2026-11-26: where a "Refund and Cancel" cancellation is done (the subscription, or the customer page).
+  if (!cols.includes("cancel_link")) db.exec("ALTER TABLE decisions ADD COLUMN cancel_link TEXT");
+  if (!cols.includes("cancel_label")) db.exec("ALTER TABLE decisions ADD COLUMN cancel_label TEXT");
   const row = (r) => (r ? { ...r, facts: r.facts ? JSON.parse(r.facts) : null, draft: r.draft ? JSON.parse(r.draft) : null, matched_ids: r.matched_ids ? JSON.parse(r.matched_ids) : null } : null);
 
   const api = {
@@ -94,8 +97,8 @@ function openStore(file = DB_PATH()) {
         const cur = db.prepare("SELECT status, version FROM escalations WHERE id = ?").get(id);
         if (!cur || cur.version !== version) return false;
         db.prepare("UPDATE escalations SET status = ?, version = version + 1 WHERE id = ? AND version = ?").run(toStatus, id, version);
-        db.prepare(`INSERT INTO decisions (escalation_id, at, actor, action, status_from, status_to, comment, category, charge_ref, amount, currency, scope, override_reason, refund_link, amount_note)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, now, d.actor, d.action, cur.status, toStatus, d.comment || null, d.category || null, d.charge_ref || null, d.amount == null ? null : Number(d.amount), d.currency || null, d.scope || null, d.override_reason || null, d.refund_link || null, d.amount_note || null);
+        db.prepare(`INSERT INTO decisions (escalation_id, at, actor, action, status_from, status_to, comment, category, charge_ref, amount, currency, scope, override_reason, refund_link, amount_note, cancel_link, cancel_label)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, now, d.actor, d.action, cur.status, toStatus, d.comment || null, d.category || null, d.charge_ref || null, d.amount == null ? null : Number(d.amount), d.currency || null, d.scope || null, d.override_reason || null, d.refund_link || null, d.amount_note || null, d.cancel_link || null, d.cancel_label || null);
         return true;
       });
       const ok = tx();

@@ -194,21 +194,25 @@ async function writeNote(client, esc, kind, dec, d) {
   const ids = [esc.initiator, dec && dec.actor].filter(Boolean);
   const nm = {};
   for (const id of ids) nm[id] = await nameOf(client, id);
+  // In Slack, one line per note (Brandon, 2026-11-26: 'Reduce the hubspot note messaging to "Note sent to Hubspot -
+  // Open ticket"'). A test escalation writes nothing, and says so.
   if (esc.test) {
-    await client.chat.postMessage({ channel: esc.target_channel, thread_ts: esc.message_ts, text: draft.noteSlack(kind, esc, { decision: dec, names: nm }), unfurl_links: false }).catch((e) => d.log(`test note post: ${e.message}`));
+    await client.chat.postMessage({ channel: esc.target_channel, thread_ts: esc.message_ts, text: `📝 Test: note not sent to HubSpot - <${esc.facts.ticket.url}|Open ticket>`, unfurl_links: false }).catch((e) => d.log(`test note post: ${e.message}`));
     return;
   }
   const body = draft.noteHtml(kind, esc, { decision: dec, names: nm });
   const key = `${esc.id}:${kind}${dec ? `:${dec.id}` : ""}`;
   if (!store().queueNote({ key, escalation_id: esc.id, ticket_id: esc.ticket_id, contact_id: esc.contact_id, body })) return;
-  await flushNote(key, d);
+  await flushNote(key, d, client);
 }
-async function flushNote(key, d) {
+async function flushNote(key, d, client = d.client) {
   const n = store().note(key);
   if (!n || n.status !== "pending" || !d.createNote) return;
   try {
     const r = await d.createNote({ body: n.body, ticketId: n.ticket_id });
     store().markNote(key, { ok: true, hubspotId: r && r.id });
+    const esc = client && store().get(n.escalation_id);
+    if (esc && esc.message_ts) await client.chat.postMessage({ channel: esc.target_channel, thread_ts: esc.message_ts, text: `📝 Note sent to HubSpot - <${esc.facts.ticket.url}|Open ticket>`, unfurl_links: false }).catch((e) => d.log(`note line (${esc.id}): ${e.message}`));
   } catch (e) {
     store().markNote(key, { ok: false, error: e.message });
     const after = store().note(key);
@@ -238,6 +242,7 @@ const firstInput = (view) => ((view.blocks || []).find((b) => b.type === "input"
 
 function register(app, { hubspot, log = () => {} } = {}) {
   const d = makeDeps({ hubspot, log });
+  d.client = app.client; // so a note written on a retry still says so in the thread
 
   app.action("success_escalate", async ({ ack, body, client }) => {
     await ack();

@@ -169,13 +169,13 @@ function createHubspotClient({ token } = {}) {
     if (!ids.length) return [];
     const batch = await axios.post(
       "https://api.hubapi.com/crm/v3/objects/emails/batch/read",
-      { properties: ["hs_email_subject", "hs_email_text", "hs_email_from_email", "hs_email_direction", "hs_timestamp"], inputs: ids.map((i) => ({ id: String(i) })) },
+      { properties: ["hs_email_subject", "hs_email_text", "hs_email_html", "hs_email_from_email", "hs_email_direction", "hs_timestamp"], inputs: ids.map((i) => ({ id: String(i) })) },
       { headers: { ...auth.headers, "Content-Type": "application/json" }, timeout: 15000 }
     );
     return (batch.data.results || [])
       .map((e) => {
         const p = e.properties || {};
-        return { from: p.hs_email_from_email || "", direction: p.hs_email_direction || "", subject: p.hs_email_subject || "", text: p.hs_email_text || "", ts: Date.parse(p.hs_timestamp) || 0 };
+        return { from: p.hs_email_from_email || "", direction: p.hs_email_direction || "", subject: p.hs_email_subject || "", text: p.hs_email_text || htmlToText(p.hs_email_html), ts: Date.parse(p.hs_timestamp) || 0 };
       })
       .sort((a, b) => a.ts - b.ts)
       .slice(-limit);
@@ -351,12 +351,12 @@ function createHubspotClient({ token } = {}) {
     const ids = (ca.data.results || []).map((r) => r.toObjectId).filter(Boolean).filter((i) => !exclude.has(String(i))).slice(-limit);
     if (!ids.length) return [];
     const cb = await axios.post("https://api.hubapi.com/crm/v3/objects/emails/batch/read",
-      { properties: ["hs_email_subject", "hs_email_text", "hs_email_from_email", "hs_email_direction", "hs_timestamp"], inputs: ids.map((i) => ({ id: String(i) })) },
+      { properties: ["hs_email_subject", "hs_email_text", "hs_email_html", "hs_email_from_email", "hs_email_direction", "hs_timestamp"], inputs: ids.map((i) => ({ id: String(i) })) },
       { headers: { ...auth.headers, "Content-Type": "application/json" }, timeout: 20000 });
     // hs_timestamp is an ISO string (e.g. "2026-03-18T…Z"), NOT epoch — Date.parse it.
     const parseTs = (v) => (/^\d+$/.test(v) ? Number(v) : Date.parse(v)) || 0;
     return (cb.data.results || [])
-      .map((e) => { const p = e.properties || {}; return { from: p.hs_email_from_email || "", direction: p.hs_email_direction || "", subject: p.hs_email_subject || "", text: (p.hs_email_text || "").replace(/\s+\n/g, "\n").slice(0, maxChars), ts: parseTs(p.hs_timestamp) }; })
+      .map((e) => { const p = e.properties || {}; return { from: p.hs_email_from_email || "", direction: p.hs_email_direction || "", subject: p.hs_email_subject || "", text: (p.hs_email_text || htmlToText(p.hs_email_html)).replace(/\s+\n/g, "\n").slice(0, maxChars), ts: parseTs(p.hs_timestamp) }; })
       .sort((a, b) => a.ts - b.ts);
   }
   // The same history starting from an email address (prefetch.js, when Jev says a request
@@ -489,7 +489,26 @@ function privateUploadForm({ name, bytes }) {
   return fd;
 }
 
+// An email with no plain-text part, read from its HTML: some mail clients send HTML only, and HubSpot then has an
+// empty hs_email_text (Yvette Erger's replies on ticket 51667054454 came through as "", so drafts and escalations
+// never saw what she wrote; found 2026-11-26). The quoted earlier thread (Gmail, Outlook, Apple Mail) is dropped,
+// so our own words quoted back aren't read as the customer's.
+function htmlToText(html) {
+  let h = String(html || "");
+  if (!h) return "";
+  const cut = h.search(/<div[^>]*class="[^"]*gmail_quote|<blockquote|<div[^>]*id="(appendonsend|divRplyFwdMsg|mail-editor-reference-message-container)"/i);
+  if (cut > 0) h = h.slice(0, cut);
+  h = h.replace(/<(style|script|head|title)[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|li|tr|h[1-6]|table)>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ").replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">")
+    .replace(/&#(\d+);/g, (m, n) => String.fromCodePoint(Number(n))).replace(/&#x([0-9a-f]+);/gi, (m, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&amp;/gi, "&");
+  return h.split("\n").map((l) => l.replace(/[ \t\u00a0]+/g, " ").trim()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 module.exports = {
+  htmlToText,
   createHubspotClient, normalize, resolveNames, buildTicketSearchFilters,
   buildTicketPayload, buildNotePayload, privateUploadForm, ASSOC,
 };

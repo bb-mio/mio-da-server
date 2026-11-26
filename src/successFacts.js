@@ -16,6 +16,10 @@ const STRIPE_ACCOUNTS = { mio: { id: "acct_1F7REYBNy8nQkqEa", label: "Membership
 const stripePaymentLink = (acct, id) => (STRIPE_ACCOUNTS[acct] && id ? `https://dashboard.stripe.com/${STRIPE_ACCOUNTS[acct].id}/payments/${encodeURIComponent(id)}` : null);
 const cbHost = () => { const s = process.env.CHARGEBEE_SITE || "searchie.chargebee.com"; return s.includes(".") ? s : `${s}.chargebee.com`; };
 const chargebeeInvoiceLink = (id) => (id ? `https://${cbHost()}/d/invoices/${encodeURIComponent(id)}` : null);
+// Where a cancellation is done (Brandon, 2026-11-26: a "Refund and Cancel" needs a "link to subscription in chargebee
+// or stripe"): the subscription the charge belongs to, else the customer's page.
+const chargebeeSubscriptionLink = (id) => (id ? `https://${cbHost()}/d/subscriptions/${encodeURIComponent(id)}` : null);
+const chargebeeCustomerLink = (id) => (id ? `https://${cbHost()}/d/customers/${encodeURIComponent(id)}` : null);
 const MIO_LABEL = { creator_lab: "Creator Lab", v3: "V3 plans", other: "other sales" };
 
 const fmtDate = (unix) => (unix ? new Date(Number(unix) * 1000).toLocaleDateString("en-US", { timeZone: "America/New_York", year: "numeric", month: "short", day: "numeric" }) : null);
@@ -147,7 +151,9 @@ function chargebeeFacts(snap) {
     // Chargebee page, where a membership.io refund is issued.
     invoices: charged.slice().sort((a, b) => when(b) - when(a)).slice(0, 10).map((i) => {
       const r = refundedOn[i.id] || 0;
-      return { id: i.id, amount: i.paid, currency: i.currency, date: when(i), refunded: r, refundable: round2(Math.max(0, i.paid - r)), what: invoiceWhat(i), link: chargebeeInvoiceLink(i.id) };
+      const what = invoiceWhat(i);
+      return { id: i.id, amount: i.paid, currency: i.currency, date: when(i), refunded: r, refundable: round2(Math.max(0, i.paid - r)), what, link: chargebeeInvoiceLink(i.id),
+        cancelLink: i.subscriptionId ? chargebeeSubscriptionLink(i.subscriptionId) : chargebeeCustomerLink(i.customerId), cancelLabel: i.subscriptionId ? `${what || "membership.io plan"} subscription (Chargebee)` : "the customer in Chargebee" };
     }),
     errors: snap.errors || [],
   };
@@ -184,7 +190,7 @@ function stripeFacts(self) {
 function stripePayments(acct, list) {
   return (list || []).map((c) => {
     const id = c.pi || c.id, cents = Number(c.amount || 0), back = Number(c.refunded || 0);
-    return { id, charge: c.id, amount: round2(cents / 100), refunded: round2(back / 100), refundable: round2(Math.max(0, cents - back) / 100), currency: String(c.currency || "usd").toUpperCase(), date: c.created || null, what: c.what || c.description || null, category: c.category || null, disputed: Boolean(c.disputed), link: c.link || stripePaymentLink(acct, id) };
+    return { id, charge: c.id, amount: round2(cents / 100), refunded: round2(back / 100), refundable: round2(Math.max(0, cents - back) / 100), currency: String(c.currency || "usd").toUpperCase(), date: c.created || null, what: c.what || c.description || null, category: c.category || null, disputed: Boolean(c.disputed), link: c.link || stripePaymentLink(acct, id), cancelLink: c.cancelLink || null, cancelLabel: c.cancelLabel || null };
   });
 }
 
@@ -202,7 +208,13 @@ function mioFacts(m) {
   };
   const cl = m.creatorLab;
   const creatorLab = cl ? { short: subShort(cl), link: cl.link } : (m.byCategory.creator_lab || 0) > 0 ? { short: "No membership, bought workshops or labs", link: null } : null;
-  const direct = m.charges.filter((c) => c.source === "direct" && c.status === "succeeded").sort((a, b) => (b.created || 0) - (a.created || 0)).slice(0, 10);
+  // Each purchase's subscription (same customer and product line, a live one first), for a cancellation link.
+  const subFor = (c) => (m.subscriptions || []).filter((s) => s.customer === c.customer && s.category === c.category).sort((a, b) => (Number(b.live) - Number(a.live)) || ((b.created || 0) - (a.created || 0)))[0] || null;
+  const customerLink = (id) => ((m.customers || []).find((x) => x.id === id) || {}).link || null;
+  const direct = m.charges.filter((c) => c.source === "direct" && c.status === "succeeded").sort((a, b) => (b.created || 0) - (a.created || 0)).slice(0, 10).map((c) => {
+    const s = subFor(c);
+    return { ...c, cancelLink: s ? s.link : customerLink(c.customer), cancelLabel: s ? `${s.products.join(" + ") || "subscription"} subscription (Stripe)` : "the customer in Stripe" };
+  });
   const failed = m.failed.slice().sort((a, b) => (b.created || 0) - (a.created || 0)).slice(0, 3).map((c) => ({ date: c.created, amount: round2(c.amount / 100), currency: String(c.currency || "usd").toUpperCase(), what: c.what, reason: String(c.failure.reason || c.failure.code || "no reason given").replace(/_/g, " "), link: c.link }));
   const disputes = m.disputes.map((d) => ({ id: d.id, amount: round2(d.amount / 100), currency: String(d.currency || "usd").toUpperCase(), reason: String(d.reason || "").replace(/_/g, " "), status: String(d.status || "").replace(/_/g, " "), dueBy: d.dueBy, link: d.link }));
   return {

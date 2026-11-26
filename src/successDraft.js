@@ -156,8 +156,15 @@ function parseNarrative(out) {
 // ONLY if those words are in one of the customer's messages (case, spacing and curly quotes aside); anything
 // else is dropped, so an invented or paraphrased quote never reaches the post.
 const normQ = (s) => String(s || "").toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, " ").trim();
+// A reply's own words: the quoted earlier thread ("On ... wrote:", "-----Original Message-----", "From: ..." and
+// "> " lines) is cut, so our words quoted back in a customer's reply never pass as theirs.
+function ownWords(text) {
+  const t = String(text || "");
+  const cut = t.search(/^(On [\s\S]{4,200}?wrote:|-{2,} ?Original Message ?-{2,}|From: .+\n(Sent|Date): )/m);
+  return (cut >= 0 ? t.slice(0, cut) : t).split("\n").filter((l) => !/^\s*>/.test(l)).join("\n");
+}
 function composeReason(parts, facts, log = () => {}) {
-  const said = normQ((facts.correspondence || []).filter((m) => m.who === "customer").map((m) => m.text).join("\n"));
+  const said = normQ((facts.correspondence || []).filter((m) => m.who === "customer").map((m) => ownWords(m.text)).join("\n"));
   const lines = [];
   let dropped = 0;
   for (const p of (parts || []).slice(0, 6)) {
@@ -301,8 +308,10 @@ function summaryBlocks(esc, { table = false } = {}) {
     { type: "header", text: { type: "plain_text", text: clip(`🚨 Success Escalation | ${f.name || "Customer"}`, 150), emoji: true } },
     context(cap(d.issue || "request")),
     ...rows.map((r) => ({ type: "section", fields: r })),
-    ...(small.length ? [context(small.join("\n"))] : []),
+    // Coupons, failed payments, disputes and the like sit under the purchase history, below Slack's fold: above it
+    // they pushed the Show more prompt out of sight (Brandon, 2026-11-26).
     ...(table ? [context(SHOW_MORE), { type: "divider" }, section("*🧾 Purchase history*"), ...historyTable(b.rows, { value: b.totalValue, gaps: b.totalGaps })] : [{ type: "divider" }, ...paymentSections(b.rows, { value: b.totalValue, gaps: b.totalGaps })]),
+    ...(small.length ? [context(small.join("\n"))] : []),
   ];
 }
 // Narrative text into Slack: &, < and > escaped (a customer's "<!channel>" or "<@U…>" can't ping anyone); a line
@@ -389,7 +398,8 @@ const scopeText = (s) => (s === CANCEL_SCOPE ? "Also cancel the subscription" : 
 function decisionLine(d) {
   const who = `<@${d.actor}>`;
   const over = d.override_reason ? ` (changed the earlier decision: ${d.override_reason})` : "";
-  if (d.action === "approve") return `🟢 *${d.scope === CANCEL_SCOPE ? "Refund and Cancel" : "Refund"}* approved by ${who}: ${amountText(d)}, ${chargeLink(d)}${d.scope && d.scope !== CANCEL_SCOPE ? `. ${scopeText(d.scope)}` : ""}${d.comment ? `. Note: ${d.comment}` : ""}${over}`;
+  const cancel = d.scope === CANCEL_SCOPE ? `. Cancel: ${d.cancel_link ? `<${d.cancel_link}|${d.cancel_label || "the subscription"}>` : "the subscription"}` : d.scope ? `. ${scopeText(d.scope)}` : "";
+  if (d.action === "approve") return `🟢 *${d.scope === CANCEL_SCOPE ? "Refund and Cancel" : "Refund"}* approved by ${who}: ${amountText(d)}, ${chargeLink(d)}${cancel}${d.comment ? `. Note: ${d.comment}` : ""}${over}`;
   if (d.action === "deny") return `🔴 ${who} denied the refund. Reason: ${d.comment}${over}`;
   if (d.action === "other") return `${d.status_to === "more_info" ? "🟠" : "🔵"} ${who}${d.category ? ` (${d.category})` : ""}: ${d.comment}${over}`;
   if (d.action === "reopen") return `↩️ ${who} re-opened the review: ${d.comment}`;
@@ -410,7 +420,9 @@ function decisionEntries(d) {
     const amount = d.amount != null ? { label: "Amount", text: amt(d.amount, d.currency || "USD"), bold: true, after: d.amount_note ? ` (${d.amount_note})` : "" } : { label: "Amount", text: d.amount_note || "not given" };
     return {
       emoji: "✅", title: d.scope === CANCEL_SCOPE ? "Refund and Cancel approved" : "Refund approved",
-      entries: [{ label: "Refund here", text: d.charge_ref, url: d.refund_link || null, after: d.refund_link ? "" : " (no direct link, find it in Chargebee or Stripe)" }, amount, ...(d.scope && d.scope !== CANCEL_SCOPE ? [{ label: "Scope", text: d.scope }] : []), by("Approved by"), ...note, ...over],
+      entries: [{ label: "Refund here", text: d.charge_ref, url: d.refund_link || null, after: d.refund_link ? "" : " (no direct link, find it in Chargebee or Stripe)" },
+        ...(d.scope === CANCEL_SCOPE ? [{ label: "Cancel here", text: d.cancel_label || "the subscription", url: d.cancel_link || null, after: d.cancel_link ? "" : " (find it in Chargebee or Stripe)" }] : []),
+        amount, ...(d.scope && d.scope !== CANCEL_SCOPE ? [{ label: "Scope", text: d.scope }] : []), by("Approved by"), ...note, ...over],
     };
   }
   if (d.action === "deny") return { emoji: "🔴", title: "Refund denied", entries: [{ label: "Reason", text: d.comment }, by("Denied by"), ...over] };
@@ -542,11 +554,13 @@ function readDecision(kind, values, esc) {
         const what = acct === "mio" ? productName(p && p.what, LINE[p && p.category]) : productName(p && p.what, label);
         base = `${what}${p && p.date ? `, ${fmtDate(p.date)}` : ""}${leftOf(p)} (Stripe)`;
         d.refund_link = stripePaymentLink(acct, id);
+        if (d.scope === CANCEL_SCOPE && p && p.cancelLink) { d.cancel_link = p.cancelLink; d.cancel_label = p.cancelLabel; }
       } else {
         [, id, full, cur] = charge.split("|");
         const i = ((esc.facts.chargebee && esc.facts.chargebee.invoices) || []).find((x) => x.id === id);
         base = i ? `${i.what || "membership.io plan"}, ${fmtDate(i.date)}${leftOf(i)} (Chargebee)` : `membership.io plan invoice ${id} (Chargebee)`;
         d.refund_link = chargebeeInvoiceLink(id);
+        if (d.scope === CANCEL_SCOPE && i && i.cancelLink) { d.cancel_link = i.cancelLink; d.cancel_label = i.cancelLabel; }
       }
       d.charge_ref = base;
       d.currency = cur || "USD";
@@ -602,13 +616,4 @@ function noteHtml(kind, esc, { decision = null, names = {}, permalink = null } =
     `<p><i>${INTERNAL}</i></p>`,
   ].join("");
 }
-// The same note as Slack text, for a test escalation (shown in the thread instead of written to HubSpot): one quote,
-// names rather than mentions so nobody is pinged.
-function noteSlack(kind, esc, { decision = null, names = {}, permalink = null } = {}) {
-  const link = permalink || esc.permalink;
-  const { title, entries } = noteContent(kind, esc, decision);
-  const lines = [`*${esc_(title)}*`, ...entries.map((e) => entrySlack(e, (id) => names[id] || id)), ...(link ? [`<${link}|Open the escalation in Slack>`] : []), `_${INTERNAL}_`];
-  return `📝 *HubSpot note* _(test: not written to ticket ${esc.ticket_id})_\n${lines.map((l) => `> ${l}`).join("\n")}`;
-}
-
-module.exports = { fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, noteHtml, noteSlack, etTime, clip };
+module.exports = { fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, noteHtml, ownWords, etTime, clip };
