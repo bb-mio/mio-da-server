@@ -267,8 +267,49 @@ function mioFacts(m) {
 }
 
 // ---- gather everything for one ticket (PRD 4, steps 3-5) ----
+// Who is writing in (Brandon, 2026-11-26: "One thing to be aware is if the escalated account is a team member or
+// associated with a different account"). Sets f.account and asks for a check before posting when:
+//   - they're a team member (admin, …) on someone else's account: billing and refunds are the owner's. With no
+//     Chargebee account of their own, the billing shown is the team's Chargebee customer, i.e. the owner's;
+//   - their own Chargebee account doesn't bill the team the card is about;
+// and lists the other accounts they're on. Emails are never in brackets here (the preview drops bracketed ids).
+async function accountCheck(f, u, { email, cb, warn }) {
+  const main = u.teams[0];
+  const others = u.otherTeams || [];
+  if (!main) return;
+  f.account = { role: main.role || "owner", team: main.name || null, owner: main.owner || null, others };
+  if (main.role && main.role !== "owner" && main.billed) {
+    // They pay for it (its Chargebee account is on their email) without being its owner in membership.io.
+    f.account.billing = "theirs";
+    f.verification.push(`Account: ${email} pays for ${main.name || "this team"} (its Chargebee account is on their email) but is a team ${main.role} on it, not its owner; the owner is ${main.owner || "unknown"}.`);
+  } else if (main.role && main.role !== "owner") {
+    f.needsConfirm = true;
+    f.verification.push(`Account: ${email} is a team ${main.role} on ${main.name || "this team"}, not its owner; the owner is ${main.owner || "unknown"}. Billing and refunds belong to the owner's account. Confirm the owner asked for this.`);
+    const own = f.chargebee && f.chargebee.ok && !f.chargebee.notFound;
+    if (cb && f.chargebee && f.chargebee.ok && f.chargebee.notFound && main.chargebeeId) {
+      try {
+        f.chargebee = chargebeeFacts(await cb.billingSnapshot([main.chargebeeId]));
+        f.chargebee.via = main.owner || "the team owner";
+        f.chargebee.throughTeam = true;
+        f.matched.chargebee = f.chargebee.customers.map((c) => c.id);
+        f.account.billing = "owner";
+        f.verification = f.verification.filter((v) => !/^Chargebee: no customer found for /.test(v));
+        f.sources.push(`Chargebee: the team owner's account (${main.chargebeeId}), found through the team`);
+        f.verification.push(`Chargebee: no account on ${email}; the billing shown is the team owner's, ${main.owner || "the owner"}, found through the team. Needs verification.`);
+      } catch (e) { warn(`Chargebee billing of the team owner unavailable (${e.message})`); }
+    } else if (own) {
+      f.account.billing = "their own";
+      f.verification.push(`Chargebee: the billing shown is ${email}'s own Chargebee account, not the team's; the team is billed to its owner. Needs verification.`);
+    }
+  } else if (main.chargebeeId && !main.billed && f.chargebee && f.chargebee.ok && !f.chargebee.notFound) {
+    f.needsConfirm = true;
+    f.account.billing = "another account";
+    f.verification.push(`Account: ${main.name || "their team"} is billed to another Chargebee customer than the one on ${email}. Needs verification: the billing shown may not be this account's.`);
+  }
+}
+
 async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, usage = null, features = null, log = () => {}, now = Date.now }) {
-  const f = { at: now(), ticket: { id: String(ticketId), url: `https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${ticketId}` }, contact: null, name: null, email: null, correspondence: [], chargebee: null, stripe: null, mio: null, usage: null, features: null, deals: null, warnings: [], verification: [], sources: [], needsConfirm: false, matched: {} };
+  const f = { at: now(), ticket: { id: String(ticketId), url: `https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${ticketId}` }, contact: null, name: null, email: null, correspondence: [], chargebee: null, stripe: null, mio: null, usage: null, features: null, account: null, deals: null, warnings: [], verification: [], sources: [], needsConfirm: false, matched: {} };
   const warn = (m) => { f.warnings.push(m); log(`success facts ${ticketId}: ${m}`); };
   let t = null;
   try {
@@ -363,6 +404,7 @@ async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, usage = 
     const u = await usageP;
     f.usage = u ? { ok: true, ...u } : { ok: false, teams: [], errors: [] };
     if (u) {
+      await accountCheck(f, u, { email, cb, warn });
       for (const e of u.errors) warn(`Usage: ${e}; that part of the usage is unknown`);
       f.sources.push(`Usage: ${u.teams.length ? `team ${u.teams.map((x) => x.id).join(", ")} (Nova)` : `no creator account${(u.memberOf || []).length ? `, member of ${u.memberOf.length} hub${u.memberOf.length === 1 ? "" : "s"}` : ""} (Nova)`}${u.app ? ", app activity (PostHog)" : ""}${u.tickets ? ", earlier tickets (HubSpot)" : ""}`);
     }

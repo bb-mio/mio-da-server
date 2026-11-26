@@ -128,7 +128,7 @@ function narrativePrompt({ facts, dossier = "", note = "" }) {
     "- request: one or two short sentences: what the CUSTOMER actually asked for, and any relevant reply from our team. Only from the correspondence. Say who said what (\"The customer says...\", \"Our team replied...\").",
     "- reason_parts: why this needs Success judgment, as 2 to 5 short items that alternate facts and the customer's own words: {\"fact\": \"one short sentence\"} and {\"quote\": \"words copied EXACTLY, character for character, from a CUSTOMER message, at most 25 words\"}. Use 1 or 2 quotes when the customer wrote something relevant, each placed next to the fact it supports. Never paraphrase inside a quote, never quote OUR TEAM or INTERNAL ANALYSIS, never put a quote's words in a fact. At most one fact may start \"Open question:\".",
     "- review_requested: one sentence: the decision Success needs to make. For a refund, name the charge by amount, date and what it was for, as BILLING FACTS gives it.",
-    "Rules: never attribute a refund request the customer didn't make; customer_asked_for_refund is true only if they asked for money back. Use only numbers, dates, coupon and plan names, and billing periods (monthly or yearly) that appear in BILLING FACTS or the correspondence; never invent or calculate one, and never call a monthly plan annual. Never write ids or reference numbers (payment, invoice, subscription, customer). For how much they used the product, use only the Usage and Features lines; never say they didn't use it unless Usage shows 0 hours, 0 videos and no members. Don't say a discount applies to future renewals unless BILLING FACTS says so. A one-time or expired coupon followed by a full-price charge is not a pricing error by itself. INTERNAL ANALYSIS is our team's conclusions, not the customer's words. Plain, short sentences a busy person can scan, no markdown, no em dashes. Each field under 300 characters.",
+    "Rules: never attribute a refund request the customer didn't make; customer_asked_for_refund is true only if they asked for money back. Use only numbers, dates, coupon and plan names, and billing periods (monthly or yearly) that appear in BILLING FACTS or the correspondence; never invent or calculate one, and never call a monthly plan annual. Never write ids or reference numbers (payment, invoice, subscription, customer). If Usage has an Account role line saying the person writing in is a team member, say so, and never call them the account owner or say they paid unless it says they pay for it. For how much they used the product, use only the Usage and Features lines; never say they didn't use it unless Usage shows 0 hours, 0 videos and no members. Don't say a discount applies to future renewals unless BILLING FACTS says so. A one-time or expired coupon followed by a full-price charge is not a pricing error by itself. INTERNAL ANALYSIS is our team's conclusions, not the customer's words. Plain, short sentences a busy person can scan, no markdown, no em dashes. Each field under 300 characters.",
     "",
     `TICKET: ${facts.ticket.subject || "(no subject)"} (stage: ${facts.ticket.stage || "unknown"})`,
     `CUSTOMER: ${facts.name || "name unknown"} <${facts.email || "email unknown"}>`,
@@ -288,11 +288,28 @@ function historyTable(rows, total) {
 // Success team cites when deciding a refund: members, content uploaded, hubs, tenure, app activity, earlier tickets. ----
 const fmtDay = (d) => (d ? new Date(`${d}T12:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" }) : null);
 const monthName = (k) => new Date(`${k}-15T12:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", month: "short" });
+// Who is writing in (Brandon, 2026-11-26: "if the escalated account is a team member or associated with a different
+// account"; successFacts.accountCheck): on the Customer field, and as the first Usage rows.
+function roleLine(f) {
+  const a = f.account;
+  return a && a.role && a.role !== "owner" ? `👥 Team ${a.role} on ${a.team || "a team"}, owner ${a.owner || "unknown"}` : null;
+}
+const BILLING_NOTE = { owner: "billing shown is the owner's", "their own": "billing shown is their own Chargebee account, not the team's", theirs: "they pay for it", "another account": "this team is billed to another Chargebee customer than the one on their email" };
+function accountRows(f) {
+  const a = f.account;
+  if (!a) return [];
+  const out = [];
+  const note = a.billing ? BILLING_NOTE[a.billing] : null;
+  if (a.role && a.role !== "owner") out.push({ label: "Account role", value: `Team ${a.role} on ${a.team || "a team"}, not the owner · owner ${a.owner || "unknown"}${note ? ` · ${note}` : ""}` });
+  else if (note) out.push({ label: "Account role", value: `Owner · ${note}` });
+  if ((a.others || []).length) out.push({ label: "Also on", value: a.others.map((o) => (o.role === "owner" ? `${o.name} (owner)` : `${o.name} (${o.role}, owner ${o.owner || "unknown"})`)).join("; ") });
+  return out;
+}
 function usageRows(f) {
   const u = f.usage;
   if (!u) return null;
   if (!u.ok) return { rows: [{ label: "Usage", value: "Unknown (the lookup failed)" }], hubs: [] };
-  const rows = [], hubs = [];
+  const rows = [...accountRows(f)], hubs = [];
   const many = u.teams.length > 1;
   if (!u.teams.length) {
     const member = (u.memberOf || []).length ? ` · member of ${u.memberOf.length} hub${u.memberOf.length === 1 ? "" : "s"}: ${u.memberOf.slice(0, 3).join(", ")}` : "";
@@ -465,7 +482,7 @@ const MIO_EMOJI = ":mio:", TME_EMOJI = ":white-tme-logo:", NOLINK_MIO = "Members
 function summaryBlocks(esc, { table = false } = {}) {
   const f = esc.facts, d = esc.draft || {}, b = billingParts(f);
   const rows = [
-    [field("👤 Customer", [f.name || "_name not found_", f.email || "_email not found_"].join("\n")), field("💰 Total spend", [`*${b.totalValue}*`, b.totalGaps].filter(Boolean).join("\n"))],
+    [field("👤 Customer", [f.name || "_name not found_", f.email || "_email not found_", roleLine(f)].filter(Boolean).join("\n")), field("💰 Total spend", [`*${b.totalValue}*`, b.totalGaps, f.account && f.account.billing === "owner" ? "_the team owner's account_" : null].filter(Boolean).join("\n"))],
     [field(`${MIO_EMOJI} ${NOLINK_MIO} plan`, b.plan), field(`${TME_EMOJI} TME+`, b.tme)],
     ...(table ? [] : [[field("🎫 Ticket", `<${f.ticket.url}|Open in HubSpot>${f.ticket.stage ? `\n${f.ticket.stage}` : ""}`)]]),
   ];
@@ -566,7 +583,7 @@ function previewReply({ draftId, esc, where, mode = "new" }) {
   const check = esc.facts.needsConfirm ? (esc.facts.verification || []).filter((v) => /needs verification|confirm/i.test(v)).map((v) => v.replace(/\s*\([^)]*\)/g, "")).slice(0, 2) : []; // no ids on the card
   const confirm = esc.facts.needsConfirm ? { confirm: {
     title: plain("Check the account match"),
-    text: { type: "mrkdwn", text: clip(`${check.join("\n") || "Some billing was matched on another email or several accounts."}\n\nPost only if they all belong to this customer.`, 300) },
+    text: { type: "mrkdwn", text: `${clip(check[0] || "Some billing was matched on another email or several accounts.", 240)}\n\nPost only if that is right.` }, // Slack: 300 characters at most; the full list is just above the buttons
     confirm: plain("They match, post"), deny: plain("Go back"),
   } } : {};
   const card = postMessage(esc, []).attachments[0];

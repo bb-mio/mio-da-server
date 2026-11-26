@@ -35,6 +35,15 @@ function videosOf(text) {
   return { total: total ? Number(total[1]) : null, sources };
 }
 
+// Their place on a team (Brandon, 2026-11-26: "One thing to be aware is if the escalated account is a team member or
+// associated with a different account"). Nova lists a person's teams with their role on each ("Owner", "admin") and the
+// owner's email; the owner's email matching theirs also counts as owning it.
+function roleOf(t, email) {
+  const r = String(t.f.role || "").trim();
+  if (/^owner$/i.test(r) || String(t.f["owner->email"] || "").toLowerCase() === email) return "owner";
+  return (r || "member").toLowerCase();
+}
+
 // PostHog, read-only: one bounded query for this login email. A strict email shape only (it goes into the query).
 const SAFE_EMAIL = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
 function appQuery(email) {
@@ -65,7 +74,7 @@ const tsOf = (v) => {
 
 async function usageFacts({ email, chargebeeIds = [], contactId = null, ticketId = null, ticketAt = null }, { nova = novaRo, posthog = posthogQuery, hs = null, now = Date.now } = {}) {
   email = String(email || "").trim().toLowerCase();
-  const out = { teams: [], memberOf: [], app: null, tickets: null, errors: [] };
+  const out = { teams: [], otherTeams: [], memberOf: [], app: null, tickets: null, errors: [] };
   const limit = gate(Number(process.env.LOOKUP_CONCURRENCY || 6));
   const read = (p) => limit(() => nova(p));
   const soft = (p, what) => Promise.resolve(p).catch((e) => { out.errors.push(`${what}: ${e.message}`); return null; });
@@ -79,10 +88,13 @@ async function usageFacts({ email, chargebeeIds = [], contactId = null, ticketId
     const mine = users.filter((u) => String(u.f.email || "").toLowerCase() === email);
     const teams = (await Promise.all(mine.map((u) => soft(read(via("teams", "users", u.id, "teams", "belongsToMany")).then(rowsOf), "teams (Nova)")))).flat().filter(Boolean);
     const unique = [...new Map(teams.map((t) => [String(t.id), t])).values()];
-    const details = await Promise.all(unique.slice(0, 5).map(async (t) => ({ t, d: detail(await soft(read(`/nova-api/teams/${t.id}`), "team (Nova)")) })));
+    const details = await Promise.all(unique.slice(0, 5).map(async (t) => ({ t, d: detail(await soft(read(`/nova-api/teams/${t.id}`), "team (Nova)")), role: roleOf(t, email), owner: String(t.f["owner->email"] || "").toLowerCase() || null })));
+    // The account: the team billed on their Chargebee customer, else one they own, else (a team member writing in
+    // for someone else's account) the teams they're on, each named with its owner.
     const billed = details.filter((x) => chargebeeIds.includes(String(x.d["Chargebee Customer ID"] || "")));
-    const owned = details.filter((x) => String(x.t.f["owner->email"] || "").toLowerCase() === email);
+    const owned = details.filter((x) => x.role === "owner");
     const chosen = (billed.length ? billed : owned.length ? owned : details).slice(0, MAX_TEAMS);
+    out.otherTeams = details.filter((x) => !chosen.includes(x)).slice(0, 4).map((x) => ({ name: x.t.f.name || `team ${x.t.id}`, role: x.role, owner: x.role === "owner" ? null : x.owner }));
     out.teams = await Promise.all(chosen.map(async ({ t, d }) => {
       const base = `viaResource=teams&viaResourceId=${t.id}&viaRelationship=audiences&relationshipType=hasMany`;
       const [count, hubRows] = await Promise.all([
@@ -97,6 +109,8 @@ async function usageFacts({ email, chargebeeIds = [], contactId = null, ticketId
       const v = videosOf(d["Uploaded Video(s)"]);
       return {
         id: t.id, name: t.f.name || null, billed: billed.some((x) => x.t === t),
+        role: chosen.find((x) => x.t === t).role, owner: chosen.find((x) => x.t === t).role === "owner" ? null : chosen.find((x) => x.t === t).owner,
+        chargebeeId: String(d["Chargebee Customer ID"] || "").trim() || null,
         since: tsOf(t.f.created_at || d.created_at),
         hoursUsed: d.quota_used != null ? hours(d.quota_used) : t.f.quota_used != null ? hours(t.f.quota_used) : null,
         hoursPlan: d.quota != null ? hours(d.quota) : t.f.quota != null ? hours(t.f.quota) : null,
@@ -136,4 +150,4 @@ async function usageFacts({ email, chargebeeIds = [], contactId = null, ticketId
   return out;
 }
 
-module.exports = { usageFacts, videosOf, detail, appQuery, cleanPosthogError, SAFE_EMAIL };
+module.exports = { usageFacts, roleOf, videosOf, detail, appQuery, cleanPosthogError, SAFE_EMAIL };

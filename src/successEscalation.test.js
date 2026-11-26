@@ -629,7 +629,7 @@ function fakeUsageNova({ down = false } = {}) {
     calls.push(p);
     if (down) throw new Error("Nova: Unauthenticated.");
     if (p.startsWith("/nova-api/users?search=")) return { resources: [novaRow(7, { email: "y@example.com", name: "Yvette" })] };
-    if (p.includes("viaResource=users")) return { resources: [novaRow(500, { name: "Other team", "owner->email": "boss@agency.com", quota: 3600, quota_used: 0, created_at: "2024-01-01 10:00:00" }), novaRow(89725, { name: "Yvette's team", "owner->email": "y@example.com", quota: 900000, quota_used: 94971, created_at: "2025-11-12 18:27:58" })] };
+    if (p.includes("viaResource=users")) return { resources: [novaRow(500, { name: "Other team", "owner->email": "boss@agency.com", role: "admin", quota: 3600, quota_used: 0, created_at: "2024-01-01 10:00:00" }), novaRow(89725, { name: "Yvette's team", "owner->email": "y@example.com", role: "Owner", quota: 900000, quota_used: 94971, created_at: "2025-11-12 18:27:58" })] };
     if (p === "/nova-api/teams/500") return { resource: { fields: [novaField("ComputedField", "cbOTHER", "Chargebee Customer ID")] } };
     if (p === "/nova-api/teams/89725") return { resource: { fields: [novaField("quota", 900000), novaField("quota_used", 94971), novaField("ComputedField", "c1", "Chargebee Customer ID"), novaField("ComputedField", "<p><b>Total Video(s) Uploaded : 83</b> Total Hour(s) : 27 Total Zoom Video(s) Uploaded : 4 Total Zoom Hour(s) Uploaded : 7 Total Vimeo Video(s) Uploaded : 0</p>", "Uploaded Video(s)")] } };
     if (p.startsWith("/nova-api/audiences/count?viaResource=teams&viaResourceId=89725")) return { count: 348 };
@@ -650,6 +650,7 @@ test("usage: the billed team's members, content, hubs and tenure (Nova), app act
   assert.equal(u.teams.length, 1, "the team billed on the Chargebee customer, not the other team this login is on");
   const t = u.teams[0];
   assert.deepStrictEqual([t.id, t.billed, t.hoursUsed, t.hoursPlan, t.videos, t.videoSources, t.members], [89725, true, 26.4, 250, 83, [{ source: "Zoom", count: 4 }], 348]);
+  assert.deepStrictEqual([t.role, t.owner, t.chargebeeId, u.otherTeams], ["owner", null, "c1", [{ name: "Other team", role: "admin", owner: "boss@agency.com" }]], "her role, and the other account she's on");
   assert.deepStrictEqual(t.hubs.map((h) => [h.title, h.contentHours, Boolean(h.domain), h.payments, h.trashed]), [["Ops Course", 6.1, true, false, false], ["Old hub", 0.2, false, true, true]]);
   assert.deepStrictEqual(u.app.months.map((m) => [m.month, m.days]), [["2026-06", 0], ["2026-07", 0], ["2026-08", 1], ["2026-09", 0], ["2026-10", 1], ["2026-11", 1]]);
   assert.deepStrictEqual([u.app.lastBeforeTicket, u.app.lastAny], ["2026-10-29", "2026-11-26"], "the day they came to cancel isn't counted as use");
@@ -686,6 +687,7 @@ test("usage on the card: a Usage table and a Hubs table first under the fold; th
   const read = (c) => { const e = c.elements[0].elements[0]; return e.style && e.style.strike ? `~${e.text}~` : e.text; };
   const tables = blocks.filter((b) => b.type === "table");
   assert.deepStrictEqual(tables[0].rows.map((r) => r.map(read)), [
+    ["Also on", "Other team (admin, owner boss@agency.com)"],
     ["Members", "348"],
     ["Content", "26.4 of 250 hrs used · 83 videos (4 from Zoom)"],
     ["Hubs", "1 live, 1 trashed"],
@@ -693,7 +695,7 @@ test("usage on the card: a Usage table and a Hubs table first under the fold; th
     ["App activity (days active)", "Jun 0 · Jul 0 · Aug 1 · Sep 0 · Oct 1 · Nov 1 · last active before this ticket: Oct 29, 2026"],
     ["Earlier tickets", "2 · latest Aug 25, 2026: Renewal question"],
   ]);
-  assert.equal(tables[0].rows[5][1].elements[0].elements[0].url, sf.ticketLink("111"), "the latest earlier ticket links to HubSpot");
+  assert.equal(tables[0].rows[6][1].elements[0].elements[0].url, sf.ticketLink("111"), "the latest earlier ticket links to HubSpot");
   assert.deepStrictEqual(tables[1].rows.map((r) => r.map(read)), [
     ["Hub", "Content", "Custom domain", "Payments", "Last edited"],
     ["Ops Course", "6.1 hrs", "Yes", "No", "Feb 10, 2026"],
@@ -701,9 +703,9 @@ test("usage on the card: a Usage table and a Hubs table first under the fold; th
   ], "a trashed hub is struck through");
   const order = blocks.map((b) => (b.type === "section" && b.text ? b.text.text : "")).filter((x) => /^\*(📊|🔁|🧾)/.test(x));
   assert.deepStrictEqual(order, ["*📊 Usage*", "*🔁 Subscriptions*", "*🧾 Purchase history*"], "usage first under the fold");
-  assert.match(texts(sd.summaryBlocks({ facts: f, draft: {} })).join("\n"), /\*📊 Usage\*\nMembers: 348\nContent: 26\.4 of 250 hrs used/);
+  assert.match(texts(sd.summaryBlocks({ facts: f, draft: {} })).join("\n"), /\*📊 Usage\*\nAlso on: Other team \(admin, owner boss@agency\.com\)\nMembers: 348\nContent: 26\.4 of 250 hrs used/);
   const lines = sd.plainLines(f).join("\n");
-  assert.match(lines, /Usage:\n  Members: 348\n  Content: 26\.4 of 250 hrs used · 83 videos \(4 from Zoom\)/);
+  assert.match(lines, /Usage:\n  Also on: Other team \(admin, owner boss@agency\.com\)\n  Members: 348\n  Content: 26\.4 of 250 hrs used · 83 videos \(4 from Zoom\)/);
   assert.match(lines, /  Hub "Old hub" \(trashed\): 0\.2 hrs content, custom domain no, payments set up, last edited Dec 3, 2025/);
   assert.match(sd.narrativePrompt({ facts: f }), /never say they didn't use it unless Usage shows 0 hours, 0 videos and no members/);
   // the lookup failing outright is a warning and an "unknown" row
@@ -1083,7 +1085,7 @@ test("thread preview: an ambiguous account match is confirmed on Post (no ids sh
     await two.click("success_escalate", JSON.stringify({ t: "T2", test: 1 }));
     const post = actionsOf(two.lastUpdate())[0];
     assert.equal(post.confirm.title.text, "Check the account match");
-    assert.match(post.confirm.text.text, /^Chargebee: 2 customers on y@example\.com; totals combine them\. Confirm they're all this customer\.\n\nPost only if they all belong to this customer\.$/);
+    assert.match(post.confirm.text.text, /^Chargebee: 2 customers on y@example\.com; totals combine them\. Confirm they're all this customer\.\n\nPost only if that is right\.$/);
     assert.deepStrictEqual([post.confirm.confirm.text, post.confirm.deny.text], ["They match, post", "Go back"]);
     assert.doesNotMatch(JSON.stringify(two.lastUpdate().blocks), /\bc1\b|\bc2\b/, "no customer ids in the preview's text");
   } finally { two.done(); }
@@ -1093,4 +1095,51 @@ test("thread preview: an ambiguous account match is confirmed on Post (no ids sh
     assert.match(bad.lastUpdate().text, /^⚠️ Couldn't build the Success escalation \(model down\)\. Nothing was posted; click 🚨 Escalate to Success again in a minute\.$/);
     assert.deepStrictEqual([bad.lastUpdate().blocks, bad.lastUpdate().attachments], [[], []]);
   } finally { bad.done(); }
+});
+
+
+// ---- who is writing in (Brandon, 2026-11-26: "if the escalated account is a team member or associated with a
+// different account") ----
+test("account: a team admin writing in for the owner's account: named on the card, the owner's billing through the team, confirmed before posting", async () => {
+  assert.deepStrictEqual([["Owner", "x@a.com", "y@a.com"], ["admin", "boss@a.com", "y@a.com"], ["", "y@a.com", "y@a.com"], ["", "boss@a.com", "y@a.com"]].map(([role, owner, email]) => require("./successUsage").roleOf({ f: { role, "owner->email": owner } }, email)), ["owner", "admin", "owner", "member"]);
+  const team = (o) => ({ id: 500, name: "Agency team", billed: false, role: "admin", owner: "boss@agency.com", chargebeeId: "cbOTHER", since: null, hoursUsed: 3, hoursPlan: 250, videos: 4, videoSources: [], members: 12, hubs: [], moreHubs: 0, ...o });
+  const usage = (t, others = []) => async () => ({ teams: [t], otherTeams: others, memberOf: [], app: null, tickets: null, errors: [] });
+  let asked = null;
+  const cbNone = { findCustomersByEmail: async () => [], billingSnapshot: async (ids) => { asked = ids; return DCA; } };
+  const f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: cbNone, assess: fakeAssess(), usage: usage(team()) });
+  assert.deepStrictEqual(asked, ["cbOTHER"], "no Chargebee account of their own: the team's, the owner's");
+  assert.deepStrictEqual([f.account.role, f.account.team, f.account.owner, f.account.billing, f.chargebee.throughTeam, f.needsConfirm], ["admin", "Agency team", "boss@agency.com", "owner", true, true]);
+  assert.deepStrictEqual(f.verification.filter((v) => /^(Account|Chargebee):/.test(v)), [
+    "Account: y@example.com is a team admin on Agency team, not its owner; the owner is boss@agency.com. Billing and refunds belong to the owner's account. Confirm the owner asked for this.",
+    "Chargebee: no account on y@example.com; the billing shown is the team owner's, boss@agency.com, found through the team. Needs verification.",
+  ], "and the earlier 'no customer found' line is gone");
+  const blocks = sd.summaryBlocks({ facts: f, draft: {} }, { table: true });
+  const fields = blocks.filter((b) => b.fields).flatMap((b) => b.fields.map((x) => x.text));
+  assert.equal(fields[0], "*👤 Customer*\nYvette Erger\ny@example.com\n👥 Team admin on Agency team, owner boss@agency.com");
+  assert.match(fields[1], /\n_the team owner's account_$/);
+  assert.deepStrictEqual(sd.usageRows(f).rows[0], { label: "Account role", value: "Team admin on Agency team, not the owner · owner boss@agency.com · billing shown is the owner's" });
+  assert.match(sd.plainLines(f).join("\n"), /  Account role: Team admin on Agency team, not the owner/);
+  assert.match(sd.narrativePrompt({ facts: f }), /never call them the account owner or say they paid/);
+  const post = sd.previewReply({ draftId: "d", esc: { id: null, test: true, facts: f, draft: { issue: "refund request" }, initiator: "U1", status: "pending_review", created_at: Date.now() }, where: "x" }).blocks.find((b) => b.type === "actions").elements[0];
+  assert.match(post.confirm.text.text, /^Account: y@example\.com is a team admin on Agency team, not its owner; the owner is boss@agency\.com\./, "the email isn't dropped like an id");
+
+  // With a Chargebee account of their own that isn't the team's: their billing, flagged.
+  const g = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), usage: usage(team()) });
+  assert.deepStrictEqual([g.account.billing, g.chargebee.throughTeam, g.needsConfirm], ["their own", undefined, true]);
+  assert.ok(g.verification.includes("Chargebee: the billing shown is y@example.com's own Chargebee account, not the team's; the team is billed to its owner. Needs verification."));
+  // They pay for it without owning it: said, not blocked.
+  const h = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), usage: usage(team({ billed: true, chargebeeId: "c1" })) });
+  assert.deepStrictEqual([h.account.billing, h.needsConfirm], ["theirs", false]);
+  assert.equal(sd.usageRows(h).rows[0].value, "Team admin on Agency team, not the owner · owner boss@agency.com · they pay for it");
+  // An owner whose team is billed to another Chargebee customer, and who is on another account too.
+  const o = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), usage: usage(team({ role: "owner", owner: null, chargebeeId: "cbZ" }), [{ name: "Client hub", role: "admin", owner: "client@x.com" }, { name: "Side project", role: "owner", owner: null }]) });
+  assert.deepStrictEqual([o.account.billing, o.needsConfirm], ["another account", true]);
+  assert.deepStrictEqual(sd.usageRows(o).rows.slice(0, 2), [
+    { label: "Account role", value: "Owner · this team is billed to another Chargebee customer than the one on their email" },
+    { label: "Also on", value: "Client hub (admin, owner client@x.com); Side project (owner)" },
+  ]);
+  assert.ok(!sd.summaryBlocks({ facts: o, draft: {} }, { table: true }).filter((b) => b.fields).some((b) => b.fields.some((x) => /👥/.test(x.text))), "an owner gets no role line");
+  // The plain owner: nothing added.
+  const plainOwner = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess(), usage: usage(team({ role: "owner", owner: null, billed: true, chargebeeId: "c1" })) });
+  assert.deepStrictEqual([plainOwner.needsConfirm, sd.usageRows(plainOwner).rows[0].label], [false, "Members"]);
 });
