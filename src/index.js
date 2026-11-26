@@ -38,6 +38,10 @@ const successState = require("./successState");
 const uptimeLog = require("./uptimeLog"); // dependency uptime history (Nova session, Claude OAuth) + owner alerts
 const SUCCESS_CHANNEL = process.env.SUCCESS_CHANNEL_ID || "C07KVC68Y6Q";
 
+// A modal that opens at once (Slack's trigger_id lasts 3 seconds) and is filled in with views.update once the slow
+// part (a HubSpot or community fetch) is done.
+const loadingModal = (title, text) => ({ type: "modal", title: { type: "plain_text", text: title }, close: { type: "plain_text", text: "Close" }, blocks: [{ type: "section", text: { type: "mrkdwn", text: `⏳ ${text}` } }] });
+
 // Bounded worker pool (src/workerPool.js). Each worker is a separate node process running a
 // mostly network-bound claude stream, so several run fine in parallel. Cap at
 // MIOVA_CONCURRENCY (default 3) to stay under Claude rate limits; execute BUILDS also run one
@@ -1572,20 +1576,27 @@ async function main() {
         try {
           const ticketId = body.actions[0].value;
           let full = (store.getMeta && store.getMeta(`body:${ticketId}`)) || "";
-          if (!full && hubspot) { try { full = cleanBody((await hubspot.fetchTicket(ticketId)).body); } catch {} }
+          // Not stashed: open the window first and fill it in. Slack's trigger_id lasts 3 s, and a slow HubSpot
+          // fetch before views.open failed with expired_trigger_id (2026-11-26).
+          let viewId = null;
+          if (!full && hubspot) {
+            viewId = (await client.views.open({ trigger_id: body.trigger_id, view: loadingModal("Full message", "Loading the message…") })).view.id;
+            try { full = cleanBody((await hubspot.fetchTicket(ticketId)).body); } catch {}
+          }
           const blocks = bodyBlocks(full || "(no message body)");
           const view = {
             type: "modal", title: { type: "plain_text", text: "Full message" },
             close: { type: "plain_text", text: "Close" }, blocks,
           };
+          const show = (v) => (viewId ? client.views.update({ view_id: viewId, view: v }) : client.views.open({ trigger_id: body.trigger_id, view: v }));
           try {
-            await client.views.open({ trigger_id: body.trigger_id, view });
+            await show(view);
           } catch (e) {
             // An unreachable image_url makes Slack reject the view — retry with
             // image blocks demoted to text labels.
             view.blocks = blocks.map((b) => b.type === "image"
               ? { type: "context", elements: [{ type: "mrkdwn", text: `🖼️ <${b.image_url}|attached image>` }] } : b);
-            await client.views.open({ trigger_id: body.trigger_id, view });
+            await show(view);
           }
         } catch (e) { log("show_body error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
@@ -1658,12 +1669,15 @@ async function main() {
         try {
           const ticketId = body.actions[0].value;
           let email = (store.getMeta && store.getMeta(`sender:${ticketId}`)) || "";
-          if (!email && hubspot) { try { email = (await hubspot.fetchTicket(ticketId)).senderEmail || ""; } catch {} }
+          // Open first (Slack's trigger_id lasts 3 s; a slow HubSpot fetch before it failed with expired_trigger_id,
+          // 2026-11-26), then find the sender's email if it wasn't stashed with the card.
           const opened = await client.views.open({
             trigger_id: body.trigger_id,
             view: customerModalView({ result: { kind: "loading" }, ticketId, query: email }),
           });
           viewId = opened.view.id;
+          if (!email && hubspot) { try { email = (await hubspot.fetchTicket(ticketId)).senderEmail || ""; } catch {} }
+          if (email && store.setMeta) store.setMeta(`sender:${ticketId}`, email);
           const result = email ? await createChargebeeClient().lookup({ email }) : { kind: "empty" };
           await client.views.update({ view_id: viewId, view: customerModalView({ result, ticketId, query: email }) });
         } catch (e) {
@@ -2234,17 +2248,17 @@ async function main() {
         try {
           const postHash = body.actions[0].value;
           let full = (store.getMeta && store.getMeta(`cbody:${postHash}`)) || "";
-          if (!full) {
+          let viewId = null;
+          if (!full) { // open first, then fetch (Slack's trigger_id lasts 3 s)
+            viewId = (await client.views.open({ trigger_id: body.trigger_id, view: loadingModal("Full message", "Loading the post…") })).view.id;
             try { const d = await scraper.fetchDiscussion(postHash); full = (d && d.bodyText) || ""; } catch {}
           }
-          await client.views.open({
-            trigger_id: body.trigger_id,
-            view: {
-              type: "modal", title: { type: "plain_text", text: "Full message" },
-              close: { type: "plain_text", text: "Close" },
-              blocks: bodyBlocks(full || "(no message body)"),
-            },
-          });
+          const view = {
+            type: "modal", title: { type: "plain_text", text: "Full message" },
+            close: { type: "plain_text", text: "Close" },
+            blocks: bodyBlocks(full || "(no message body)"),
+          };
+          await (viewId ? client.views.update({ view_id: viewId, view }) : client.views.open({ trigger_id: body.trigger_id, view }));
         } catch (e) { log("show_post_body error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
 
@@ -2416,11 +2430,11 @@ async function main() {
       successApp.action("success_show_body", async ({ ack, body, client }) => {
         await ack();
         try {
-          const t = await hubspot.fetchTicket(body.actions[0].value);
-          await client.views.open({
-            trigger_id: body.trigger_id,
-            view: { type: "modal", title: { type: "plain_text", text: "Full message" }, close: { type: "plain_text", text: "Close" }, blocks: bodyBlocks(t.body || "(no message body)") },
-          });
+          // Open first, then fetch (Slack's trigger_id lasts 3 s).
+          const viewId = (await client.views.open({ trigger_id: body.trigger_id, view: loadingModal("Full message", "Loading the message…") })).view.id;
+          let text = "(no message body)";
+          try { text = (await hubspot.fetchTicket(body.actions[0].value)).body || text; } catch (e) { text = `Couldn't load the message from HubSpot (${e.message}). Try again in a minute.`; }
+          await client.views.update({ view_id: viewId, view: { type: "modal", title: { type: "plain_text", text: "Full message" }, close: { type: "plain_text", text: "Close" }, blocks: bodyBlocks(text) } });
         } catch (e) { log("success_show_body error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
 
@@ -2432,12 +2446,15 @@ async function main() {
         try {
           const ticketId = body.actions[0].value;
           let email = (store.getMeta && store.getMeta(`sender:${ticketId}`)) || "";
-          if (!email && hubspot) { try { email = (await hubspot.fetchTicket(ticketId)).senderEmail || ""; } catch {} }
+          // Open first (Slack's trigger_id lasts 3 s; a slow HubSpot fetch before it failed with expired_trigger_id,
+          // 2026-11-26), then find the sender's email if it wasn't stashed with the card.
           const opened = await client.views.open({
             trigger_id: body.trigger_id,
             view: customerModalView({ result: { kind: "loading" }, ticketId, query: email }),
           });
           viewId = opened.view.id;
+          if (!email && hubspot) { try { email = (await hubspot.fetchTicket(ticketId)).senderEmail || ""; } catch {} }
+          if (email && store.setMeta) store.setMeta(`sender:${ticketId}`, email);
           const result = email ? await createChargebeeClient().lookup({ email }) : { kind: "empty" };
           await client.views.update({ view_id: viewId, view: customerModalView({ result, ticketId, query: email }) });
         } catch (e) {
