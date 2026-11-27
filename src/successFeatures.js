@@ -148,6 +148,7 @@ function reasonOf(msg) {
   // First: a sign-out that didn't verify is the serious case (its message also names novaReauth).
   if (/still impersonating|LEAVE-FAILED/i.test(m)) return "the sign-out check failed (Nova needs a re-login)";
   if (/isn't readable as its owner/.test(m)) return "their account is switched to another team";
+  if (/different teams|another owner/.test(m)) return "their hubs are on different accounts";
   if (/session (expired|stuck)|novaReauth|Unauthenticated|HTTP 401/i.test(m)) return "the Nova sign-in had expired";
   if (/lock|busy|try again/i.test(m)) return "Nova was busy";
   if (/timed? ?out|ETIMEDOUT|killed/i.test(m)) return "it took too long";
@@ -170,7 +171,7 @@ async function featureFacts({ team }, { run = runOwnerRead, tmp = os.tmpdir() } 
   const dir = fs.mkdtempSync(path.join(tmp, "succ-features-"));
   try {
     const res = await run(hubs.map((h) => h.id), dir);
-    if (!res || !res.ok) return { ok: false, reason: reasonOf(res && res.error) };
+    if (!res || !res.ok) return { ok: false, reason: reasonOf(res && res.error), error: String((res && res.error) || "no reply").slice(0, 300) }; // error: for the log, never the card
     const load = (file) => { try { return path.dirname(path.resolve(file)) === path.resolve(dir) ? JSON.parse(fs.readFileSync(file, "utf8")) : null; } catch { return null; } };
     const titles = new Map(hubs.map((h) => [String(h.id), h.title]));
     for (const h of res.hubs || []) h.title = titles.get(String(h.id)) || h.title || null;

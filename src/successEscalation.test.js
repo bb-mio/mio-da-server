@@ -962,7 +962,8 @@ test("features: read as the owner of the billed team's live hubs, files deleted 
     ["timed out", "it took too long"],
     ["Nova hub 12: HTTP 500 for team owner@example.com", "the lookup failed"],
   ];
-  for (const [error, reason] of cases) assert.deepStrictEqual(await sfe.featureFacts({ team }, { run: async () => ({ ok: false, error }) }), { ok: false, reason }, error);
+  for (const [error, reason] of cases) assert.deepStrictEqual(await sfe.featureFacts({ team }, { run: async () => ({ ok: false, error }) }), { ok: false, reason, error }, error);
+  assert.equal(sfe.reasonOf("hubs 1, 2 are on different teams: one team per run"), "their hubs are on different accounts");
   assert.deepStrictEqual(await sfe.featureFacts({ team: { hubs: [{ id: 2, trashed: true }] } }, { run: async () => assert.fail("no read without a live hub") }), { ok: false, reason: "no live hub to read" });
   process.env.SUCCESS_FEATURES = "off";
   try { assert.equal((await sfe.featureFacts({ team }, { run: async () => assert.fail("switched off") })).off, true); } finally { delete process.env.SUCCESS_FEATURES; }
