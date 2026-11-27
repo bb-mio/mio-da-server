@@ -151,7 +151,7 @@ Hub Settings became one page with no separate `settings/…` sub-pages after thi
 - **Add a playlist:** Content → **Playlists** → **New playlist** → **Create a playlist**, or **From your Library** for a Library playlist.
 - **Add content to the hub:** Content → **Content** → **Add content** → **Upload a file**, **Add from the Library** or **Start from scratch**.
 - **Add files to a playlist:** open the playlist → **Content** tab → **Add content** → **Upload a file** or **Add from the Library**.
-- **Publish, unpublish, schedule:** row **•••** → **Publish**, **Unpublish** or **Schedule…** (once scheduled: **Change schedule**, **Publish now**). Unpublishing now shows an **Undo** [MIO-5626, PL 1.43.0].
+- **Publish, unpublish, schedule:** row **•••** → **Publish**, **Unpublish** or **Schedule…** (once scheduled: **Change schedule**, **Publish now**). MIO-5626 (Merged 2026-11-27) shipped to main; check the admin to see if unpublish now shows an Undo.
 - **Who can see a piece:** the **Visible to** column → **Everyone**, **Members** or **Hidden from the hub**.
 - **Lock a playlist:** playlist **•••** → **Who can access** → add conditions: saved segments, a product they bought, named people, an unlock date or days after buying.
 - **Downloads for members:** open the playlist or piece → **Attachments** → **Add attachment**.
