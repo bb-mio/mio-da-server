@@ -15,7 +15,7 @@ Sources are written in brackets:
 
 ## 1. Where things are (and aren't) in the prod admin
 
-- **The admin was redesigned on 2026-10-27** (admin v1.33.0 and v1.34.0, Milan's design, MIO-5252). Every main screen got the new look: dashboard, Apps, Pages, Content, Library, Automations, Contacts, Members. Lists have a Cards/List switch, and most edits open in a side sheet. If a customer's screenshot looks different from older help, that's why [S 10-27 #8-mio-v3-admin; PL 1.33.0].
+- **Milan's admin redesign merged to main on 2026-11-27** (MIO-5252, Merged 2026-11-27). It's meant to give every main screen a new look: dashboard, Apps, Pages, Content, Library, Automations, Contacts, Members, with a Cards/List switch and most edits opening in a side sheet. Check admin-map to confirm it's live in prod before telling a customer [PL 1.33.0].
 - **Left rail:** Dashboard, Search, Library, Contacts, **Apps**, Notifications, Account. **Search** is meant to open a Spotlight search panel, with the same panel opening anywhere with **⌘K**. MIO-6799 shipped (Done, 2026-11-08); check admin-map to confirm it's live. **API keys is not in the rail:** it's Account → **Developer tools** (/api-keys redirects there). There is no "All hubs" page; the Dashboard is the landing page, and you open a hub from it [MIO-5459, PL 68cc8162f]
 - **Inside a hub:**
   - Hub group: Preview, Home, Content, Pages, Members, Community, Events
@@ -45,7 +45,7 @@ Sources are written in brackets:
 
 ## 2. Connecting apps
 
-**Where:** the **Apps** page in the left rail (new 10-27) lists Zoom, Podcast and, when it's offered, Google Drive. Each app opens a sheet to connect, manage and **Import** [code 10-27, MIO-5252]. Account → Integrations was removed as a duplicate page; Zoom and podcast controls now live only on Apps [MIO-6677, PL 1.42.1].
+**Where:** the **Apps** page in the left rail lists Zoom, Podcast and, when it's offered, Google Drive. Each app opens a sheet to connect, manage and **Import**. The redesign of this page (MIO-5252, Merged 2026-11-27) is on main; check admin-map to confirm it's live before describing it. Account → Integrations was removed as a duplicate page; Zoom and podcast controls now live only on Apps [MIO-6677, PL 1.42.1].
 
 ### Zoom ✅ live in prod
 
