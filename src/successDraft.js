@@ -122,12 +122,13 @@ function narrativePrompt({ facts, dossier = "", note = "" }) {
   const conv = facts.correspondence.slice(-10).map((m) => `[${m.who === "customer" ? "CUSTOMER" : "OUR TEAM"}, ${m.at ? new Date(m.at).toISOString().slice(0, 10) : "date unknown"}, ${m.from}]\n${m.text.slice(0, 1800)}`).join("\n\n");
   return [
     "You write the narrative parts of a Success team escalation for membership.io support. Reply with ONLY one JSON object, no other text:",
-    '{"issue": "", "request": "", "reason_parts": [{"fact": ""}, {"quote": ""}, {"fact": ""}], "review_requested": "", "request_type": "refund|cancellation|upgrade|billing_adjustment|app_entitlement|other", "customer_asked_for_refund": false}',
+    '{"issue": "", "request": "", "reason_parts": [{"fact": ""}, {"quote": ""}, {"fact": ""}], "review_requested": "", "refund_charges": [{"amount": 0, "date": ""}], "request_type": "refund|cancellation|upgrade|billing_adjustment|app_entitlement|other", "customer_asked_for_refund": false}',
     "",
     "- issue: a short noun phrase (max 8 words) that completes \"Escalating <name>'s ___ for review\", e.g. \"refund request after the annual renewal\".",
     "- request: one or two short sentences: what the CUSTOMER actually asked for, and any relevant reply from our team. Only from the correspondence. Say who said what (\"The customer says...\", \"Our team replied...\").",
     "- reason_parts: why this needs Success judgment, as 2 to 5 short items that alternate facts and the customer's own words: {\"fact\": \"one short sentence\"} and {\"quote\": \"words copied EXACTLY, character for character, from a CUSTOMER message, at most 25 words\"}. Use 1 or 2 quotes when the customer wrote something relevant, each placed next to the fact it supports. Never paraphrase inside a quote, never quote OUR TEAM or INTERNAL ANALYSIS, never put a quote's words in a fact. At most one fact may start \"Open question:\".",
     "- review_requested: one sentence: the decision Success needs to make. For a refund, name the charge by amount, date and what it was for, as BILLING FACTS gives it.",
+    "- refund_charges: the charge or charges a refund would cover, each {\"amount\": the number as BILLING FACTS lists it, \"date\": the date exactly as BILLING FACTS writes it, e.g. \"Nov 4, 2026\"}; several for \"the last 3 months\"; [] when no refund is in question or it isn't clear which charge.",
     "Rules: never attribute a refund request the customer didn't make; customer_asked_for_refund is true only if they asked for money back. Use only numbers, dates, coupon and plan names, and billing periods (monthly or yearly) that appear in BILLING FACTS or the correspondence; never invent or calculate one, and never call a monthly plan annual. Never write ids or reference numbers (payment, invoice, subscription, customer). If Usage has an Account role line saying the person writing in is a team member, say so, and never call them the account owner or say they paid unless it says they pay for it. For how much they used the product, use only the Usage and Features lines; never say they didn't use it unless Usage shows 0 hours, 0 videos and no members. Don't say a discount applies to future renewals unless BILLING FACTS says so. A one-time or expired coupon followed by a full-price charge is not a pricing error by itself. INTERNAL ANALYSIS is our team's conclusions, not the customer's words. Plain, short sentences a busy person can scan, no markdown, no em dashes. Each field under 300 characters.",
     "",
     `TICKET: ${facts.ticket.subject || "(no subject)"} (stage: ${facts.ticket.stage || "unknown"})`,
@@ -144,6 +145,8 @@ function narrativePrompt({ facts, dossier = "", note = "" }) {
   ].join("\n");
 }
 
+// The model's refund_charges, kept only as amount + date pairs (never ids): matched against the real charges later.
+const chargePicks = (v) => (Array.isArray(v) ? v : []).map((x) => ({ amount: Number(x && x.amount), date: String((x && x.date) || "").trim().slice(0, 30) })).filter((x) => x.amount > 0 && x.date).slice(0, 12);
 function parseNarrative(out) {
   const s = String(out || "");
   const a = s.indexOf("{"), z = s.lastIndexOf("}");
@@ -151,7 +154,7 @@ function parseNarrative(out) {
   let j;
   try { j = JSON.parse(s.slice(a, z + 1)); } catch { return null; }
   const str = (k, n) => clip(noDash(typeof j[k] === "string" ? j[k] : ""), n);
-  const r = { issue: str("issue", 80), request: str("request", 2800), reason: str("reason", 2800), reason_parts: Array.isArray(j.reason_parts) ? j.reason_parts : null, review_requested: str("review_requested", 2800), request_type: String(j.request_type || "other"), customer_asked_for_refund: j.customer_asked_for_refund === true };
+  const r = { issue: str("issue", 80), request: str("request", 2800), reason: str("reason", 2800), reason_parts: Array.isArray(j.reason_parts) ? j.reason_parts : null, review_requested: str("review_requested", 2800), refund_charges: chargePicks(j.refund_charges), request_type: String(j.request_type || "other"), customer_asked_for_refund: j.customer_asked_for_refund === true };
   return r.issue && r.request ? r : null;
 }
 
@@ -724,6 +727,54 @@ function buildPost(esc, decisions = []) {
 }
 
 // ---- decision modals (PRD 8) ----
+// Every refundable charge, grouped by where it's refunded; a fully refunded one isn't offered. `text` is what the form
+// shows, `value` what the decision keeps ("cb|<invoice>|<left>|<cur>", "st|<acct>|<payment>|<left>|<cur>").
+function refundCandidates(esc) {
+  const left = (x) => (x.refundable != null ? x.refundable : x.amount);
+  const out = [];
+  const add = (group, x, value) => out.push({ group, value, amount: Number(x.amount), left: Number(left(x)), day: fmtDate(x.date), date: Number(x.date) || 0,
+    text: `${amt(left(x), x.currency)} · ${fmtDate(x.date)} · ${x.what || (value.startsWith("cb|") ? "membership.io plan" : "payment")}${x.refunded ? ` (${amt(x.refunded, x.currency)} refunded)` : ""}` });
+  for (const i of ((esc.facts.chargebee && esc.facts.chargebee.invoices) || []).filter((i) => left(i) > 0)) add("Membership.io plan: refund in Chargebee", i, `cb|${i.id}|${left(i)}|${i.currency}`);
+  const stripe = (acct, list, group) => { for (const p of (list || []).filter((p) => left(p) > 0).slice(0, 10)) add(group, p, `st|${acct}|${p.id}|${left(p)}|${p.currency}`); };
+  stripe("mio", esc.facts.mio && esc.facts.mio.payments, "Creator Lab and other Membership.io Stripe: refund in Stripe");
+  for (const a of (esc.facts.stripe && esc.facts.stripe.accounts) || []) stripe(a.key, a.payments, `${a.label} Stripe: refund in Stripe`);
+  return out;
+}
+// The charge(s) the escalation is about, to pre-select (Karleigh, 2026-11-30: "can we have one highlighted so i know
+// what one you guys are specifically looking for? incase i click the wrong one it would be nice to have a suggested one
+// first but the option to change it as well"). In order: the amount and date written in Review requested (as edited);
+// the charges the model named (amount + date); for a refund request, the latest charge; otherwise none. Only a charge
+// in the list is ever picked.
+const MONTHS = "jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec";
+const dayKey = (s) => { const m = String(s || "").toLowerCase().match(new RegExp(`\\b(${MONTHS})[a-z]*\\.? (\\d{1,2}),? (\\d{4})\\b`)); return m ? `${m[1]} ${Number(m[2])} ${m[3]}` : null; };
+const sameMoney = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
+// An amount with a date: the charges with both. An amount alone: the newest charge with it ("the $199 monthly charge").
+function matchCharges(pairs, cands) {
+  const hit = [];
+  for (const p of pairs) {
+    const money = cands.filter((c) => sameMoney(c.amount, p.amount) || sameMoney(c.left, p.amount));
+    const one = p.day ? money.filter((c) => dayKey(c.day) === p.day) : [...money].sort((a, b) => b.date - a.date).slice(0, 1);
+    for (const c of one) if (!hit.includes(c.value)) hit.push(c.value);
+  }
+  return hit;
+}
+function suggestedCharges(esc, cands) {
+  if (!cands.length) return { values: [], why: "" };
+  const text = String((esc.draft && esc.draft.review_requested) || "");
+  const amounts = [...text.matchAll(/\$\s?([\d,]+(?:\.\d{1,2})?)/g)].map((m) => Number(m[1].replace(/,/g, "")));
+  const days = [...text.matchAll(new RegExp(`\\b(${MONTHS})[a-z]*\\.? \\d{1,2},? \\d{4}\\b`, "gi"))].map((m) => dayKey(m[0]));
+  // Each amount with each date written (one charge named), else each amount alone when it fits exactly one charge.
+  let values = days.length ? matchCharges(amounts.flatMap((amount) => days.map((day) => ({ amount, day }))), cands) : matchCharges(amounts.map((amount) => ({ amount })), cands);
+  if (values.length) return { values, why: "named in the review requested" };
+  values = matchCharges(((esc.draft && esc.draft.refund_charges) || []).map((x) => ({ amount: x.amount, day: dayKey(x.date) })), cands);
+  if (values.length) return { values, why: values.length > 1 ? "the charges the request is about" : "the charge the request is about" };
+  // Nothing named: for a refund request, the latest charge (said so); otherwise nothing (a plan change, a question).
+  const refund = esc.draft && (esc.draft.request_type === "refund" || esc.draft.customer_asked_for_refund === true);
+  if (!refund) return { values: [], why: "", none: "this request doesn't name a charge to refund" };
+  const latest = [...cands].sort((a, b) => b.date - a.date)[0];
+  return { values: [latest.value], why: "the latest charge; the request doesn't name one" };
+}
+
 function decisionView({ kind, esc, version, current }) {
   const meta = JSON.stringify({ id: esc.id, version, kind });
   const input = (block_id, label, { multiline = true, optional = false, max = 1500, placeholder } = {}) => ({
@@ -737,26 +788,26 @@ function decisionView({ kind, esc, version, current }) {
   if (kind === "approve") {
     // The charges, grouped by where the refund is done. Each shows what's left to refund after earlier refunds;
     // a fully refunded charge isn't offered.
-    const opt = (text, value) => ({ text: { type: "plain_text", text: clip(text, 75) }, value });
-    const left = (x) => (x.refundable != null ? x.refundable : x.amount);
+    const cands = refundCandidates(esc);
+    const pick = suggestedCharges(esc, cands);
+    const star = new Set(pick.values);
+    const opt = (c) => ({ text: { type: "plain_text", text: clip(`${star.has(c.value) ? "⭐ " : ""}${c.text}`, 75) }, value: c.value });
     const groups = [];
-    const inv = ((esc.facts.chargebee && esc.facts.chargebee.invoices) || []).filter((i) => left(i) > 0);
-    if (inv.length) groups.push({ label: "Membership.io plan: refund in Chargebee", options: inv.map((i) => opt(`${amt(left(i), i.currency)} · ${fmtDate(i.date)} · ${i.what || "membership.io plan"}${i.refunded ? ` (${amt(i.refunded, i.currency)} refunded)` : ""}`, `cb|${i.id}|${left(i)}|${i.currency}`)) });
-    const stripe = (acct, list, label) => {
-      const ok = (list || []).filter((p) => left(p) > 0).slice(0, 10);
-      if (ok.length) groups.push({ label, options: ok.map((p) => opt(`${amt(left(p), p.currency)} · ${fmtDate(p.date)} · ${p.what || "payment"}${p.refunded ? ` (${amt(p.refunded, p.currency)} refunded)` : ""}`, `st|${acct}|${p.id}|${left(p)}|${p.currency}`)) });
-    };
-    stripe("mio", esc.facts.mio && esc.facts.mio.payments, "Creator Lab and other Membership.io Stripe: refund in Stripe");
-    for (const a of (esc.facts.stripe && esc.facts.stripe.accounts) || []) stripe(a.key, a.payments, `${a.label} Stripe: refund in Stripe`);
-    groups.push({ label: "Not listed", options: [opt("Another charge (describe below)", "other")] });
+    for (const label of [...new Set(cands.map((c) => c.group))]) groups.push({ label, options: cands.filter((c) => c.group === label).map(opt) });
+    groups.push({ label: "Not listed", options: [{ text: { type: "plain_text", text: "Another charge (describe below)" }, value: "other" }] });
     const option_groups = groups.map((g) => ({ label: { type: "plain_text", text: clip(g.label, 75) }, options: g.options }));
+    const initial = option_groups.flatMap((g) => g.options).filter((o) => star.has(o.value));
+    const chosen = cands.filter((c) => star.has(c.value)).map((c) => c.text);
+    const suggestion = chosen.length ? [context(`⭐ *Pre-selected:* ${chosen.join("; ")} (${pick.why}). Change it if a different charge is being refunded.`)] : pick.none ? [context(`Nothing pre-selected: ${pick.none}.`)] : [];
     return {
       type: "modal", callback_id: "succ_decision", private_metadata: meta, title: { type: "plain_text", text: "Approve refund" },
       submit: { type: "plain_text", text: "Record approval" }, close: { type: "plain_text", text: "Cancel" },
       blocks: [head, context("This records the decision only. No money moves here: the agent who escalated is pinged with the page to refund on (Chargebee for a membership.io plan, Stripe for everything else)."),
-        // One or more charges, nothing picked for you: a refund can cover several (the last 3 months, a duplicate and
-        // its upsell).
-        { type: "input", block_id: "f_charge", label: { type: "plain_text", text: "Charges to refund" }, hint: { type: "plain_text", text: "Pick every charge being refunded. The amount below covers them together." }, element: { type: "multi_static_select", action_id: "v", placeholder: { type: "plain_text", text: "Pick one or more" }, option_groups } },
+        // One or more charges: a refund can cover several (the last 3 months, a duplicate and its upsell). The one the
+        // escalation is about comes pre-selected and starred, and can be changed (Karleigh, 2026-11-30: "a suggested one
+        // first but the option to change it as well").
+        ...suggestion,
+        { type: "input", block_id: "f_charge", label: { type: "plain_text", text: "Charges to refund" }, hint: { type: "plain_text", text: "Pick every charge being refunded. The amount below covers them together." }, element: { type: "multi_static_select", action_id: "v", placeholder: { type: "plain_text", text: "Pick one or more" }, option_groups, ...(initial.length ? { initial_options: initial } : {}) } },
         // Brandon, 2026-11-26: a "Full amount with 5% fee" choice; one scope checkbox, "Cancel subscription"
         // ("a member doesn't always want to cancel"); no charge reference; a longer partial amount ("some cases we
         // can refund say last 3 months worth").
@@ -892,4 +943,4 @@ function noteHtml(kind, esc, { decision = null, names = {}, permalink = null } =
     `<p><i>${INTERNAL}</i></p>`,
   ].join("");
 }
-module.exports = { featureRows, previewReply, duplicateReply, fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, usageRows, noteHtml, ownWords, etTime, clip };
+module.exports = { suggestedCharges, refundCandidates, featureRows, previewReply, duplicateReply, fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, usageRows, noteHtml, ownWords, etTime, clip };

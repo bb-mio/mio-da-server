@@ -259,9 +259,10 @@ test("decision modals: charge + full/partial amount, required reasons, and an ov
   r = sd.readDecision("other", vals({ f_response: "Need their invoice", f_category: { selected_option: { value: "Need More Information" } } }), ESC);
   assert.equal(r.decision.status_to, "more_info");
   assert.match(sd.readDecision("deny", vals({ f_reason: "policy" }), { ...ESC, status: "refund_approved" }).errors.f_override, /why/i);
-  const view = sd.decisionView({ kind: "approve", esc: ESC, version: 0 });
+  const view = sd.decisionView({ kind: "approve", esc: { ...ESC, draft: { ...ESC.draft, request_type: "refund" } }, version: 0 });
   const pick = view.blocks.find((b) => b.block_id === "f_charge").element;
-  assert.deepStrictEqual([pick.type, pick.initial_options, pick.initial_option], ["multi_static_select", undefined, undefined], "one or more charges, nothing picked for the approver");
+  assert.deepStrictEqual([pick.type, pick.initial_options, pick.initial_option], ["multi_static_select", [{ text: { type: "plain_text", text: "⭐ $119 · Nov 4, 2026 · membership.io plan" }, value: "cb|105041|119|USD" }], undefined], "one or more charges; the one in question pre-selected (here the only one), changeable");
+  assert.ok(texts(view.blocks).includes("⭐ *Pre-selected:* $119 · Nov 4, 2026 · membership.io plan (the latest charge; the request doesn't name one). Change it if a different charge is being refunded."));
   assert.match(JSON.stringify(view), /No money moves/);
 });
 
@@ -428,7 +429,7 @@ test("approve: charges grouped by where they're refunded, what's left after refu
   const snap = { ...DCA, invoices: [...DCA.invoices, inv("99001", "2026-05-04T15:00:00Z", 119)], credits: [{ id: "CN-9", customerId: "c1", date: day("2026-05-10T15:00:00Z"), total: 119, refunded: 119, status: "refunded", reason: "order_change", invoice: "99001", currency: "USD" }] };
   const tme = { accounts: [{ key: "tme", label: "TME", customers: 1, paid: 997, charges: 1, recent: [{ id: "ch_t", pi: "pi_t", amount: 99700, refunded: 0, currency: "usd", created: day("2026-02-01T15:00:00Z"), description: "TME+ annual" }] }], subscriptions: [], possible: [], shared: [], linked: [], partial: [], errors: [] };
   const f = await sf.gatherFacts({ ticketId: "1", hubspot: fakeHubspot(), cb: fakeCb([{ id: "c1" }], snap), assess: fakeAssess(tme), mio: async () => MIO_RAW });
-  const esc = { ...ESC, facts: f };
+  const esc = { ...ESC, facts: f, draft: { ...ESC.draft, customer_asked_for_refund: true } };
   const el = sd.decisionView({ kind: "approve", esc, version: 0 }).blocks.find((b) => b.block_id === "f_charge").element;
   assert.deepStrictEqual(el.option_groups.map((g) => [g.label.text, g.options.map((o) => o.value)]), [
     ["Membership.io plan: refund in Chargebee", ["cb|105041|119|USD"]],
@@ -462,7 +463,7 @@ test("approve: charges grouped by where they're refunded, what's left after refu
   assert.equal(r.decision.refund_link, undefined);
   assert.equal(sd.decisionReply({ ...r.decision, actor: "UANYONE" }, "UZYRA"), "✅ *Refund approved* · <@UZYRA>\n\n*Refund here:* NR SamCart order 123 (no direct link, find it in Chargebee or Stripe)\n\n*Amount:* *$50*\n\n*Approved by:* <@UANYONE>");
   const labels = el.option_groups.flatMap((g) => g.options.map((o) => o.text.text));
-  assert.deepStrictEqual(labels, ["$119 · Nov 4, 2026 · membership.io plan", "$27 · Oct 3, 2026 · AI Creator Lab Monthly", "$997 · Feb 1, 2026 · TME+ annual", "Another charge (describe below)"], "the picker shows values, dates and what, no ids");
+  assert.deepStrictEqual(labels, ["⭐ $119 · Nov 4, 2026 · membership.io plan", "$27 · Oct 3, 2026 · AI Creator Lab Monthly", "$997 · Feb 1, 2026 · TME+ annual", "Another charge (describe below)"], "the picker shows values, dates and what, no ids; the suggested one starred");
 });
 
 test("a refund can cover several charges: their total, one Refund here line each, a Cancel here per subscription", async () => {
@@ -1205,4 +1206,56 @@ test("escalate by mention: in a ticket thread, the DA's 'Requesting' line become
     assert.equal(await run(c3), true);
     assert.equal(c3.calls.filter((c) => c[0] === "update").pop()[1].text, "🚨 I can't find a HubSpot ticket in this thread, and a Success escalation needs one. Paste the ticket link here and ask me again.");
   } finally { if (before === undefined) delete process.env.SUCCESS_MODE_FILE; else process.env.SUCCESS_MODE_FILE = before; fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+// ---- the charge in question, pre-selected in the Approve form (Karleigh, 2026-11-30: "can we have one highlighted so
+// i know what one you guys are specifically looking for? ... a suggested one first but the option to change it") ----
+test("approve: the charge the escalation is about is pre-selected and starred; the approver can still change it", () => {
+  const charges = {
+    chargebee: { invoices: [
+      { id: "105041", amount: 119, currency: "USD", date: day("2026-11-04T15:00:00Z"), what: "Grow Monthly" },
+      { id: "104000", amount: 119, currency: "USD", date: day("2026-10-04T15:00:00Z"), what: "Grow Monthly" },
+      { id: "103000", amount: 119, currency: "USD", date: day("2026-09-04T15:00:00Z"), what: "Grow Monthly" },
+    ] },
+    mio: { payments: [{ id: "pi_cl", amount: 297, refunded: 0, refundable: 297, currency: "USD", date: day("2026-11-20T15:00:00Z"), what: "AI Creator Lab bundle upgrade" }] },
+    name: "Yvette",
+  };
+  const form = (draft) => {
+    const v = sd.decisionView({ kind: "approve", esc: { ...ESC, facts: charges, draft: { issue: "refund request", request_type: "refund", ...draft } }, version: 0 });
+    const el = v.blocks.find((b) => b.block_id === "f_charge").element;
+    return { picked: (el.initial_options || []).map((o) => o.value), starred: el.option_groups.flatMap((g) => g.options).filter((o) => o.text.text.startsWith("⭐ ")).map((o) => o.value), line: texts(v.blocks).find((t) => t.startsWith("⭐ *Pre-selected:*")) || null, el };
+  };
+  // 1. Named in Review requested (amount + date), even when a newer charge exists.
+  let r = form({ review_requested: "Refund the $119 charge from Oct 4, 2026 for Grow Monthly?" });
+  assert.deepStrictEqual([r.picked, r.starred], [["cb|104000|119|USD"], ["cb|104000|119|USD"]]);
+  assert.equal(r.line, "⭐ *Pre-selected:* $119 · Oct 4, 2026 · Grow Monthly (named in the review requested). Change it if a different charge is being refunded.");
+  assert.deepStrictEqual(r.el.initial_options, r.el.option_groups[0].options.filter((o) => o.value === "cb|104000|119|USD"), "Slack needs the very same option objects");
+  // a long month name and a fee amount next to the charge's own amount
+  r = form({ review_requested: "Refund $282.15 (the full $297 minus a 5% fee) of the November 20, 2026 Creator Lab charge?" });
+  assert.deepStrictEqual(r.picked, ["st|mio|pi_cl|297|USD"]);
+  // 2. The model's refund_charges when the review sums several ("the last 3 months").
+  r = form({ review_requested: "Refund $357 for the last 3 months of Grow?", refund_charges: [{ amount: 119, date: "Nov 4, 2026" }, { amount: 119, date: "Oct 4, 2026" }, { amount: 119, date: "Sep 4, 2026" }] });
+  assert.deepStrictEqual(r.picked, ["cb|105041|119|USD", "cb|104000|119|USD", "cb|103000|119|USD"]);
+  assert.match(r.line, /\(the charges the request is about\)\./);
+  // An amount alone: the newest charge with it ("the $119 monthly charge" with three of them: Nov 4).
+  assert.deepStrictEqual(form({ review_requested: "Refund the $297 upgrade?" }).picked, ["st|mio|pi_cl|297|USD"]);
+  assert.deepStrictEqual(form({ review_requested: "Refund the $119 monthly charge?" }).picked, ["cb|105041|119|USD"]);
+  // 3. Nothing matches a real charge (an invented one): for a refund request, the latest charge, said so.
+  r = form({ review_requested: "Refund the $450 charge from Nov 4, 2026?", refund_charges: [{ amount: 450, date: "Nov 4, 2026" }] });
+  assert.deepStrictEqual(r.picked, ["st|mio|pi_cl|297|USD"], "never a charge that isn't in the list");
+  assert.match(r.line, /\(the latest charge; the request doesn't name one\)\./);
+  // Not a refund request and no charge named (a plan change: ESC-MX3RI8GVFD05, 23 charges): nothing pre-selected, said so.
+  r = form({ request_type: "upgrade", customer_asked_for_refund: false, review_requested: "Success needs to decide whether to recommend moving Bonny from her legacy Business plan to a current plan." });
+  assert.deepStrictEqual([r.picked, r.starred, r.line], [[], [], null]);
+  const v2 = sd.decisionView({ kind: "approve", esc: { ...ESC, facts: charges, draft: { issue: "plan change", request_type: "upgrade", review_requested: "Move her to a current plan?" } }, version: 0 });
+  assert.ok(texts(v2.blocks).includes("Nothing pre-selected: this request doesn't name a charge to refund."));
+  // Nothing refundable: no suggestion, no line.
+  const none = sd.decisionView({ kind: "approve", esc: { ...ESC, facts: { name: "Y" }, draft: { issue: "x" } }, version: 0 });
+  assert.equal(none.blocks.find((b) => b.block_id === "f_charge").element.initial_options, undefined);
+  assert.ok(!texts(none.blocks).some((t) => /Pre-selected/.test(t)));
+  // The model's picks are kept as amount + date only.
+  const n = sd.parseNarrative(JSON.stringify({ issue: "refund request", request: "r", refund_charges: [{ amount: "119", date: "Nov 4, 2026", id: "105041" }, { amount: 0, date: "x" }, "junk"] }));
+  assert.deepStrictEqual(n.refund_charges, [{ amount: 119, date: "Nov 4, 2026" }]);
+  assert.match(sd.narrativePrompt({ facts: { correspondence: [], warnings: [], verification: [], ticket: {}, chargebee: null } }), /refund_charges: the charge or charges a refund would cover/);
 });
