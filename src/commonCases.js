@@ -13,8 +13,9 @@ const CASES = [
     id: "cancel", name: "Cancel subscription or trial",
     match: "The writer wants to cancel or stop their own membership.io subscription, plan or free trial, or can't find how to (for example the Cancel button is greyed out).",
     check: [
-      "Chargebee: plan, status, renewal date, and whether it is a trial with no card (then nothing will be charged; the trial just ends)",
+      "Chargebee: plan, status, renewal date (a renewal charged in the last 14 days usually means they want that payment back too, even if they only wrote \"cancel\"), and whether it is a trial with no card (then nothing will be charged; the trial just ends)",
       "Their other email threads, in case they already asked to cancel there",
+      "Black Friday 2025 annual plans renewed at list price in Nov 2026 ($294 to $490, $714 to $1,190, $1,314 to $2,190) with no reminder email",
       "Summit plan = TME+ and membership.io bundled: cancelling TME+ cancels the bundled membership.io plan",
     ],
     answer: [
@@ -33,6 +34,7 @@ const CASES = [
       "Their other email threads: a cancellation often lives on another thread; a coaching program and the membership.io subscription are separate",
       "Old Kajabi-connected Stripe gateway: charges there are outside our system",
       "Already disputed with their bank (a chargeback): the evidence for Stripe comes from dispute.js (capabilities.md)",
+      "\"No renewal reminder\": check whether one was actually sent (Chargebee's subscription_renewal_reminder event is not an email; the Nov 2026 membership.io annual renewals got no reminder email). Report it as a fact for whoever decides",
     ],
     answer: [
       "Refunds are a human decision; gather the facts, don't promise one.",

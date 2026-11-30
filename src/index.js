@@ -210,6 +210,47 @@ async function threadImagesBlock(client, channel, rootTs, { messages, store, log
   } catch (e) { log(`thread images ${rootTs} failed: ${e.message}`); return ""; }
 }
 
+// What a RESUMED session hasn't seen in its thread (src/threadUpdates.js): the messages posted
+// since its last run ended, and the ticket re-read whole from HubSpot when a customer replied in
+// between (the Customer replied card cuts each email at 1,200 characters). Used by every path
+// that resumes a thread's session: a follow-up mention, ✅ Yes draft it, 🔁 Replicate, 💬 Add
+// context. Best-effort: on any failure the resume goes ahead with the ask alone, as before.
+async function threadFreshContext(client, channel, rootTs, { store, hubspot, skipTs = [], log = () => {} } = {}) {
+  const tu = require("./threadUpdates");
+  const out = { updates: "", ticketWhole: "", messages: undefined };
+  try {
+    const messages = [];
+    let cursor;
+    for (let page = 0; page < 5; page++) { // replies come oldest first: page to reach the newest
+      const r = await client.conversations.replies({ channel, ts: rootTs, limit: 200, ...(cursor ? { cursor } : {}) });
+      messages.push(...(r.messages || []));
+      cursor = r.response_metadata && r.response_metadata.next_cursor;
+      if (!cursor) break;
+    }
+    out.messages = messages;
+    const fresh = tu.newMessages(messages, { rootTs, sinceTs: store && store.getMeta && store.getMeta(tu.seenKey(rootTs)), skipTs });
+    out.updates = tu.render(fresh);
+    const ticket = tu.hasCustomerReply(fresh) && store && store.ticketForThread ? store.ticketForThread(rootTs) : null;
+    if (ticket && hubspot) {
+      try {
+        const x = await hubspot.fetchTicketExtras(ticket, { downloadDir: require("os").tmpdir() });
+        const b = require("./ticketThread").block(ticket, x);
+        if (b) out.ticketWhole = `--- HUBSPOT TICKET ${ticket}: re-read from HubSpot just now because the customer replied (the card in the thread is cut off) ---\n${b}\n--- END TICKET ---`;
+      } catch (e) { log(`resume ${rootTs}: ticket ${ticket} re-read failed: ${e.message}`); }
+    }
+    if (fresh.length) log(`resume ${rootTs}: ${fresh.length} new thread message(s)${out.ticketWhole ? " + ticket re-read" : ""}`);
+  } catch (e) { log(`resume ${rootTs}: thread read failed: ${e.message}`); }
+  return out;
+}
+
+// A stored button prompt (draftctx) resumed later: add what the thread gained since, if anything.
+async function withFreshContext(prompt, { client, channel, rootTs, resume, store, hubspot, skipTs = [], log }) {
+  if (!resume) return prompt; // no session = a fresh run that re-reads from its stored prompt anyway
+  const f = await threadFreshContext(client, channel, rootTs, { store, hubspot, skipTs, log });
+  if (!f.updates && !f.ticketWhole) return prompt;
+  return require("./threadUpdates").resumePrompt({ ask: prompt, updates: f.updates, ticketWhole: f.ticketWhole });
+}
+
 async function fetchLinkedTickets(text, hubspot, log, { skip = [] } = {}) {
   if (!hubspot) return "";
   const ids = [...new Set([...String(text).matchAll(/record\/0-5\/(\d+)/g)].map((m) => m[1]))].filter((id) => !skip.map(String).includes(id)).slice(0, 3);
@@ -1514,17 +1555,23 @@ async function main() {
             return;
           }
           // (2) Follow-up in an existing chat session → RESUME it. The model still
-          //     holds the whole conversation, so we send only the new message and
-          //     skip re-reading the thread. This makes each thread a CLI/chat session.
+          //     holds the conversation up to its last answer, so we send the new message
+          //     plus whatever was posted in the thread since then (src/threadUpdates.js):
+          //     a "Customer replied" card, an escalation status, a teammate's note. When a
+          //     customer replied, the ticket is re-read whole from HubSpot, because the card
+          //     cuts each email at 1,200 characters. Before 2026-11-30 only the new line went,
+          //     and the DA answered "reply that we're reviewing the request" blind to the
+          //     customer's refund plea (Melissa Fairhurst, HS 51918636155).
           //     A build ask typed in a chat thread ("proceed with the build", "copy the hub and
           //     apply the css") skips the read-only desk resume and falls through to (3), which
           //     routes it to the build surface (research → plan → ▶️ Build it approval).
           if (chatSession && !wantsBuild(ask)) {
             log(`app_mention from ${event.user} on ${rootTs} [chat] (resume ${chatSession.slice(0, 8)}…): ${effectiveAsk.slice(0, 80)}`);
             const usageId = usage.record({ source: "mention", action: "app_mention", user_id: event.user, channel, mode: "chat", prompt: effectiveAsk, thread_ts: rootTs });
+            const fresh = await threadFreshContext(client, channel, rootTs, { store, hubspot, skipTs: [event.ts, statusTs], log });
             // Images posted since the session last looked (e.g. a screenshot pasted with this ask).
-            const newImages = await threadImagesBlock(client, channel, rootTs, { store, log });
-            enqueueAsk({ prompt: [effectiveAsk || "(continue)", newImages].filter(Boolean).join("\n\n"), channel, thread_ts: rootTs, mode: "chat", resume: chatSession, log, statusTs, usageId, ephemeralUser });
+            const newImages = await threadImagesBlock(client, channel, rootTs, { messages: fresh.messages, store, log });
+            enqueueAsk({ prompt: require("./threadUpdates").resumePrompt({ ask: effectiveAsk, updates: fresh.updates, ticketWhole: fresh.ticketWhole, images: newImages }), channel, thread_ts: rootTs, mode: "chat", resume: chatSession, log, statusTs, usageId, ephemeralUser });
             return;
           }
           // (3) FIRST turn in this thread → read it once to seed context; the worker
@@ -1809,7 +1856,8 @@ async function main() {
           const qm = await client.chat.postMessage({ channel, thread_ts: key, text: qText });
           log(`va_draft for thread ${key}${resume ? " (resume)" : ""}`);
           const usageId = usage.record({ source: "button", action: "va_draft", user_id: body.user.id, user_name: body.user.name, channel, mode: "draft", prompt, thread_ts: key });
-          enqueueAsk({ prompt, channel, thread_ts: key, mode: "draft", resume: resume || undefined, log, usageId, queueNote: qm && qm.ts ? { ts: qm.ts, base: qText } : null });
+          const draftPrompt = await withFreshContext(prompt, { client, channel, rootTs: key, resume, store, hubspot, skipTs: [qm && qm.ts], log });
+          enqueueAsk({ prompt: draftPrompt, channel, thread_ts: key, mode: "draft", resume: resume || undefined, log, usageId, queueNote: qm && qm.ts ? { ts: qm.ts, base: qText } : null });
         } catch (e) { log("va_draft error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
 
@@ -1827,7 +1875,8 @@ async function main() {
           const qm = await client.chat.postMessage({ channel, thread_ts: key, text: qText });
           log(`va_replicate for thread ${key}${resume ? " (resume)" : ""}`);
           const usageId = usage.record({ source: "button", action: "va_replicate", user_id: body.user.id, user_name: body.user.name, channel, mode: "replicate", prompt, thread_ts: key });
-          enqueueAsk({ prompt, channel, thread_ts: key, mode: "replicate", resume: resume || undefined, log, usageId, queueNote: qm && qm.ts ? { ts: qm.ts, base: qText } : null });
+          const replPrompt = await withFreshContext(prompt, { client, channel, rootTs: key, resume, store, hubspot, skipTs: [qm && qm.ts], log });
+          enqueueAsk({ prompt: replPrompt, channel, thread_ts: key, mode: "replicate", resume: resume || undefined, log, usageId, queueNote: qm && qm.ts ? { ts: qm.ts, base: qText } : null });
         } catch (e) { log("va_replicate error: " + (e.data ? JSON.stringify(e.data) : e.message)); }
       });
 
@@ -1865,7 +1914,8 @@ async function main() {
           log(`va_add_ctx re-run [${mode}] for thread ${key}${resume ? " (resume)" : ""}`);
           const label = mode === "replicate" ? "ADDITIONAL CONTEXT FOR THE REPRO STEPS" : "ADDITIONAL CONTEXT FOR THE REPLY";
           const usageId = usage.record({ source: "button", action: "va_add_ctx", user_id: body.user.id, user_name: body.user.name, channel, mode, prompt: ctx || prompt, thread_ts: key });
-          enqueueAsk({ prompt: ctx ? `${prompt}\n\n${label} (weigh this heavily): ${ctx}` : prompt, channel, thread_ts: key, mode, resume: resume || undefined, log, usageId, queueNote: qm && qm.ts ? { ts: qm.ts, base: qText } : null });
+          const ctxPrompt = await withFreshContext(ctx ? `${prompt}\n\n${label} (weigh this heavily): ${ctx}` : prompt, { client, channel, rootTs: key, resume, store, hubspot, skipTs: [qm && qm.ts], log });
+          enqueueAsk({ prompt: ctxPrompt, channel, thread_ts: key, mode, resume: resume || undefined, log, usageId, queueNote: qm && qm.ts ? { ts: qm.ts, base: qText } : null });
           // Lessons loop: the added context is a correction — try to distill it into a
           // standing lesson (human-gated). Fire-and-forget; never blocks the re-run.
           if (ctx) proposeLesson({ client, channel, original: prompt, correction: ctx, author: body.user.name, source: "add_ctx", source_thread: key });

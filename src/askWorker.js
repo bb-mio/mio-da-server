@@ -46,6 +46,13 @@ const log = (...a) => console.log(new Date().toISOString(), "[ask-worker]", ...a
   const openStore = () => { const { createStore } = require("./store"); const path = require("path"); return createStore(process.env.STORE_PATH || path.join(__dirname, "..", "data", "state.db")); };
   const rememberSession = (sid) => { if (!sid || !thread_ts) return; try { const s = openStore(); s.setMeta(`chatsession:${thread_ts}`, sid); s.close(); } catch (e) { log("session store failed: " + e.message); } };
   const forgetSession = () => { if (!thread_ts) return; try { const s = openStore(); s.setMeta(`chatsession:${thread_ts}`, ""); s.close(); } catch {} };
+  // How far into the thread this session has read (src/threadUpdates.js): the next resume of the
+  // session sends everything posted after this stamp. Stamped at exit, so the answer this run
+  // posts sits behind it and isn't handed back to the model as "new".
+  if (thread_ts && (resumeSession || ["answer", "research", "chat"].includes(mode))) {
+    const tu = require("./threadUpdates");
+    process.on("exit", () => { try { const s = openStore(); s.setMeta(tu.seenKey(thread_ts), tu.nowTs()); s.close(); } catch {} });
+  }
   const appendTranscript = (q, a) => { if (!thread_ts) return; try { const s = openStore(); const prev = s.getMeta(`transcript:${thread_ts}`) || ""; const turn = `\n\n--- agent: ${String(q).slice(0, 1500)}\n--- DA: ${String(a).slice(0, 3000)}`; s.setMeta(`transcript:${thread_ts}`, (prev + turn).slice(-16000)); s.close(); } catch (e) { log("transcript store failed: " + e.message); } };
 
   const respondUrl = async (payload) => {
