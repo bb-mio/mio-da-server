@@ -29,6 +29,7 @@ const WIRED = [
   { name: "test inbox (read the test member's emails: magic links, resets)", file: "../nova-tools/inbox.py", token: "inbox.py" },
   { name: "test phone (member flows in client apps: screenshots + recording)", file: "../nova-tools/phone.py", token: "phone.py" },
   { name: "Firefox (Gecko) page check on the test phone", file: "../nova-tools/firefox-check.js", token: "firefox-check.js" },
+  { name: "test iPhone (old-iPhone Safari 15 checks, Player V2 compat verdict)", file: "../nova-tools/iphone.py", token: "iphone.py" },
   { name: "hub-template (any hub's Template URL + a copy in the testing account)", file: "../nova-tools/hub-template.mjs", token: "hub-template.mjs" },
   { name: "unsubscribe worker", file: "src/unsubscribe.js", token: "8790" },
   { name: "community scraper", file: "src/communityScraper.js", token: "communityScraper" },
