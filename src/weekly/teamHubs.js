@@ -41,8 +41,10 @@ async function hubCounts(teamIds, { maxFailRate = 0.02, run = runNova } = {}) {
 
 const totalHubs = (counts) => [...counts.values()].reduce((a, b) => a + b, 0);
 
-// Members per team (the TV's Largest Communities): the same tool and rules, counting audiences.
+// Members per team (the TV's Largest Communities): the same tool and rules, counting audiences; and
+// how many of them have onboarded (a binary search over Nova's members sorted by is_onboard).
 const memberCounts = (teamIds, opts = {}) => hubCounts(teamIds, { ...opts, run: opts.run || ((ids) => runNova(ids, "audiences")) });
+const onboardedCounts = (teamIds, opts = {}) => hubCounts(teamIds, { ...opts, run: opts.run || ((ids) => runNova(ids, "onboarded")) });
 
 // One read-only Nova GET through nova-ro (its guardrails, session and audit log), parsed as JSON.
 function novaGet(p) {
@@ -56,22 +58,23 @@ function novaGet(p) {
 
 const fieldValue = (resource, attr) => (resource?.fields || []).find((f) => f.attribute === attr)?.value;
 
-// [{id, hubs}] → { id: { name, hubTitle } }: the team's name, and its hub's title when it has exactly
-// one (then the hub is the community). Only for the handful of teams on the slide, so a few calls.
+// Test and parked hubs never stand for a community ("Test Hub - By Mio Support", "… [DO NOT USE]").
+const TEST_HUB = /\btest\b|do not use|\bdemo\b|sandbox/i;
+
+// [{id}] → { id: { name, hubTitle } }: the team's name, and the title of its main hub: the most
+// recently updated one that isn't a test hub (Brandon, 2026-11-11: show a hub, e.g. "InstaclubHub",
+// not "Team Johnson"). Only for the handful of teams on the slide, so a few calls.
 async function teamLabels(teams, get = novaGet) {
   const out = {};
-  for (const { id, hubs } of teams) {
+  for (const { id } of teams) {
     if (!isTeamId(id)) continue;
     try {
       const t = await get(`/nova-api/teams/${id}`);
       const name = fieldValue(t.resource, "name") ?? t.resource?.title ?? null;
-      let hubTitle = null;
-      if (hubs === 1) {
-        const h = await get(`/nova-api/hubs?viaResource=teams&viaResourceId=${id}&viaRelationship=hubs&relationshipType=hasMany`);
-        const first = (h.resources || [])[0];
-        hubTitle = fieldValue(first, "title") ?? first?.title ?? null;
-      }
-      out[id] = { name, hubTitle };
+      const h = await get(`/nova-api/hubs?viaResource=teams&viaResourceId=${id}&viaRelationship=hubs&relationshipType=hasMany&orderBy=updated_at&orderByDirection=desc`);
+      const titles = (h.resources || []).map((r) => fieldValue(r, "title") ?? r?.title).filter(Boolean);
+      const hubTitle = titles.find((x) => !TEST_HUB.test(x)) ?? titles[0] ?? null;
+      out[id] = { name, hubTitle, v: 2 };
     } catch (e) {
       out[id] = { name: null, hubTitle: null, error: e.message };
     }
@@ -79,4 +82,4 @@ async function teamLabels(teams, get = novaGet) {
   return out;
 }
 
-module.exports = { hubCounts, totalHubs, memberCounts, teamLabels };
+module.exports = { hubCounts, totalHubs, memberCounts, onboardedCounts, teamLabels };

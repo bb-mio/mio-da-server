@@ -109,7 +109,10 @@ test("plan slides: Black Friday inside its plan, offers on Special, monthly/year
   assert.deepEqual(s.special.map((c) => c.label), ["TME Bundles", "Offers", "Everything else"]);
   const grow = col("current", "Grow");
   assert.deepEqual([grow.total, grow.monthly, grow.yearly], [173, 92, 81]);
-  assert.deepEqual(grow.rows, [{ label: "Regular", n: 144 }, { label: "Black Friday", n: 29 }]);
+  // Black Friday by year: 2025 + 2024 (incl. the 2024 bundle) = 23, the yearless 2023 ids = 6, and
+  // this year's row shows even at 0 on the current plans.
+  assert.deepEqual(grow.rows, [{ label: "Regular", n: 144 }, { label: "BF 2024/2025", n: 23 }, { label: "BF 2023", n: 6 }, { label: "BF 2026", n: 0 }]);
+  assert.ok(!pro_rows_have_bf2026(buildPlanSlides(week)), "no BF 2026 row on legacy plans");
   assert.deepEqual([col("current", "Start").total, col("current", "Scale").total], [43, 97]);
   const pro = col("legacy", "Pro");
   assert.deepEqual([pro.total, pro.monthly, pro.yearly], [40, 22, 18]);
@@ -126,6 +129,10 @@ test("plan slides: Black Friday inside its plan, offers on Special, monthly/year
   const all = [...s.current, ...s.legacy, ...s.special].reduce((a, c) => a + c.total, 0);
   assert.equal(all, week.reduce((a, r) => a + r.users, 0), "every active user lands on exactly one slide");
 });
+
+function pro_rows_have_bf2026(s) {
+  return s.legacy.some((c) => c.rows.some((r) => r.label === "BF 2026"));
+}
 
 test("plan slides: a long list keeps 6 rows and rolls the rest into 'N more'", () => {
   const many = ["tme-grow", "grow-tme-2024", "grow-dca", "grow-dca-2024", "grow-pibi", "trends-grow", "scale-vip", "grow-30-day", "grow-fml"]
@@ -144,27 +151,34 @@ test("communities: biggest teams first, with hub counts and names when known", (
   const hubs = new Map([["1", 1], ["2", 3]]);
   const c = topCommunities(["1", "2", "3", "4"], { 1: 500, 2: 9000, 3: 70 }, hubs, { 2: { name: "Acme", hubTitle: null } }, 2);
   assert.deepEqual(c, [
-    { team: "2", members: 9000, hubs: 3, name: "Acme", hubTitle: null },
-    { team: "1", members: 500, hubs: 1, name: null, hubTitle: null },
+    { team: "2", members: 9000, onboarded: null, hubs: 3, name: "Acme", hubTitle: null },
+    { team: "1", members: 500, onboarded: null, hubs: 1, name: null, hubTitle: null },
   ]);
+});
+
+test("communities: once onboarded members are counted, they rank the list (and teams without a count drop out)", () => {
+  const c = topCommunities(["1", "2", "3"], { 1: 143728, 2: 60395, 3: 70000 }, new Map(), {}, 2, { 1: 92947, 2: 44635 });
+  assert.deepEqual(c.map((x) => [x.team, x.onboarded, x.members]), [["1", 92947, 143728], ["2", 44635, 60395]]);
 });
 
 const { teamLabels } = require("./teamHubs");
 
-test("team labels: team name always, the hub title only for one-hub teams, errors kept per team", async () => {
+test("team labels: the team's name and its main hub (most recently updated, test hubs skipped)", async () => {
   const calls = [];
+  const hub = (title) => ({ title: "t", fields: [{ attribute: "title", value: title }] });
   const get = async (p) => {
     calls.push(p);
     if (p === "/nova-api/teams/7") throw new Error("HTTP 500");
     if (p.startsWith("/nova-api/teams/")) return { resource: { title: "x", fields: [{ attribute: "name", value: `Team ${p.split("/").pop()}` }] } };
-    return { resources: [{ title: "t", fields: [{ attribute: "title", value: "Main Hub" }] }] };
+    if (p.includes("viaResourceId=5&")) return { resources: [hub("Test Hub - By Mio Support"), hub("Dance Yourself Fit [DO NOT USE]"), hub("Dance Yourself Fit")] };
+    return { resources: [hub("InstaclubHub"), hub("Phase It")] };
   };
-  const l = await teamLabels([{ id: "5", hubs: 1 }, { id: "6", hubs: 4 }, { id: "7", hubs: 1 }, { id: "../x", hubs: 1 }], get);
-  assert.deepEqual(l["5"], { name: "Team 5", hubTitle: "Main Hub" });
-  assert.deepEqual(l["6"], { name: "Team 6", hubTitle: null });
+  const l = await teamLabels([{ id: "5" }, { id: "6" }, { id: "7" }, { id: "../x" }], get);
+  assert.deepEqual(l["5"], { name: "Team 5", hubTitle: "Dance Yourself Fit", v: 2 });
+  assert.deepEqual(l["6"], { name: "Team 6", hubTitle: "InstaclubHub", v: 2 });
   assert.equal(l["7"].error, "HTTP 500");
   assert.equal(l["../x"], undefined, "junk ids never reach Nova");
-  assert.equal(calls.filter((p) => p.includes("/hubs?")).length, 1, "only the one-hub team's hubs are read");
+  assert.ok(calls.filter((p) => p.includes("/hubs?")).every((p) => p.includes("orderBy=updated_at&orderByDirection=desc")), "hubs read newest-updated first");
 });
 
 test("breakdown: every bar in order, its plans biggest first, totals matching the bars", () => {
@@ -178,4 +192,13 @@ test("breakdown: every bar in order, its plans biggest first, totals matching th
   assert.deepEqual(grow.variants.map((v) => `${v.label} ${v.users}`), ["Regular 700", "Black Friday 2025 37", "TME Offer 9"]);
   assert.deepEqual(b[0].variants.map((v) => v.label), ["Summit (full)", "Scale Bundle"]);
   assert.equal(b.find((g) => g.label === "Start").variants.length, 0, "empty bars stay, with no plans");
+});
+
+test("live cadence: Nova and the Blob upload come due every 30 minutes (a minute's slack)", () => {
+  const { slowDue } = require("./activeUsersSnapshot");
+  const at = Date.parse("2026-11-16T12:00:00Z");
+  assert.ok(slowDue({}, "blobAt", at), "never uploaded: due");
+  assert.ok(!slowDue({ blobAt: "2026-11-16T11:35:00Z" }, "blobAt", at), "25 min ago: not yet");
+  assert.ok(slowDue({ blobAt: "2026-11-16T11:31:00Z" }, "blobAt", at), "29 min ago: due (5-min ticks drift)");
+  assert.ok(slowDue({ novaAt: "2026-11-16T11:00:00Z" }, "novaAt", at));
 });
