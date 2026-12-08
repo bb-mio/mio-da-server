@@ -52,6 +52,9 @@ function makeDeps({ hubspot, log = () => {} } = {}) {
   return {
     hubspot, log,
     cb: require("./billingVault").hasChargebee() ? require("./chargebeeClient").createChargebeeClient() : null,
+    // The paying account on the sender's company domain when theirs has no live plan (successFacts.payingAccountOnDomain),
+    // read with the same Chargebee client as the rest of the facts (gatherFacts passes it).
+    payer: process.env.HUBSPOT_TOKEN ? (email, own, cb) => require("./successFacts").payingAccountOnDomain(email, { cb, hs: require("./clientValue").hsClient(), own }) : null,
     assess: (email, o) => require("./clientValue").assess(email, o),
     // Membership.io Stripe (Creator Lab, workshops, V3), read through the billing vault; 30 s at most.
     mio: require("./billingVault").on() ? (emails) => { const ms = require("./mioStripe"); return ms.facts(emails, { detail: true, get: ms.makeGet({ deadline: Date.now() + 30000 }) }); } : null,
@@ -107,7 +110,7 @@ async function targetFor(client, esc) {
 // Gather the facts, write the narrative, keep the draft. `preview` is where its thread reply is, when it has one.
 async function prepare({ client, ticketId, test, user, card, source, mode, existing = null, newReason = "", dossier = null, preview = null, d }) {
   if (dossier == null && source && source.channel) dossier = (await fromThread(client, source.channel, source.ts)).dossier;
-  const f = await facts.gatherFacts({ ticketId, hubspot: d.hubspot, cb: d.cb, assess: d.assess, mio: d.mio, usage: d.usage, features: d.features, log: d.log });
+  const f = await facts.gatherFacts({ ticketId, hubspot: d.hubspot, cb: d.cb, assess: d.assess, mio: d.mio, usage: d.usage, features: d.features, payer: d.payer, log: d.log });
   const nd = await d.narrate({ facts: f, dossier: dossier || "", note: newReason });
   const draftId = crypto.randomUUID();
   store().saveDraft(draftId, { ticketId, test, user, card: card || null, source: source || null, mode, existingId: existing ? existing.id : null, newReason: newReason || null, facts: f, draft: nd, preview });
@@ -563,7 +566,7 @@ async function cli(argv) {
     console.log(`test card posted in ${im} (${r.ts})`);
   } else {
     const d = makeDeps({ hubspot, log: (m) => console.log(m) });
-    const f = await facts.gatherFacts({ ticketId, hubspot, cb: d.cb, assess: d.assess, mio: d.mio, usage: d.usage, features: d.features, log: d.log });
+    const f = await facts.gatherFacts({ ticketId, hubspot, cb: d.cb, assess: d.assess, mio: d.mio, usage: d.usage, features: d.features, payer: d.payer, log: d.log });
     const nd = await d.narrate({ facts: f, dossier: "" });
     const { esc } = store().create({ id: newId(), draft_id: crypto.randomUUID(), ticket_id: ticketId, test: true, initiator: user, created_at: Date.now(), snapshot_at: f.at, customer_email: f.email, contact_id: f.contact && f.contact.id, matched_ids: f.matched, facts: f, draft: nd });
     const posted = await postEscalation(client, esc, d);

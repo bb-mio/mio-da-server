@@ -1259,3 +1259,85 @@ test("approve: the charge the escalation is about is pre-selected and starred; t
   assert.deepStrictEqual(n.refund_charges, [{ amount: 119, date: "Nov 4, 2026" }]);
   assert.match(sd.narrativePrompt({ facts: { correspondence: [], warnings: [], verification: [], ticket: {}, chargebee: null } }), /refund_charges: the charge or charges a refund would cover/);
 });
+
+// ---- the paying account on the sender's company domain (Brandon, 2026-12-08: "the DA escalated the wrong user";
+// Babyem wrote in from info@, whose own Chargebee account was a Business plan cancelled in 2021; the plan renewing that
+// week was on emma@) ----
+test("payingAccountOnDomain: a lapsed sender on a company domain finds the one live plan on that domain", async () => {
+  const custs = { "info@babyem.co.uk": [{ id: "old" }], "emma@babyem.co.uk": [{ id: "live1" }, { id: "c2" }], "hannah@babyem.co.uk": [{ id: "h1" }] };
+  const live = { live1: [{ id: "s1", status: "active" }] };
+  let searched = null;
+  const cb = { findCustomersByEmail: async (e) => custs[e] || [], liveSubscriptions: async (ids) => ids.flatMap((i) => live[i] || []) };
+  const hs = { call: async (p, body) => { searched = body.filterGroups[0].filters[0]; return { results: ["info@babyem.co.uk", "Emma@babyem.co.uk", "hannah@babyem.co.uk", "tech@babyem.co.uk"].map((e, i) => ({ id: String(i), properties: { email: e, firstname: i === 1 ? "Emma" : "", lastname: i === 1 ? "Dewey" : "" } })) }; } };
+  const r = await sf.payingAccountOnDomain("info@babyem.co.uk", { cb, hs, own: custs["info@babyem.co.uk"] });
+  assert.deepStrictEqual(searched, { propertyName: "hs_email_domain", operator: "EQ", value: "babyem.co.uk" });
+  assert.equal(r.domain, "babyem.co.uk");
+  assert.equal(r.checked, 3);
+  assert.deepStrictEqual(r.found.map((x) => [x.email, x.name, x.customers.map((c) => c.id)]), [["emma@babyem.co.uk", "Emma Dewey", ["live1", "c2"]]]);
+  // A sender with a live plan of their own, or writing from Gmail, is left alone: no domain search.
+  searched = null;
+  assert.equal(await sf.payingAccountOnDomain("info@babyem.co.uk", { cb, hs, own: [{ id: "live1" }] }), null);
+  assert.equal(await sf.payingAccountOnDomain("someone@gmail.com", { cb, hs, own: [] }), null);
+  assert.equal(searched, null);
+});
+
+function babyem(seen) {
+  const hubspot = fakeHubspot({
+    fetchTicket: async (id) => ({ id, subject: "Support Form - Ticket from Marina", stageName: "New", senderEmail: "info@babyem.co.uk", senderName: "Marina", body: "", createdAt: "2026-12-07T13:46:04Z" }),
+    getTicketEmails: async () => [{ from: "info@babyem.co.uk", subject: "Renewal", text: "Our annual plan (US$2,090 a year) is due to renew on 10 December 2026.", ts: Date.parse("2026-12-07T13:46:04Z") }],
+    contactByEmail: async (e) => { seen.contact = e; return { id: "949", properties: { firstname: "Marina", lastname: "Kovač" } }; },
+  });
+  const cb = { findCustomersByEmail: async (e) => (e === "info@babyem.co.uk" ? [{ id: "old" }] : []), billingSnapshot: async (ids) => { seen.snapshot = ids; return DCA; } };
+  const assess = async (e) => { seen.assess = e; return fakeAssess()(e); };
+  const usage = async (a) => { seen.usage = a; return { teams: [], otherTeams: [], memberOf: [], errors: [] }; };
+  const mio = async (emails) => { seen.mio = emails; return null; };
+  return { hubspot, cb, assess, usage, mio };
+}
+
+test("gatherFacts: the paying account on the sender's domain is read, the sender stays the customer, and a person confirms the link", async () => {
+  const seen = {};
+  const payer = async (email, own) => { seen.payer = [email, own.map((c) => c.id)]; return { domain: "babyem.co.uk", checked: 7, found: [{ email: "emma@babyem.co.uk", name: "Emma Dewey", customers: [{ id: "c1" }] }] }; };
+  const f = await sf.gatherFacts({ ticketId: "52375596143", ...babyem(seen), payer });
+  assert.deepStrictEqual(seen.payer, ["info@babyem.co.uk", ["old"]]);
+  // The sender is still the customer: name, email, HubSpot contact.
+  assert.equal(f.email, "info@babyem.co.uk");
+  assert.equal(f.name, "Marina Kovač");
+  assert.equal(seen.contact, "info@babyem.co.uk");
+  // Billing, Stripe, Creator Lab and usage are the paying account's.
+  assert.deepStrictEqual(seen.snapshot, ["c1"]);
+  assert.equal(f.chargebee.via, "emma@babyem.co.uk");
+  assert.equal(seen.assess, "emma@babyem.co.uk");
+  assert.deepStrictEqual(seen.mio, ["emma@babyem.co.uk"]);
+  assert.equal(seen.usage.email, "emma@babyem.co.uk");
+  assert.deepStrictEqual(seen.usage.chargebeeIds, ["c1"]);
+  assert.deepStrictEqual(f.payer, { email: "emma@babyem.co.uk", name: "Emma Dewey", domain: "babyem.co.uk", sender: "info@babyem.co.uk" });
+  assert.equal(f.needsConfirm, true);
+  assert.equal(f.verification[0], "Account: info@babyem.co.uk wrote in, but its own Chargebee account has no live plan. The live plan shown is on emma@babyem.co.uk, another address on babyem.co.uk. Confirm info@babyem.co.uk writes for that account before posting.");
+  assert.match(f.sources.join(" | "), /Paying account: emma@babyem\.co\.uk, the one live Chargebee plan among 7 other HubSpot contacts on babyem\.co\.uk/);
+  // The card names it under the sender; the model is told whose billing it is; the preview's check keeps the address.
+  const card = texts(sd.summaryBlocks({ facts: f, draft: { issue: "renewal questions" } }));
+  assert.ok(card.some((x) => x.includes("info@babyem.co.uk") && x.includes("💳 Billing shown is emma@babyem.co.uk, Emma Dewey: same company domain, the sender's own account has no live plan")));
+  assert.match(sd.narrativePrompt({ facts: f }), /PAYING ACCOUNT: emma@babyem\.co\.uk\. BILLING FACTS and Usage are this account's/);
+  const pv = texts(sd.previewReply({ draftId: "d", esc: { id: null, test: true, facts: f, draft: { issue: "renewal questions" }, initiator: "U1", status: "pending_review", created_at: Date.now() }, where: "x" }).blocks);
+  assert.ok(pv.some((x) => /The live plan shown is on emma@babyem\.co\.uk/.test(x)));
+});
+
+test("gatherFacts: several live plans on the domain, or a failed domain lookup, keep the sender's billing; the first is flagged", async () => {
+  let seen = {};
+  const two = async () => ({ domain: "babyem.co.uk", checked: 7, found: [{ email: "emma@babyem.co.uk", customers: [{ id: "c1" }] }, { email: "tech@babyem.co.uk", customers: [{ id: "c9" }] }] });
+  const f = await sf.gatherFacts({ ticketId: "1", ...babyem(seen), payer: two });
+  assert.equal(f.payer, undefined);
+  assert.deepStrictEqual(seen.snapshot, ["old"]);
+  assert.equal(seen.assess, "info@babyem.co.uk");
+  assert.equal(f.needsConfirm, true);
+  assert.equal(f.verification[0], "Account: info@babyem.co.uk wrote in, but its own Chargebee account has no live plan. Live plans on babyem.co.uk are on emma@babyem.co.uk, tech@babyem.co.uk. Confirm which account this is about; the billing shown is info@babyem.co.uk's own.");
+  seen = {};
+  const g = await sf.gatherFacts({ ticketId: "1", ...babyem(seen), payer: async () => { throw new Error("HubSpot 429"); } });
+  assert.equal(g.payer, undefined);
+  assert.deepStrictEqual(seen.snapshot, ["old"]);
+  assert.ok(g.warnings.includes("Company-domain account lookup unavailable (HubSpot 429)"));
+  // No match on the domain: nothing changes, nothing is flagged for it.
+  seen = {};
+  const h = await sf.gatherFacts({ ticketId: "1", ...babyem(seen), payer: async () => null });
+  assert.ok(!h.verification.some((v) => /^Account: /.test(v)));
+});

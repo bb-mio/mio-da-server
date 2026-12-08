@@ -133,6 +133,7 @@ function narrativePrompt({ facts, dossier = "", note = "" }) {
     "",
     `TICKET: ${facts.ticket.subject || "(no subject)"} (stage: ${facts.ticket.stage || "unknown"})`,
     `CUSTOMER: ${facts.name || "name unknown"} <${facts.email || "email unknown"}>`,
+    ...(facts.payer && facts.payer.email ? [`PAYING ACCOUNT: ${facts.payer.email}. BILLING FACTS and Usage are this account's, another address on the customer's company domain; the address writing in has no live plan of its own. Never say the customer has no plan or is a former customer because of that.`] : []),
     "",
     "CORRESPONDENCE (oldest first):",
     conv || "(none retrieved)",
@@ -293,6 +294,11 @@ const fmtDay = (d) => (d ? new Date(`${d}T12:00:00Z`).toLocaleDateString("en-US"
 const monthName = (k) => new Date(`${k}-15T12:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", month: "short" });
 // Who is writing in (Brandon, 2026-11-26: "if the escalated account is a team member or associated with a different
 // account"; successFacts.accountCheck): on the Customer field, and as the first Usage rows.
+// The paying account when the sender's own has no live plan (successFacts.payingAccountOnDomain; Babyem, 2026-12-08).
+function payerLine(f) {
+  const p = f.payer;
+  return p && p.email ? `💳 Billing shown is ${p.email}${p.name ? `, ${p.name}` : ""}: same company domain, the sender's own account has no live plan` : null;
+}
 function roleLine(f) {
   const a = f.account;
   return a && a.role && a.role !== "owner" ? `👥 Team ${a.role} on ${a.team || "a team"}, owner ${a.owner || "unknown"}` : null;
@@ -485,7 +491,7 @@ const MIO_EMOJI = ":mio:", TME_EMOJI = ":white-tme-logo:", NOLINK_MIO = "Members
 function summaryBlocks(esc, { table = false } = {}) {
   const f = esc.facts, d = esc.draft || {}, b = billingParts(f);
   const rows = [
-    [field("👤 Customer", [f.name || "_name not found_", f.email || "_email not found_", roleLine(f)].filter(Boolean).join("\n")), field("💰 Total spend", [`*${b.totalValue}*`, b.totalGaps, f.account && f.account.billing === "owner" ? "_the team owner's account_" : null].filter(Boolean).join("\n"))],
+    [field("👤 Customer", [f.name || "_name not found_", f.email || "_email not found_", payerLine(f), roleLine(f)].filter(Boolean).join("\n")), field("💰 Total spend", [`*${b.totalValue}*`, b.totalGaps, f.account && f.account.billing === "owner" ? "_the team owner's account_" : null].filter(Boolean).join("\n"))],
     [field(`${MIO_EMOJI} ${NOLINK_MIO} plan`, b.plan), field(`${TME_EMOJI} TME+`, b.tme)],
     ...(table ? [] : [[field("🎫 Ticket", `<${f.ticket.url}|Open in HubSpot>${f.ticket.stage ? `\n${f.ticket.stage}` : ""}`)]]),
   ];
@@ -943,4 +949,4 @@ function noteHtml(kind, esc, { decision = null, names = {}, permalink = null } =
     `<p><i>${INTERNAL}</i></p>`,
   ].join("");
 }
-module.exports = { suggestedCharges, refundCandidates, featureRows, previewReply, duplicateReply, fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, usageRows, noteHtml, ownWords, etTime, clip };
+module.exports = { suggestedCharges, refundCandidates, featureRows, previewReply, payerLine, duplicateReply, fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, usageRows, noteHtml, ownWords, etTime, clip };

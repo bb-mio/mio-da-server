@@ -57,6 +57,14 @@ function createChargebeeClient({ apiKey, site } = {}) {
     try { return (await get(`customers/${encodeURIComponent(id)}`)).customer || null; }
     catch (e) { if (e.response && e.response.status === 404) return null; throw e; }
   }
+  // The live subscriptions on these customers (active, in trial, future, paused, set to cancel), to tell a paying
+  // account from a lapsed one (successFacts.payingAccountOnDomain).
+  async function liveSubscriptions(ids) {
+    const list = [...new Set((ids || []).map(String))].slice(0, 10);
+    if (!list.length) return [];
+    const d = await get("subscriptions", { "customer_id[in]": JSON.stringify(list), "status[in]": JSON.stringify(["active", "in_trial", "future", "paused", "non_renewing"]), limit: 20 });
+    return (d.list || []).map((x) => x.subscription);
+  }
   async function getSubscriptions(cid) {
     return ((await get("subscriptions", { "customer_id[is]": cid, limit: 10 })).list || []).map((x) => x.subscription);
   }
@@ -241,7 +249,7 @@ function createChargebeeClient({ apiKey, site } = {}) {
     const d = await get(`subscriptions/${encodeURIComponent(subscriptionId)}/subscription_entitlements`, { limit: 100 });
     return (d.list || []).map((x) => x.subscription_entitlement || x);
   }
-  return { lookup, summarize, findCustomersByEmail, getCustomer, isCustomer, consoleUrl, site, recentBilling, valueByEmail, valueByCustomerIds, findCustomersByName, customerCards, billingSnapshot, entitlements };
+  return { lookup, summarize, findCustomersByEmail, getCustomer, isCustomer, consoleUrl, site, recentBilling, valueByEmail, valueByCustomerIds, findCustomersByName, customerCards, billingSnapshot, entitlements, liveSubscriptions };
 }
 
 module.exports = { createChargebeeClient, summarizeSub, DEFAULT_SITE };
