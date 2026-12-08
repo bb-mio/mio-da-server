@@ -133,7 +133,7 @@ function narrativePrompt({ facts, dossier = "", note = "" }) {
     "",
     `TICKET: ${facts.ticket.subject || "(no subject)"} (stage: ${facts.ticket.stage || "unknown"})`,
     `CUSTOMER: ${facts.name || "name unknown"} <${facts.email || "email unknown"}>`,
-    ...(facts.payer && facts.payer.email ? [`PAYING ACCOUNT: ${facts.payer.email}. BILLING FACTS and Usage are this account's, another address on the customer's company domain; the address writing in has no live plan of its own. Never say the customer has no plan or is a former customer because of that.`] : []),
+    ...(facts.payer && facts.payer.email ? [`PAYING ACCOUNT: ${facts.payer.email}. BILLING FACTS and Usage are this account's (${facts.payer.how || "found from the ticket"}); the address writing in has no live plan of its own and may be an assistant, VA or colleague writing for it. Never say the customer has no plan or is a former customer because of that.`] : []),
     "",
     "CORRESPONDENCE (oldest first):",
     conv || "(none retrieved)",
@@ -294,10 +294,11 @@ const fmtDay = (d) => (d ? new Date(`${d}T12:00:00Z`).toLocaleDateString("en-US"
 const monthName = (k) => new Date(`${k}-15T12:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", month: "short" });
 // Who is writing in (Brandon, 2026-11-26: "if the escalated account is a team member or associated with a different
 // account"; successFacts.accountCheck): on the Customer field, and as the first Usage rows.
-// The paying account when the sender's own has no live plan (successFacts.payingAccountOnDomain; Babyem, 2026-12-08).
+// The paying account when the sender's own has no live plan: an assistant, a VA, another address at the company
+// (successAccount.js; Babyem, 2026-12-08).
 function payerLine(f) {
   const p = f.payer;
-  return p && p.email ? `💳 Billing shown is ${p.email}${p.name ? `, ${p.name}` : ""}: same company domain, the sender's own account has no live plan` : null;
+  return p && p.email ? `💳 Billing shown is ${p.email}${p.name ? `, ${p.name}` : ""}: ${p.how || "found from the ticket"}; the sender's own account has no live plan` : null;
 }
 function roleLine(f) {
   const a = f.account;

@@ -308,35 +308,7 @@ async function accountCheck(f, u, { email, cb, warn }) {
   }
 }
 
-// The paying account on the sender's company domain (Brandon, 2026-12-08, "the DA escalated the wrong user": Babyem
-// wrote in from info@, whose own Chargebee account was a Business plan cancelled in 2021; the annual plan renewing
-// that week was on emma@ on the same domain). Runs only when the sender's own Chargebee customers have no live
-// subscription and the sender writes from a company domain (not Gmail and the like, not ours). Looks up the
-// domain's other HubSpot contacts in Chargebee; returns every one with a live subscription. Read-only.
-const DOMAIN_CONTACTS = 15;
-async function payingAccountOnDomain(email, { cb, hs, own = [] }) {
-  const reg = require("./clientRegistry");
-  const domain = reg.companyDomain(reg.domainOf(email));
-  if (!domain || !cb || !cb.liveSubscriptions || !hs) return null;
-  const ownLive = own.length ? await cb.liveSubscriptions(own.map((c) => c.id)) : [];
-  if (ownLive.length) return null;
-  const r = await hs.call("/crm/v3/objects/contacts/search", { filterGroups: [{ filters: [{ propertyName: "hs_email_domain", operator: "EQ", value: domain }] }], properties: ["email", "firstname", "lastname"], limit: DOMAIN_CONTACTS });
-  const others = [];
-  for (const c of (r && r.results) || []) {
-    const p = c.properties || {};
-    const e = String(p.email || "").trim().toLowerCase();
-    if (e && e !== email && !others.some((o) => o.email === e)) others.push({ email: e, name: [p.firstname, p.lastname].filter(Boolean).join(" ").trim() || null });
-  }
-  const found = (await Promise.all(others.map(async (o) => {
-    const customers = await cb.findCustomersByEmail(o.email);
-    if (!customers.length) return null;
-    const live = await cb.liveSubscriptions(customers.map((c) => c.id));
-    return live.length ? { ...o, customers, live } : null;
-  }))).filter(Boolean);
-  return { domain, checked: others.length, found };
-}
-
-async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, usage = null, features = null, payer = null, log = () => {}, now = Date.now }) {
+async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, usage = null, features = null, payer = null, dossier = "", log = () => {}, now = Date.now }) {
   const f = { at: now(), ticket: { id: String(ticketId), url: `https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${ticketId}` }, contact: null, name: null, email: null, correspondence: [], chargebee: null, stripe: null, mio: null, usage: null, features: null, account: null, deals: null, warnings: [], verification: [], sources: [], needsConfirm: false, matched: {} };
   const warn = (m) => { f.warnings.push(m); log(`success facts ${ticketId}: ${m}`); };
   let t = null;
@@ -349,30 +321,43 @@ async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, usage = 
   if (!email) warn("No customer email on the ticket, so Chargebee and Stripe weren't checked");
 
   const soft = (p, what) => Promise.resolve(p).catch((e) => { warn(`${what} unavailable (${e.message})`); return null; });
-  // The account the billing is read from: the sender's own, unless it has no live plan and exactly one other address
-  // on their company domain does (payingAccountOnDomain). The sender stays the customer on the card (name, contact,
-  // conversation); Chargebee, Stripe, usage and features follow the paying account, and a person confirms the link.
-  let cbCustomers = email && cb ? await soft(cb.findCustomersByEmail(email), "Chargebee") : null;
-  let acct = email;
-  if (email && payer && cbCustomers) {
-    const p = await soft(payer(email, cbCustomers, cb), "Company-domain account lookup");
-    const ownState = cbCustomers.length ? "its own Chargebee account has no live plan" : "it has no Chargebee account";
-    if (p && p.found.length === 1) {
-      const alt = p.found[0];
-      acct = alt.email; cbCustomers = alt.customers;
-      f.payer = { email: alt.email, name: alt.name, domain: p.domain, sender: email };
-      f.needsConfirm = true;
-      f.verification.push(`Account: ${email} wrote in, but ${ownState}. The live plan shown is on ${alt.email}, another address on ${p.domain}. Confirm ${email} writes for that account before posting.`);
-      f.sources.push(`Paying account: ${alt.email}, the one live Chargebee plan among ${p.checked} other HubSpot contact${p.checked === 1 ? "" : "s"} on ${p.domain}`);
-    } else if (p && p.found.length > 1) {
-      f.needsConfirm = true;
-      f.verification.push(`Account: ${email} wrote in, but ${ownState}. Live plans on ${p.domain} are on ${p.found.map((x) => x.email).join(", ")}. Confirm which account this is about; the billing shown is ${email}'s own.`);
-    }
-  }
-  const [emails, contact, owners, value, mioRaw] = await Promise.all([
+  // The conversation, the sender's HubSpot contact and their own Chargebee customers first: they decide which account
+  // the billing is read from (successAccount.js).
+  const [emails, contact, owners, own] = await Promise.all([
     soft(hubspot.getTicketEmails(ticketId, 12), "HubSpot conversation"),
     email && hubspot.contactByEmail ? soft(hubspot.contactByEmail(email, ["firstname", "lastname", "company"]), "HubSpot contact") : null,
     hubspot.fetchOwners ? soft(hubspot.fetchOwners(require("axios")), "HubSpot owners") : null,
+    email && cb ? soft(cb.findCustomersByEmail(email), "Chargebee") : null,
+  ]);
+  // HubSpot (5.1)
+  f.correspondence = (emails || []).map((m) => ({ at: m.ts || null, from: m.from || "", who: m.from && !STAFF.test(m.from) ? "customer" : "us", subject: m.subject || "", text: String(m.text || "").replace(/\n{3,}/g, "\n\n").slice(0, 2500) }));
+  if (!f.correspondence.length && f.ticket.body) f.correspondence = [{ at: Date.parse(f.ticket.createdAt) || null, from: email || "", who: "customer", subject: f.ticket.subject, text: f.ticket.body.slice(0, 2500) }];
+
+  // The account the billing is read from: the sender's own, unless it has no live plan and the ticket points to one
+  // paying account (an assistant, a VA, another address at the company; successAccount.js). The sender stays the
+  // customer on the card (name, contact, conversation); Chargebee, Stripe, usage and features follow the paying account,
+  // and a person confirms the link before posting.
+  let cbCustomers = own;
+  let acct = email;
+  if (email && payer && own) {
+    const cp = contact && contact.properties ? [contact.properties.firstname, contact.properties.lastname].filter(Boolean).join(" ") : null;
+    const p = await soft(payer(email, own, cb, { correspondence: f.correspondence, ticket: f.ticket, dossier, senderName: cp || f.ticket.senderName || null }), "Account lookup");
+    const ownState = own.length ? "its own Chargebee account has no live plan" : "it has no Chargebee account";
+    if (p) f.accountLookup = { checked: p.checked, tier: p.tier, found: p.found.length, domain: p.domain || null };
+    if (p && (p.errors || []).length) log(`success facts ${ticketId}: account lookup: ${p.errors.join("; ")}`);
+    if (p && p.found.length === 1) {
+      const alt = p.found[0];
+      acct = alt.email; cbCustomers = alt.customers;
+      f.payer = { email: alt.email, name: alt.name || null, how: alt.how, sender: email };
+      f.needsConfirm = true;
+      f.verification.push(`Account: ${email} wrote in, but ${ownState}. The live plan shown is on ${alt.email}, ${alt.how}. Confirm ${email} writes for that account before posting.`);
+      f.sources.push(`Paying account: ${alt.email}, ${alt.how}; ${p.checked} address${p.checked === 1 ? "" : "es"} checked`);
+    } else if (p && p.found.length > 1) {
+      f.needsConfirm = true;
+      f.verification.push(`Account: ${email} wrote in, but ${ownState}. Live plans for this request are on ${p.found.map((x) => `${x.email}, ${x.how}`).join("; ")}. Confirm which account this is about; the billing shown is ${email}'s own.`);
+    }
+  }
+  const [value, mioRaw] = await Promise.all([
     acct ? soft(assess(acct, { ticket: t, stripeBudgetMs: Number(process.env.STRIPE_BUDGET_RUN_MS || 40000) }), "Stripe and HubSpot value lookup") : null,
     acct && mio ? soft(mio([acct]), "Membership.io Stripe") : null,
   ]);
@@ -382,10 +367,6 @@ async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, usage = 
   const usageP = acct && usage ? soft(usage({ email: acct, chargebeeIds: (cbCustomers || []).map((c) => String(c.id)), contactId: contact && contact.id, ticketId, ticketAt: Date.parse((t && t.createdAt) || "") || null }), "Usage lookup") : null;
   // Features (successFeatures.js): their setup, read as the team's owner, once the usage lookup has found the team.
   const featuresP = usageP && features ? usageP.then((u) => { const team = u && (u.teams.find((x) => x.billed) || u.teams[0]); return team ? features({ team }).catch((e) => ({ ok: false, reason: "the lookup failed", error: e.message })) : null; }) : null;
-
-  // HubSpot (5.1)
-  f.correspondence = (emails || []).map((m) => ({ at: m.ts || null, from: m.from || "", who: m.from && !STAFF.test(m.from) ? "customer" : "us", subject: m.subject || "", text: String(m.text || "").replace(/\n{3,}/g, "\n\n").slice(0, 2500) }));
-  if (!f.correspondence.length && f.ticket.body) f.correspondence = [{ at: Date.parse(f.ticket.createdAt) || null, from: email || "", who: "customer", subject: f.ticket.subject, text: f.ticket.body.slice(0, 2500) }];
   if (!f.correspondence.length) warn("Couldn't retrieve the conversation; write the customer's request yourself before posting");
   if (owners && f.ticket.ownerId) f.ticket.owner = owners[String(f.ticket.ownerId)] || null;
   if (contact) {
@@ -465,10 +446,25 @@ async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, usage = 
       else log(`success facts ${ticketId}: features not read (${fx.reason}${fx.error ? `: ${fx.error}` : ""})`);
     }
   }
+  // Nothing pointed to another account, and the sender has paid us nothing lately: maybe an assistant or VA writing for
+  // an owner the ticket never names (Brandon, 2026-12-08). A person checks before posting.
+  if (f.accountLookup && !f.accountLookup.found) {
+    const c = f.chargebee;
+    const has = c && c.ok && !c.notFound;
+    const lastPaid = has && c.last ? c.last.paymentDate || c.last.paidAt || c.last.invoiceDate : null;
+    const recent = lastPaid && now() - Number(lastPaid) * 1000 < 400 * 864e5;
+    const tme = f.stripe && ((f.stripe.accounts || []).some((a) => a.net > 0) || /active/i.test((f.stripe.tme && f.stripe.tme.status) || ""));
+    const creatorLab = f.mio && f.mio.ok && f.mio.customers > 0;
+    if (c && c.ok && !recent && !tme && !creatorLab) {
+      const what = has ? `no live plan, and nothing has been billed to it ${lastPaid ? `since ${fmtDate(lastPaid)}` : "ever"}` : "no membership.io plan";
+      f.needsConfirm = true;
+      f.verification.push(`Account: ${email} has ${what}, and nothing in the ticket points to the account they write for. Confirm it's their own account; if they write for someone else, an assistant or VA, mention me with the owner's email or hub address to escalate again.`);
+    }
+  }
   if (f.contact) f.matched.hubspotContact = f.contact.id;
   return f;
 }
 
 const ticketLink = (id) => `https://app.hubspot.com/contacts/${PORTAL}/record/0-5/${id}`;
 
-module.exports = { ticketLink, gatherFacts, payingAccountOnDomain, chargebeeFacts, stripeFacts, mioFacts, stripePayments, stripePaymentLink, chargebeeInvoiceLink, STRIPE_ACCOUNTS, MIO_LABEL, money, amt, fmtDate, fmtMs, couponTerm, couponLabel };
+module.exports = { ticketLink, gatherFacts, chargebeeFacts, stripeFacts, mioFacts, stripePayments, stripePaymentLink, chargebeeInvoiceLink, STRIPE_ACCOUNTS, MIO_LABEL, money, amt, fmtDate, fmtMs, couponTerm, couponLabel };

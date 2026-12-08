@@ -46,6 +46,15 @@ const fieldsOf = (r) => {
 };
 const rowsOf = (j) => (j && j.resources ? j.resources : []).map((r) => ({ id: r.id && r.id.value != null ? r.id.value : r.id, f: fieldsOf(r) }));
 
+// A hub hash (from a hub's public login redirect) → its id; null unless it round-trips.
+function hubIdOf(hash) {
+  try {
+    let H = require("hashids");
+    H = H.default || H;
+    const [id] = new H(HUB_SALT, 10).decode(String(hash || ""));
+    return id && hubHash(Number(id)) === String(hash) ? Number(id) : null;
+  } catch { return null; }
+}
 function hubHash(id) {
   try {
     let H = require("hashids");
@@ -193,7 +202,7 @@ function format(r) {
   return L.join("\n");
 }
 
-module.exports = { lookupAccount, format, hubHash, gate, novaRo, rowsOf, via, isOwnTeam };
+module.exports = { lookupAccount, format, hubHash, hubIdOf, gate, novaRo, rowsOf, via, isOwnTeam };
 
 if (require.main === module) {
   require("./env");

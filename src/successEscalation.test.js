@@ -1199,6 +1199,7 @@ test("escalate by mention: in a ticket thread, the DA's 'Requesting' line become
     const notice = c2.calls.filter((c) => c[0] === "update").pop()[1];
     assert.match(notice.text, /^🚨 This ticket was already escalated to Success .* by <@UKARLEIGH>: .*<https:\/\/slack\/p\/9\|View escalation>\.$/);
     assert.deepStrictEqual(actionsOf(notice).map((e) => e.action_id), ["succ_dup_update", "succ_dup_new", "succ_dup_cancel"]);
+    assert.equal(JSON.parse(actionsOf(notice)[0].value).n, ask, "the agent's ask rides along to Update");
 
     // No HubSpot ticket in the thread: said, nothing built.
     const c3 = fakeClient();
@@ -1263,24 +1264,6 @@ test("approve: the charge the escalation is about is pre-selected and starred; t
 // ---- the paying account on the sender's company domain (Brandon, 2026-12-08: "the DA escalated the wrong user";
 // Babyem wrote in from info@, whose own Chargebee account was a Business plan cancelled in 2021; the plan renewing that
 // week was on emma@) ----
-test("payingAccountOnDomain: a lapsed sender on a company domain finds the one live plan on that domain", async () => {
-  const custs = { "info@babyem.co.uk": [{ id: "old" }], "emma@babyem.co.uk": [{ id: "live1" }, { id: "c2" }], "hannah@babyem.co.uk": [{ id: "h1" }] };
-  const live = { live1: [{ id: "s1", status: "active" }] };
-  let searched = null;
-  const cb = { findCustomersByEmail: async (e) => custs[e] || [], liveSubscriptions: async (ids) => ids.flatMap((i) => live[i] || []) };
-  const hs = { call: async (p, body) => { searched = body.filterGroups[0].filters[0]; return { results: ["info@babyem.co.uk", "Emma@babyem.co.uk", "hannah@babyem.co.uk", "tech@babyem.co.uk"].map((e, i) => ({ id: String(i), properties: { email: e, firstname: i === 1 ? "Emma" : "", lastname: i === 1 ? "Dewey" : "" } })) }; } };
-  const r = await sf.payingAccountOnDomain("info@babyem.co.uk", { cb, hs, own: custs["info@babyem.co.uk"] });
-  assert.deepStrictEqual(searched, { propertyName: "hs_email_domain", operator: "EQ", value: "babyem.co.uk" });
-  assert.equal(r.domain, "babyem.co.uk");
-  assert.equal(r.checked, 3);
-  assert.deepStrictEqual(r.found.map((x) => [x.email, x.name, x.customers.map((c) => c.id)]), [["emma@babyem.co.uk", "Emma Dewey", ["live1", "c2"]]]);
-  // A sender with a live plan of their own, or writing from Gmail, is left alone: no domain search.
-  searched = null;
-  assert.equal(await sf.payingAccountOnDomain("info@babyem.co.uk", { cb, hs, own: [{ id: "live1" }] }), null);
-  assert.equal(await sf.payingAccountOnDomain("someone@gmail.com", { cb, hs, own: [] }), null);
-  assert.equal(searched, null);
-});
-
 function babyem(seen) {
   const hubspot = fakeHubspot({
     fetchTicket: async (id) => ({ id, subject: "Support Form - Ticket from Marina", stageName: "New", senderEmail: "info@babyem.co.uk", senderName: "Marina", body: "", createdAt: "2026-12-07T13:46:04Z" }),
@@ -1296,9 +1279,9 @@ function babyem(seen) {
 
 test("gatherFacts: the paying account on the sender's domain is read, the sender stays the customer, and a person confirms the link", async () => {
   const seen = {};
-  const payer = async (email, own) => { seen.payer = [email, own.map((c) => c.id)]; return { domain: "babyem.co.uk", checked: 7, found: [{ email: "emma@babyem.co.uk", name: "Emma Dewey", customers: [{ id: "c1" }] }] }; };
-  const f = await sf.gatherFacts({ ticketId: "52375596143", ...babyem(seen), payer });
-  assert.deepStrictEqual(seen.payer, ["info@babyem.co.uk", ["old"]]);
+  const payer = async (email, own, cb, ctx) => { seen.payer = [email, own.map((c) => c.id), ctx.senderName, ctx.correspondence.length, ctx.dossier]; return { domain: "babyem.co.uk", checked: 7, tier: "domain", found: [{ email: "emma@babyem.co.uk", name: "Emma Dewey", how: "another address on babyem.co.uk", customers: [{ id: "c1" }] }] }; };
+  const f = await sf.gatherFacts({ ticketId: "52375596143", ...babyem(seen), payer, dossier: "DA notes" });
+  assert.deepStrictEqual(seen.payer, ["info@babyem.co.uk", ["old"], "Marina Kovač", 1, "DA notes"]);
   // The sender is still the customer: name, email, HubSpot contact.
   assert.equal(f.email, "info@babyem.co.uk");
   assert.equal(f.name, "Marina Kovač");
@@ -1310,13 +1293,13 @@ test("gatherFacts: the paying account on the sender's domain is read, the sender
   assert.deepStrictEqual(seen.mio, ["emma@babyem.co.uk"]);
   assert.equal(seen.usage.email, "emma@babyem.co.uk");
   assert.deepStrictEqual(seen.usage.chargebeeIds, ["c1"]);
-  assert.deepStrictEqual(f.payer, { email: "emma@babyem.co.uk", name: "Emma Dewey", domain: "babyem.co.uk", sender: "info@babyem.co.uk" });
+  assert.deepStrictEqual(f.payer, { email: "emma@babyem.co.uk", name: "Emma Dewey", how: "another address on babyem.co.uk", sender: "info@babyem.co.uk" });
   assert.equal(f.needsConfirm, true);
   assert.equal(f.verification[0], "Account: info@babyem.co.uk wrote in, but its own Chargebee account has no live plan. The live plan shown is on emma@babyem.co.uk, another address on babyem.co.uk. Confirm info@babyem.co.uk writes for that account before posting.");
-  assert.match(f.sources.join(" | "), /Paying account: emma@babyem\.co\.uk, the one live Chargebee plan among 7 other HubSpot contacts on babyem\.co\.uk/);
+  assert.match(f.sources.join(" | "), /Paying account: emma@babyem\.co\.uk, another address on babyem\.co\.uk; 7 addresses checked/);
   // The card names it under the sender; the model is told whose billing it is; the preview's check keeps the address.
   const card = texts(sd.summaryBlocks({ facts: f, draft: { issue: "renewal questions" } }));
-  assert.ok(card.some((x) => x.includes("info@babyem.co.uk") && x.includes("💳 Billing shown is emma@babyem.co.uk, Emma Dewey: same company domain, the sender's own account has no live plan")));
+  assert.ok(card.some((x) => x.includes("info@babyem.co.uk") && x.includes("💳 Billing shown is emma@babyem.co.uk, Emma Dewey: another address on babyem.co.uk; the sender's own account has no live plan")));
   assert.match(sd.narrativePrompt({ facts: f }), /PAYING ACCOUNT: emma@babyem\.co\.uk\. BILLING FACTS and Usage are this account's/);
   const pv = texts(sd.previewReply({ draftId: "d", esc: { id: null, test: true, facts: f, draft: { issue: "renewal questions" }, initiator: "U1", status: "pending_review", created_at: Date.now() }, where: "x" }).blocks);
   assert.ok(pv.some((x) => /The live plan shown is on emma@babyem\.co\.uk/.test(x)));
@@ -1324,20 +1307,141 @@ test("gatherFacts: the paying account on the sender's domain is read, the sender
 
 test("gatherFacts: several live plans on the domain, or a failed domain lookup, keep the sender's billing; the first is flagged", async () => {
   let seen = {};
-  const two = async () => ({ domain: "babyem.co.uk", checked: 7, found: [{ email: "emma@babyem.co.uk", customers: [{ id: "c1" }] }, { email: "tech@babyem.co.uk", customers: [{ id: "c9" }] }] });
+  const two = async () => ({ domain: "babyem.co.uk", checked: 7, tier: "domain", found: [{ email: "emma@babyem.co.uk", how: "another address on babyem.co.uk", customers: [{ id: "c1" }] }, { email: "tech@babyem.co.uk", how: "another address on babyem.co.uk", customers: [{ id: "c9" }] }] });
   const f = await sf.gatherFacts({ ticketId: "1", ...babyem(seen), payer: two });
   assert.equal(f.payer, undefined);
   assert.deepStrictEqual(seen.snapshot, ["old"]);
   assert.equal(seen.assess, "info@babyem.co.uk");
   assert.equal(f.needsConfirm, true);
-  assert.equal(f.verification[0], "Account: info@babyem.co.uk wrote in, but its own Chargebee account has no live plan. Live plans on babyem.co.uk are on emma@babyem.co.uk, tech@babyem.co.uk. Confirm which account this is about; the billing shown is info@babyem.co.uk's own.");
+  assert.equal(f.verification[0], "Account: info@babyem.co.uk wrote in, but its own Chargebee account has no live plan. Live plans for this request are on emma@babyem.co.uk, another address on babyem.co.uk; tech@babyem.co.uk, another address on babyem.co.uk. Confirm which account this is about; the billing shown is info@babyem.co.uk's own.");
   seen = {};
   const g = await sf.gatherFacts({ ticketId: "1", ...babyem(seen), payer: async () => { throw new Error("HubSpot 429"); } });
   assert.equal(g.payer, undefined);
   assert.deepStrictEqual(seen.snapshot, ["old"]);
-  assert.ok(g.warnings.includes("Company-domain account lookup unavailable (HubSpot 429)"));
+  assert.ok(g.warnings.includes("Account lookup unavailable (HubSpot 429)"));
   // No match on the domain: nothing changes, nothing is flagged for it.
   seen = {};
   const h = await sf.gatherFacts({ ticketId: "1", ...babyem(seen), payer: async () => null });
   assert.ok(!h.verification.some((v) => /^Account: /.test(v)));
+});
+
+test("gatherFacts: nothing points to another account and the sender paid nothing lately: a person checks (an assistant or VA?)", async () => {
+  // A lapsed Chargebee account, last paid well over a year before the ticket.
+  let seen = {};
+  const none = async () => ({ domain: null, checked: 2, tier: null, found: [] });
+  const later = () => Date.parse("2028-06-01T12:00:00Z");
+  const f = await sf.gatherFacts({ ticketId: "1", ...babyem(seen), payer: none, now: later });
+  assert.equal(f.needsConfirm, true);
+  assert.equal(f.verification.slice(-1)[0], "Account: info@babyem.co.uk has no live plan, and nothing has been billed to it since Nov 4, 2026, and nothing in the ticket points to the account they write for. Confirm it's their own account; if they write for someone else, an assistant or VA, mention me with the owner's email or hub address to escalate again.");
+  // No Chargebee account at all (a VA on Gmail, say).
+  seen = {};
+  const b = babyem(seen);
+  const g = await sf.gatherFacts({ ticketId: "1", ...b, cb: { ...b.cb, findCustomersByEmail: async () => [] }, payer: none });
+  assert.match(g.verification.slice(-1)[0], /^Account: info@babyem\.co\.uk has no membership\.io plan, and nothing in the ticket points to the account they write for\. Confirm/);
+  // Paid recently (a former customer asking about their own last charge): no flag.
+  seen = {};
+  const h = await sf.gatherFacts({ ticketId: "1", ...babyem(seen), payer: none, now: () => Date.parse("2026-12-08T12:00:00Z") });
+  assert.ok(!h.verification.some((v) => /^Account: /.test(v)));
+});
+
+// ---- successAccount: an assistant, a VA or a colleague writing for the owner (Brandon, 2026-12-08: "Also consider those
+// who are VA's or team accounts. They may not share the same email address domain or they may not be a team member, or
+// administrator of a hub of the owner's.") ----
+const sa = require("./successAccount");
+const lk = require("./lookup");
+// A Chargebee, Nova and HubSpot world: who has a live plan, which hubs and teams exist.
+function world({ live = {}, customers = {}, teams = [], hubs = [], users = [], domain = [], extract = null } = {}) {
+  const calls = { nova: [], hs: 0, extract: [], fetch: [] };
+  const cb = {
+    findCustomersByEmail: async (e) => customers[e] || (live[e] ? [{ id: `cus_${e}` }] : []),
+    liveSubscriptions: async (ids) => ids.filter((i) => Object.keys(live).some((e) => live[e] && (customers[e] || [{ id: `cus_${e}` }]).some((c) => c.id === i))).map((i) => ({ id: `sub_${i}` })),
+    findCustomersByName: async () => [],
+  };
+  const res = (rows) => ({ resources: rows.map((r) => ({ id: { value: r.id }, fields: Object.entries(r.f).map(([attribute, value]) => ({ attribute, value })) })) });
+  const nova = async (path) => {
+    calls.nova.push(path);
+    const q = decodeURIComponent((path.match(/search=([^&]*)/) || [])[1] || "").toLowerCase();
+    if (path.startsWith("/nova-api/teams?")) return res(teams.filter((t) => t.f.name.toLowerCase().includes(q)));
+    if (path.startsWith("/nova-api/users?")) return res(users.filter((u) => u.f.name.toLowerCase().includes(q)));
+    if (path.startsWith("/nova-api/hubs?")) return res(hubs.filter((h) => `${h.f.title} ${h.f.domain || ""}`.toLowerCase().includes(q)));
+    const id = (path.match(/^\/nova-api\/hubs\/(\d+)$/) || [])[1];
+    const h = id && hubs.find((x) => String(x.id) === id);
+    return h ? { resource: { fields: Object.entries(h.f).map(([attribute, value]) => ({ attribute, value })) } } : { message: "not found" };
+  };
+  const hs = { call: async () => { calls.hs++; return { results: domain.map((e) => ({ properties: { email: e } })) }; } };
+  const fetchHub = async (host) => { calls.fetch.push(host); const h = hubs.find((x) => x.sub === host); return h ? h.id : null; };
+  const ex = extract ? async (prompt) => { calls.extract.push(prompt); return extract; } : null;
+  return { calls, deps: { cb, nova, hs, fetchHub, extract: ex } };
+}
+const msg = (text) => [{ who: "customer", text }];
+
+test("successAccount: clues are emails and hub addresses, never ours, the sender's or a common site", () => {
+  const t = sa.texts({ ticket: { subject: "Renewal" }, correspondence: [{ who: "customer", text: "hi" }, { who: "us", text: "help@membership.io" }], dossier: "DA saw jane@coach.com\n\nTHE AGENT ASKED: escalate, owner is Jane@Coach.com" });
+  assert.deepStrictEqual(t, { agent: "escalate, owner is Jane@Coach.com", customer: "Renewal\n\nhi", notes: "DA saw jane@coach.com\n\n" });
+  const c = sa.cluesIn("From va@gmail.com about jane@coach.com. (cc help@membership.io, noreply@stripe.com) Hub: https://coachjane.membership.io/login, app.membership.io, https://members.coachjane.com and https://www.youtube.com/x https://calendly.com/y", "va@gmail.com");
+  assert.deepStrictEqual(c, { emails: ["jane@coach.com"], mio: ["coachjane.membership.io"], custom: ["members.coachjane.com"] });
+  assert.equal(lk.hubIdOf(lk.hubHash(30051)), 30051);
+  assert.equal(lk.hubIdOf("notahash12"), null);
+});
+
+test("successAccount: a VA on Gmail names the owner's hub; it leads to the hub's owner and their live plan", async () => {
+  const w = world({ live: { "jane@coach.com": true }, hubs: [{ id: 4242, sub: "coachjane.membership.io", f: { title: "Coach Jane Academy", user: "Jane(jane@coach.com)", domain: "members.coachjane.com" } }] });
+  let r = await sa.payingAccount({ email: "va@gmail.com", own: [], correspondence: msg("I'm Jane's VA. Our hub is coachjane.membership.io, can we pause the renewal?") }, w.deps);
+  assert.deepStrictEqual(w.calls.fetch, ["coachjane.membership.io"]);
+  assert.deepStrictEqual(r.found.map((x) => [x.email, x.how]), [["jane@coach.com", "owner of the hub coachjane.membership.io, named in the customer's message"]]);
+  assert.equal(r.tier, "message");
+  assert.equal(w.calls.hs, 0, "Gmail: no company-domain search");
+  // A custom domain: Nova's hub domain, matched exactly.
+  r = await sa.payingAccount({ email: "va@gmail.com", own: [], correspondence: msg("Members log in at https://members.coachjane.com/login") }, w.deps);
+  assert.deepStrictEqual(r.found.map((x) => x.how), ["owner of the hub members.coachjane.com, named in the customer's message"]);
+});
+
+test("successAccount: a VA names the business or the owner; a small model reads the names, kept only if copied exactly", async () => {
+  const w = world({
+    live: { "jane@coach.com": true },
+    teams: [{ id: 7, f: { name: "Coach Jane Academy", "owner->email": "jane@coach.com" } }, { id: 8, f: { name: "Coach Jane Academy Old", "owner->email": "old@coach.com" } }],
+    extract: '{"businesses": ["Coach Jane Academy", "Made Up Ltd"], "people": ["Sam Writer"]}',
+  });
+  const r = await sa.payingAccount({ email: "sam@agency.co", own: [], correspondence: msg("Hi, Sam Writer here. I manage Coach Jane Academy's membership for Jane. When does the plan renew?"), senderName: "Sam Writer" }, w.deps);
+  assert.match(w.calls.extract[0], /the writer is Sam Writer, sam@agency\.co/);
+  assert.match(w.calls.extract[0], /MESSAGES:\nHi, Sam Writer here\./);
+  assert.ok(!w.calls.nova.some((p) => /Made%20Up/.test(p)), "a name not in the message is dropped");
+  assert.ok(!w.calls.nova.some((p) => /Sam%20Writer/.test(p)), "the writer's own name is dropped");
+  assert.deepStrictEqual(r.found.map((x) => [x.email, x.how]), [["jane@coach.com", 'owner of the team "Coach Jane Academy", named in the customer\'s message']]);
+  assert.equal(r.tier, "names");
+  assert.deepStrictEqual(sa.parseNames('{"businesses": ["coach jane academy"], "people": []}', "I work for Coach  Jane Academy", { senderName: null }), { businesses: ["coach jane academy"], people: [] });
+  assert.deepStrictEqual(sa.parseNames("no json", "x", {}), { businesses: [], people: [] });
+});
+
+test("successAccount: the agent's word beats the customer's domain; a sender who pays, or no clue, finds nothing", async () => {
+  const w = world({ live: { "jane@coach.com": true, "boss@babyem.co.uk": true }, domain: ["boss@babyem.co.uk"], extract: '{"businesses": [], "people": []}' });
+  let r = await sa.payingAccount({ email: "info@babyem.co.uk", own: [], correspondence: msg("Question about our renewal"), dossier: "notes\n\nTHE AGENT ASKED: escalate this, the account is jane@coach.com" }, w.deps);
+  assert.deepStrictEqual(r.found.map((x) => [x.email, x.how]), [["jane@coach.com", "named by the agent"]]);
+  assert.equal(w.calls.hs, 0, "the domain is never searched once the agent named the account");
+  // Without the agent's word, the domain finds the colleague.
+  r = await sa.payingAccount({ email: "info@babyem.co.uk", own: [], correspondence: msg("Question about our renewal") }, w.deps);
+  assert.deepStrictEqual(r.found.map((x) => [x.email, x.how]), [["boss@babyem.co.uk", "another address on babyem.co.uk"]]);
+  assert.equal(r.domain, "babyem.co.uk");
+  // The sender pays: nothing is looked up.
+  const before = w.calls.extract.length;
+  assert.equal(await sa.payingAccount({ email: "jane@coach.com", own: [{ id: "cus_jane@coach.com" }], correspondence: msg("x") }, w.deps), null);
+  assert.equal(w.calls.extract.length, before);
+  // Gmail, no clue anywhere: an empty answer (gatherFacts flags it for a person).
+  r = await sa.payingAccount({ email: "va@gmail.com", own: [], correspondence: msg("Can you tell me when we renew?") }, w.deps);
+  assert.deepStrictEqual([r.found, r.tier], [[], null]);
+  // Two accounts named: both come back, for a person to pick.
+  r = await sa.payingAccount({ email: "va@gmail.com", own: [], correspondence: msg("It's either jane@coach.com or boss@babyem.co.uk") }, w.deps);
+  assert.deepStrictEqual(r.found.map((x) => x.email).sort(), ["boss@babyem.co.uk", "jane@coach.com"]);
+});
+
+test("mention on an escalated ticket: the agent's ask rides along to Update, where it can name the owner's account", async () => {
+  const seen = {};
+  const r = threadFlowRig({ narrate: async (a) => { seen.dossier = a.dossier; return { issue: "renewal", request: "r", reason: "x", review_requested: "y" }; } });
+  try {
+    r.s.create({ id: "E7", draft_id: "d7", ticket_id: "T1", test: 1, initiator: "UAGENT", created_at: Date.now(), snapshot_at: Date.now(), facts: { ticket: {} }, draft: {} });
+    r.client.conversations.replies = async () => ({ messages: [{ ts: "9.2", bot_id: "BDA", text: "DA analysis" }] });
+    const value = JSON.stringify({ t: "T1", test: 1, e: "E7", card: null, source: { channel: "CTICKETS", ts: "9.1" }, n: "update it, the owner is jane@coach.com" });
+    await r.click("succ_dup_update", value, { ts: "9.5", thread_ts: "9.1" });
+    assert.equal(seen.dossier, "DA analysis\n\nTHE AGENT ASKED: update it, the owner is jane@coach.com");
+  } finally { r.done(); }
 });

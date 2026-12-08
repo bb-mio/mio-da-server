@@ -52,9 +52,12 @@ function makeDeps({ hubspot, log = () => {} } = {}) {
   return {
     hubspot, log,
     cb: require("./billingVault").hasChargebee() ? require("./chargebeeClient").createChargebeeClient() : null,
-    // The paying account on the sender's company domain when theirs has no live plan (successFacts.payingAccountOnDomain),
-    // read with the same Chargebee client as the rest of the facts (gatherFacts passes it).
-    payer: process.env.HUBSPOT_TOKEN ? (email, own, cb) => require("./successFacts").payingAccountOnDomain(email, { cb, hs: require("./clientValue").hsClient(), own }) : null,
+    // The paying account when the sender's own has no live plan: an assistant, a VA, another address at the company
+    // (successAccount.js). Read with the same Chargebee client as the rest of the facts (gatherFacts passes it).
+    payer: (email, own, cb, ctx) => require("./successAccount").payingAccount({ email, own, ...ctx }, {
+      cb, hs: process.env.HUBSPOT_TOKEN ? require("./clientValue").hsClient() : null, nova: require("./lookup").novaRo,
+      extract: require("./successAccount").defaultExtract, log,
+    }),
     assess: (email, o) => require("./clientValue").assess(email, o),
     // Membership.io Stripe (Creator Lab, workshops, V3), read through the billing vault; 30 s at most.
     mio: require("./billingVault").on() ? (emails) => { const ms = require("./mioStripe"); return ms.facts(emails, { detail: true, get: ms.makeGet({ deadline: Date.now() + 30000 }) }); } : null,
@@ -110,7 +113,7 @@ async function targetFor(client, esc) {
 // Gather the facts, write the narrative, keep the draft. `preview` is where its thread reply is, when it has one.
 async function prepare({ client, ticketId, test, user, card, source, mode, existing = null, newReason = "", dossier = null, preview = null, d }) {
   if (dossier == null && source && source.channel) dossier = (await fromThread(client, source.channel, source.ts)).dossier;
-  const f = await facts.gatherFacts({ ticketId, hubspot: d.hubspot, cb: d.cb, assess: d.assess, mio: d.mio, usage: d.usage, features: d.features, payer: d.payer, log: d.log });
+  const f = await facts.gatherFacts({ ticketId, hubspot: d.hubspot, cb: d.cb, assess: d.assess, mio: d.mio, usage: d.usage, features: d.features, payer: d.payer, dossier: dossier || "", log: d.log });
   const nd = await d.narrate({ facts: f, dossier: dossier || "", note: newReason });
   const draftId = crypto.randomUUID();
   store().saveDraft(draftId, { ticketId, test, user, card: card || null, source: source || null, mode, existingId: existing ? existing.id : null, newReason: newReason || null, facts: f, draft: nd, preview });
@@ -351,7 +354,8 @@ function register(app, { hubspot, log = () => {}, overrides = {} } = {}) {
       const m = dupOf(body);
       if (!m || !m.existing) { await tell(client, body, "I can't find that escalation any more. Click 🚨 Escalate to Success again."); return; }
       await replace(client, m.at, { text: `⏳ <@${body.user.id}> is refreshing the Success escalation. ${LOADING}` });
-      await threadPreview({ client, at: m.at, ticketId: m.t, test: !!m.test, user: body.user.id, card: m.card, source: m.source, mode: "update", existing: m.existing, d });
+      const dossier = m.n && m.source ? [(await fromThread(client, m.source.channel, m.source.ts)).dossier, `THE AGENT ASKED: ${m.n}`].filter(Boolean).join("\n\n") : null;
+      await threadPreview({ client, at: m.at, ticketId: m.t, test: !!m.test, user: body.user.id, card: m.card, source: m.source, mode: "update", existing: m.existing, dossier, d });
     } catch (e) { log(`succ_dup_update error: ${e.data ? JSON.stringify(e.data) : e.message}`); }
   });
   app.action("succ_dup_new", async ({ ack, body, client }) => {
@@ -530,14 +534,15 @@ async function fromMention({ client, channel, rootTs, user, ask = "", at, hubspo
   }
   const card = await cardOf(client, channel, rootTs);
   const existing = store().forTicket(ticketId, false);
+  const note = String(ask || "").trim();
   if (existing) {
-    const value = JSON.stringify({ t: String(ticketId), test: 0, e: existing.id, card, source });
+    // The agent's ask rides along to Update: it may name the account (an assistant or VA writing for an owner).
+    const value = JSON.stringify({ t: String(ticketId), test: 0, e: existing.id, card, source, ...(note ? { n: note.slice(0, 600) } : {}) });
     await replace(client, at, draft.duplicateReply({ existing, value }));
     return true;
   }
   log(`success escalation asked by mention from ${user} on ${rootTs} (ticket ${ticketId})`);
   await replace(client, at, { text: `⏳ <@${user}> is escalating this to Success. ${LOADING}` });
-  const note = String(ask || "").trim();
   await threadPreview({ client, at, ticketId, test: false, user, card, source, mode: "new", dossier: [dossier, note ? `THE AGENT ASKED: ${note.slice(0, 600)}` : ""].filter(Boolean).join("\n\n"), d });
   return true;
 }
