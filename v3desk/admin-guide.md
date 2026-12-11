@@ -8,12 +8,12 @@ Sequence delivery was held in prod but is live again (admin-map 11-13): Activate
 Hub Settings became one page with no separate `settings/…` sub-pages after this build (admin-map 11-24) [MIO-6952].
 
 ## Dashboard (`/`)
-- **What's here:** greeting, **Connect an AI assistant** card, then **Your hubs** with a **List**/**Cards** switch and **New hub**. A team with no hubs sees **Start your first hub** instead.
+- **What's here:** greeting, a **Mio** box with a line showing when Mio is working, **Connect an AI assistant** card, then **Your hubs** with a **List**/**Cards** switch and **New hub**, and a teams card. A team with no hubs sees **Start your first hub** instead [PL 1.82.0, #1592].
 - **Create a hub:** Dashboard → **New hub** → **Hub name** (the slug fills in) → **Create hub**. The new hub opens on its Home.
 - **Start the first hub from a template:** with no hubs yet, Dashboard → **Start your first hub** → **Blank hub** or a template card (only templates the backend offers) → name it → **Create hub**.
 - **Open a hub's admin:** Dashboard → **Your hubs** → click the hub card, or the **Hubs** row at the top of the rail → pick the hub. There is no All hubs page; **See all hubs** goes back to the Dashboard.
 - **Open a hub as members see it:** Dashboard → the eye button on a hub card (**Open as members see it**) opens the live hub in a new tab, signed in as you.
-- **See every alert:** rail → **Notifications** (failed payments, reports and domain problems). The Dashboard's **Needs you** and **Team** sections were removed [MIO-6675, PL 1.42.1].
+- **See every alert:** rail → **Notifications** (failed payments, reports and domain problems). The Dashboard's **Needs you** section was removed [MIO-6675, PL 1.42.1]; a teams card returned to the Dashboard in admin v1.82.0 [#1592].
 - **Connect Claude, ChatGPT or Grok:** Dashboard → **Connect an AI assistant** → pick the assistant tab → **Copy URL** (or **Copy command** / **Copy message**) → follow its steps, then sign in and approve the consent screen.
 - **Switch team:** rail → **Account** (your avatar) → the team switcher → pick the team. Hubs, Library and Contacts belong to the active team.
 - **Search everything:** rail → **Search**, or **⌘K** anywhere in the admin, is meant to open the Spotlight search panel. MIO-6799 shipped (Done, 2026-11-08); check admin-map to confirm it's live.
@@ -91,7 +91,7 @@ Hub Settings became one page with no separate `settings/…` sub-pages after thi
 
 ## Account → Team (`/account/team`)
 - **What's here:** tabs **People** (teammates, and **Invites** for the owner) and **Team settings**. These are people who run the account, not hub members.
-- **Invite a teammate:** **Team** → **Invite** → **Email**, **Role** (**Admin** or **Member**) → **Send invite** (owner only). A hub must exist first; invites are emailed from one.
+- **Invite a teammate:** **Team** → **Invite** → **Email**, **Role** (**Admin**, **Member** or a custom role) → **Send invite** (owner only). A hub must exist first; invites are emailed from one, and the invite page names the custom role it grants [PL 1.71.0, #1354, #1409].
 - **Resend or revoke an invite:** **People** → **Invites** → row **•••** → **Resend invite** or **Revoke invite** (owner only).
 - **Change a teammate's role:** **People** → the role picker on their row (owner only).
 - **Remove a teammate:** row **•••** → **Remove from team**; they lose access to the team's hubs right away (owner only).
@@ -125,8 +125,8 @@ Hub Settings became one page with no separate `settings/…` sub-pages after thi
 - **OAuth clients:** **Advanced** → **OAuth clients** → **New OAuth client** → **Name**, **Redirect URL** → **Create client** → copy the **Client ID** and **Client secret**.
 
 ## Account → Billing (`/account/billing`)
-- **What's here:** a placeholder that says "Billing isn't in the API yet". No plan, seats, invoices or payment method are shown.
-- **The creator's Membership.io plan:** not visible in the admin; it lives with the billing provider.
+- **What's here:** a real Billing page since admin v1.67.0, with a checkout card; it replaced the old "Billing isn't in the API yet" placeholder. Exactly what plan, seat and invoice detail it shows isn't documented yet [PL 1.67.0, #1269].
+- **The creator's Membership.io plan:** previously not shown in the admin at all; check the new Billing page's checkout card (#1269) before saying it's invisible.
 - **Hub revenue:** not here; see each hub's **Payments**.
 
 ## Preview (`/hubs/{hubId}/preview`)
@@ -165,8 +165,9 @@ Hub Settings became one page with no separate `settings/…` sub-pages after thi
 - **Create a page:** Pages → **New page** → name it (the address is filled in from the name).
 - **Edit a page's content:** Pages → the row's **Edit page** opens the hub editor signed in; also **Preview** → **Customize**, or `?edit=1` on the hub page. Needs the team owner or a team admin with a confirmed email.
 - **Publish:** row **•••** → **Publish**. **Drafts** lists pages with **Unpublished changes**; **Discard draft** throws the changes away.
-- **Preview before publishing:** row **•••** → **Open in Preview**; it also works for a page that has never been published.
+- **Preview before publishing:** row **•••** → **Open in Preview** opens the latest draft, even on an already-published page with unpublished edits, or one that's never been published [PL 1.40.0, PL 1.83.0, #1616].
 - **Who can see a page:** row **•••** → **Settings** → **Visible to** → **Everyone**, **Members**, **Segment** (pick one or more saved segments) or **Nobody yet**. A Segment page can't be the homepage.
+- **Turn off sign-up from Pages:** Pages → the **Sign Up** row → **Hidden** turns sign-up off too, the same as Settings → Sign-up → **Registration** off [PL 1.71.0, #1304].
 - **Homepage:** row **•••** → **Set as Homepage** (publish the page first).
 - **Address and search:** row **•••** → **Settings** → **Address**, **Search title**, **Search description**; **Parent page** sets where Back goes.
 - **Copy, rename, delete:** row **•••** → **Duplicate**, **Rename**, **Delete page**. Deleted pages wait 30 days in **Recently deleted** → **Restore**.
@@ -199,6 +200,7 @@ Hub Settings became one page with no separate `settings/…` sub-pages after thi
 ## Events (`/hubs/{hubId}/events`)
 - **What's here:** tabs **Upcoming**, **Past**, **Cancelled**, a **Timeline**/**Calendar** switch, **Filters** and **New event**.
 - **Create an event:** Events → **New event** → name, **Date**, **Time**, **Time zone**, **Location** (**Online** link or **In person** place) → **Create event**.
+- **Event cover:** event → **Cover image** → **Upload** or pick one from the **Library** [PL 1.75.0, #1513].
 - **Who can see it:** event → **Who can attend?** → **Who can see it** → **Everyone in the hub** or **One segment**.
 - **Announce it:** event → **Announce to members** → **Announce as a broadcast**.
 - **Seats and guests:** event → **Seat limit**, **Show who is going**, **Tag people who RSVP**; the **Going** list shows answers.
@@ -221,7 +223,7 @@ Hub Settings became one page with no separate `settings/…` sub-pages after thi
 - **What's here:** the list with a **Status** filter and **New automation**; an automation opens on **Builder**, plus **People** (member automations) or **Runs** (file automations), **Test with a contact** and **Pause** / **Turn on**.
 - **Create one:** Automations → **New automation** (empty list: **Welcome new members**, **Tag buyers** or **Start from scratch**) → **Choose what starts it** → **Add a step**.
 - **Triggers:** joining, payments, lessons and achievements, community and events, logins and searches, a form is submitted, or files (**A file lands in a folder**, **A file is tagged**).
-- **Steps:** **Send email**, **Wait**, **If / else**, **Add tag**, **Remove tag**, **Send to webhook**, **Notify the team**, **Stop**; file automations add **Add to playlist**, **Remove from playlist**, **Publish to hub**, **Set privacy**.
+- **Steps:** **Send email** (right away or **on a date**), **Wait** (a duration or **until a date**), **If / else**, **Add tag**, **Remove tag**, **Send to webhook**, **Notify the team**, **Stop**; file automations add **Add to playlist**, **Remove from playlist**, **Publish to hub**, **Set privacy** [PL 1.78.0, #1553].
 - **Sequence step:** **Start sequence** can be added now that sequence delivery is live again [MIO-5018].
 - **Test it:** open it → **Test with a contact** → pick a contact → **Run test** (a dry run; nothing is sent).
 - **Turn it on:** open it → **Turn on** publishes the saved draft and starts it. **Pause** stops new people starting; people already in it finish.
@@ -266,7 +268,7 @@ Hub Settings became one page with no separate `settings/…` sub-pages after thi
 ## Settings → Sign-up (`/hubs/{hubId}/settings`)
 - **What's here:** **Registration** (free self sign-up) and **Social sign-in** (shown only when the hub has sign-in providers).
 - **Free sign-up on or off:** **Settings** → **Sign-up** → **Registration**. Off makes joining invite-only, or purchase-only when the hub sells access.
-- **Remove the Sign Up link from the login page:** **Settings** → **Sign-up** → **Registration** off; the Sign Up page and its link drop out. There is no separate login-page toggle.
+- **Remove the Sign Up link from the login page:** **Settings** → **Sign-up** → **Registration** off, or Pages → the **Sign Up** row → **Hidden**; either drops the Sign Up page and its link [PL 1.71.0, #1304].
 - **Private hubs:** sign-up applies only once the hub is public; switch that in **Basics** → **Visibility**.
 - **Social sign-in:** **Sign-up** → **Social sign-in** → turn each provider on or off.
 
@@ -311,6 +313,5 @@ Hub Settings became one page with no separate `settings/…` sub-pages after thi
 - **Notifications → Preferences:** hidden; no API.
 - **Ask:** a rail item with no page of its own yet; off in prod.
 - **Account → Text Mio:** only shown when the deployment sets `VITE_TEXT_AGENT_URL`; not verified for any prod team.
-- **Account → Billing details:** placeholder only ("Billing isn't in the API yet").
 - **Content pieces mode (featured files):** only on hubs where the backend sets `content_pieces_enabled`; not verified for any prod hub.
 - **No admin control at all:** webhook event picking and test sends, disconnecting Stripe, warning or banning members.

@@ -183,7 +183,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 |---|---|---|---|---|
 | Team accounts | Team accounts (1, 5 or 10 by plan) | moved | Account → Team; invite teammates by email | MIO-4629 |
 | Team admin access | Team account roles | partial | Team admins can open the hub, edit pages and customize; money, credentials and access changes stay owner-only, with refusal messages naming the reason | MIO-4575, MIO-6074 |
-| Creator plan billing | Chargebee plan (Start, Grow, Scale) | missing | Account → Billing is a placeholder ("Billing isn't in the API yet"); no plan is shown | [admin-guide] |
+| Creator plan billing | Chargebee plan (Start, Grow, Scale) | partial | Account → Billing now has a real page with a checkout card since admin v1.67.0; full plan, seat and invoice detail isn't confirmed yet | PL 1.67.0 |
 | Multiple hubs | Hubs list (1, 3 or 10 by plan) | moved | Dashboard lists the hubs; there is no All hubs page | MIO-5459 |
 | Hub preview as owner | Hub Preview | same | Hub → Preview; **Open hub**, **Open in Preview** and **Open as members see it** sign the owner into the hub | MIO-4344 |
 | Creator sign-up | Self-serve sign-up at app.membership.io | moved | Public sign-up on app.member.dev is closed; creators get accounts from us | MIO-5684 |

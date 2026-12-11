@@ -27,7 +27,7 @@ Sources are written in brackets:
   - Profile & security
   - Payment accounts: the Stripe account every hub pays into
   - Developer tools: API keys, webhook endpoints, external login, verified domains, OAuth clients
-  - Billing: a placeholder ("Billing isn't in the API yet"); no plan, seats or invoices are shown [PL 68cc8162f]
+  - Billing: a real Billing page now exists, with a checkout card, not just the old placeholder; what plan, seat and invoice detail it shows isn't confirmed yet [PL 1.67.0, #1269]
   - Text the agent: chat with the agent by text message from your phone, shown only when the deployment sets `VITE_TEXT_AGENT_URL` (not verified for any prod team) [admin-map 11-11]
   - [code 10-27]
 - **Hub Settings is now one page** (`/hubs/{hubId}/settings`), not separate sub-pages: since MIO-6952, Basics, Sign-up, Domain, Email, Policies, Tracking & footer and Delete hub all sit as sections on that one page instead of their own `settings/…` routes [MIO-6952]. `docs/guides/admin-hub-settings.md` still describes these as separate screens, so it no longer matches prod.
