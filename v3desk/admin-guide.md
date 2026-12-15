@@ -84,7 +84,7 @@ Hub Settings became one page with no separate `settings/…` sub-pages after thi
 ## Account (`/account`)
 - **What's here:** the rail's **Account** row (your avatar) opens the account menu: team switcher, **Theme**, **Settings**, **API keys**, **What's New?**, **Getting started**, **Help** → **Docs**, **Sign Out**.
 - **Open Account:** account menu → **Settings**. It lands on **Profile & security**.
-- **Account sections:** **Team**, **Profile & security**, **Payment accounts**, **Developer tools**, **Billing**, and **Text Mio** when the deployment turns it on (a left column on desktop, pill tabs on a phone).
+- **Account sections:** **Team**, **Profile & security**, **Payment accounts**, **Developer tools**, **Billing**, **Referrals**, and **Text Mio** when the deployment turns it on (a left column on desktop, pill tabs on a phone).
 - **Switch team:** account menu → the team switcher (**Teams**) → pick a team.
 - **Light or dark admin:** account menu → **Theme** → **Light**, **Dark** or **System**.
 - **Sign out:** account menu → **Sign Out**.
