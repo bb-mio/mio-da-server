@@ -607,3 +607,199 @@ test("buildAdminMap builds from the files at 9697bf821", async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// mio-platform 654baa83f (MIO-9639, 2026-12-14, "Referrals tab and /register?code= sign-up"): the one
+// `section.id !== 'text-agent'` filter became a chain of && clauses, one gate per section, and the new
+// Referrals section waits on isReferralsEnabled() (platformSubFlags.referrals) instead of an env value.
+// The refresh failed on 9b581caf2 with "but I can't read which sections its filter drops".
+// This is src/features/account/account-sections.ts at that commit.
+const ACCOUNT_REFERRALS = `import type { PlatformIconName } from '@/components/ui/icon'
+import { isReferralsEnabled } from '@/app/areas'
+import { env } from '@/lib/env'
+import { defaultT, type TFunction } from '@/lib/i18n'
+
+export type AccountSectionId =
+  | 'team'
+  | 'referrals'
+  | 'profile'
+  | 'payments'
+  | 'text-agent'
+  | 'developer'
+  | 'billing'
+
+export type AccountSectionPath =
+  | '/account/team'
+  | '/account/referrals'
+  | '/account/profile'
+  | '/account/payments'
+  | '/account/text-agent'
+  | '/account/developer'
+  | '/account/billing'
+
+export interface AccountSection {
+  id: AccountSectionId
+  label: string
+  icon: PlatformIconName
+  to: AccountSectionPath
+  title: string
+  sub: string
+}
+
+export function accountAreaSub(t: TFunction = defaultT): string {
+  return t('account.sections.areaSub')
+}
+
+export function isTextAgentEnabled(): boolean {
+  return !!env.VITE_TEXT_AGENT_URL
+}
+
+export function accountSectionsFor(
+  textAgentUrl: string | undefined,
+  t: TFunction = defaultT
+): readonly AccountSection[] {
+  const sections: readonly AccountSection[] = [
+    {
+      id: 'team',
+      label: t('account.sections.team'),
+      icon: 'user-multiple',
+      to: '/account/team',
+      title: t('account.sections.team'),
+      sub: t('account.sections.teamSub'),
+    },
+    {
+      id: 'referrals',
+      label: t('account.sections.referrals'),
+      icon: 'link',
+      to: '/account/referrals',
+      title: t('account.sections.referrals'),
+      sub: t('account.sections.referralsSub'),
+    },
+    {
+      id: 'profile',
+      label: t('account.sections.profile'),
+      icon: 'user-circle',
+      to: '/account/profile',
+      title: t('account.sections.profile'),
+      sub: t('account.sections.profileSub'),
+    },
+    {
+      id: 'payments',
+      label: t('account.sections.payments'),
+      icon: 'money',
+      to: '/account/payments',
+      title: t('account.sections.payments'),
+      sub: t('account.sections.paymentsSub'),
+    },
+    {
+      id: 'text-agent',
+      label: t('account.textAgent.title'),
+      icon: 'chat',
+      to: '/account/text-agent',
+      title: t('account.textAgent.title'),
+      sub: t('account.sections.textAgentSub'),
+    },
+    {
+      id: 'developer',
+      label: t('account.sections.developer'),
+      icon: 'code',
+      to: '/account/developer',
+      title: t('account.sections.developer'),
+      sub: t('account.sections.developerSub'),
+    },
+    {
+      id: 'billing',
+      label: t('account.sections.billing'),
+      icon: 'credit-card-single',
+      to: '/account/billing',
+      title: t('account.sections.billing'),
+      sub: t('account.sections.billingSub'),
+    },
+  ]
+  return sections.filter(
+    (section) =>
+      (Boolean(textAgentUrl) || section.id !== 'text-agent') &&
+      (section.id !== 'referrals' || isReferralsEnabled())
+  )
+}
+
+export const ACCOUNT_SECTIONS: readonly AccountSection[] = accountSectionsFor(
+  env.VITE_TEXT_AGENT_URL
+)
+
+export function accountSectionById(id: AccountSectionId, t: TFunction = defaultT): AccountSection {
+  const sections = accountSectionsFor('enabled', t)
+  const section = sections.find((candidate) => candidate.id === id)
+  if (section) return section
+  const fallback = sections[0]
+  if (fallback) return fallback
+  throw new Error('Account sections must include at least one section')
+}
+`;
+// src/lib/i18n/messages/en.json at 9b581caf2 (the two new keys; the rest are unchanged in EN)
+const EN_REFERRALS = {
+  ...EN,
+  "account.sections.referrals": "Referrals",
+  "account.sections.referralsSub": "Invite creators to open their own Membership.io account",
+};
+// src/app/areas.ts at 9b581caf2 gained platformSubFlags.referrals and isReferralsEnabled().
+const AREAS_REFERRALS = AREAS_I18N.replace("  accountV2: true,", "  accountV2: true,\n  referrals: true,");
+const PROD_FLAGS = { accountV2: true, referrals: true, libraryV2: true, memberBilling: false, settingsV2: true, contentRuns: true };
+
+test("one filter with a gate per section: env-gated and flag-gated sections both read (MIO-9639)", () => {
+  const acc = am.parseAccount(ACCOUNT_REFERRALS, EN_REFERRALS, PROD_FLAGS);
+  assert.deepStrictEqual(acc.map((x) => [x.label, x.to, x.onlyIf || x.flag || null]), [
+    ["Team", "/account/team", null],
+    ["Referrals", "/account/referrals", "referrals"],
+    ["Profile & security", "/account/profile", null],
+    ["Payment accounts", "/account/payments", null],
+    ["Text Mio", "/account/text-agent", "VITE_TEXT_AGENT_URL"],
+    ["Developer tools", "/account/developer", null],
+    ["Billing", "/account/billing", null],
+  ]);
+  assert.equal(acc[1].sub, "Invite creators to open their own Membership.io account");
+  assert.equal(acc[1].flagOn, true);
+  const md = am.renderAdminMap({ areas: am.parseAreas(AREAS_REFERRALS, EN_AREAS), account: acc, ...am.parseHubNav(HUBNAV_ONE_PAGE, EN_SHELL), sha: "9b581caf2", generatedAt: "2026-12-15T03:30:00Z" });
+  assert.match(md, /\| Account → Referrals \| `\/account\/referrals` \| Invite creators to open their own Membership\.io account \(behind the referrals flag, which is ON in prod\) \|/);
+  assert.match(md, /\| Account → Text Mio \| `\/account\/text-agent` \| Chat with Mio from your phone by text message \(shown only when the deployment sets VITE_TEXT_AGENT_URL\) \|/);
+  assert.ok(!/account\.sections\./.test(md)); // no message key reached the map
+});
+
+test("a section behind a flag that is off in prod says so, and an unreadable gate throws", () => {
+  const off = am.parseAccount(ACCOUNT_REFERRALS, EN_REFERRALS, { ...PROD_FLAGS, referrals: false });
+  assert.deepStrictEqual(off.find((x) => x.id === "referrals"), {
+    id: "referrals", label: "Referrals", to: "/account/referrals",
+    sub: "Invite creators to open their own Membership.io account", flag: "referrals", flagOn: false,
+  });
+  const md = am.renderAdminMap({ areas: am.parseAreas(AREAS_REFERRALS, EN_AREAS), account: off, ...am.parseHubNav(HUBNAV_ONE_PAGE, EN_SHELL), sha: "x", generatedAt: "t" });
+  assert.match(md, /\| Account → Referrals \| `\/account\/referrals` \| .*\(⛔ NOT in the prod admin: the referrals flag is off\) \|/);
+  // a flag nobody can tell me the prod value of, a condition that isn't a flag or the env value, and
+  // a gate for a section that isn't in the list: all loud
+  assert.throws(() => am.parseAccount(ACCOUNT_REFERRALS, EN_REFERRALS), /"referrals" shows only when isReferralsEnabled\(\), but I have no prod flag "referrals"/);
+  assert.throws(() => am.parseAccount(ACCOUNT_REFERRALS, EN_REFERRALS, { accountV2: true }), /no prod flag "referrals"/);
+  assert.throws(() => am.parseAccount(ACCOUNT_REFERRALS.replace("isReferralsEnabled()", "FLAGS.referrals"), EN_REFERRALS, PROD_FLAGS), /"referrals" shows only when FLAGS\.referrals, which I can't read/);
+  assert.throws(() => am.parseAccount(ACCOUNT_REFERRALS.replace("section.id !== 'referrals'", "section.id !== 'refer'"), EN_REFERRALS, PROD_FLAGS), /gates a section "refer" that isn't in ACCOUNT_SECTIONS/);
+  assert.throws(() => am.parseAccount(ACCOUNT_REFERRALS.replace("section.id !== 'referrals' || isReferralsEnabled()", "isReferralsEnabled()"), EN_REFERRALS, PROD_FLAGS), /I can't read which ACCOUNT_SECTIONS entry this filter keeps/);
+});
+
+test("buildAdminMap builds from the files at 9b581caf2", async () => {
+  const gh = async (p) => {
+    if (p.includes("/statuses")) return [{ state: "success" }];
+    if (p.includes("/deployments")) return [{ id: 7, sha: "9b581caf2ac0b1d3" }];
+    if (p.includes("areas.ts")) return AREAS_REFERRALS;
+    if (p.includes("account-sections.ts")) return ACCOUNT_REFERRALS;
+    if (p.includes("hub-nav-config.ts")) return HUBNAV_ONE_PAGE;
+    if (p.includes("messages/en.json")) return JSON.stringify({ ...EN_REFERRALS, ...EN_AREAS, ...EN_SHELL });
+    throw new Error("unexpected " + p);
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "v3am-"));
+  try {
+    const out = path.join(dir, "admin-map.md");
+    assert.deepStrictEqual(await am.buildAdminMap({ gh, outFile: out }), { sha: "9b581caf2", platform: 3, hub: 2 });
+    const md = fs.readFileSync(out, "utf8");
+    // areas.ts carries the prod value of the flag the account filter reads
+    assert.match(md, /\| Account → Referrals \| `\/account\/referrals` \| Invite creators to open their own Membership\.io account \(behind the referrals flag, which is ON in prod\) \|/);
+    assert.match(md, /"referrals": true/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

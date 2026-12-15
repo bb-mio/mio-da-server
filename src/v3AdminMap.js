@@ -85,6 +85,13 @@ function arrayInFunction(src, name, file) {
   return balanced(src, hit.index + hit[0].length - 1, "[", "]", file, name);
 }
 
+// The parameter list text of "function name(…)", or null when the file has no such function.
+function functionParams(src, name, file) {
+  const m = new RegExp(`function\\s+${name}\\s*\\(`).exec(src);
+  if (!m) return null;
+  return balanced(src, m.index + m[0].length - 1, "(", ")", file, name);
+}
+
 // Top-level comma-separated elements of an array body, trimmed, empties dropped.
 function elements(body) {
   const out = [];
@@ -99,6 +106,35 @@ function elements(body) {
   out.push(body.slice(from));
   return out.map((e) => e.trim()).filter(Boolean);
 }
+// Top-level operands of a boolean expression split on "&&" or "||", trimmed, empties dropped.
+function splitTop(expr, op) {
+  const out = [];
+  let depth = 0, from = 0;
+  for (let j = 0; j < expr.length; j++) {
+    const c = expr[j];
+    if (isQuote(c)) { j = skipString(expr, j) - 1; continue; }
+    if (c === "{" || c === "[" || c === "(") depth++;
+    else if (c === "}" || c === "]" || c === ")") depth--;
+    else if (!depth && expr.startsWith(op, j)) { out.push(expr.slice(from, j)); from = j + op.length; j += op.length - 1; }
+  }
+  out.push(expr.slice(from));
+  return out.map((e) => e.trim()).filter(Boolean);
+}
+// "(a || b)" → "a || b": drop parentheses that wrap the whole expression.
+function unwrap(expr) {
+  let v = String(expr).trim();
+  for (; v[0] === "("; v = v.slice(1, -1).trim()) {
+    let depth = 0, end = -1;
+    for (let j = 0; j < v.length && end < 0; j++) {
+      if (isQuote(v[j])) { j = skipString(v, j) - 1; continue; }
+      if (v[j] === "(") depth++;
+      else if (v[j] === ")" && --depth === 0) end = j;
+    }
+    if (end !== v.length - 1) break;
+  }
+  return v;
+}
+
 function objects(body, file, what) {
   return elements(body).map((e) => {
     if (e[0] !== "{") throw new Error(`admin map: ${file}: ${what} has a non-object element: ${e.slice(0, 40)}`);
@@ -195,17 +231,65 @@ function parseAreas(src, msgs = null) {
   };
 }
 
-function parseAccount(src, msgs = null) {
+// What one condition in a list filter means for the prod admin: the env value the deployment sets
+// (the gate function's own parameter, written x / !!x / Boolean(x)), or a sub-flag read as
+// is<Name>Enabled() / is…Enabled('id'), whose prod value comes from areas.ts. Anything else throws.
+function condGate(cond, { file, id, envParam, envVar, flags }) {
+  const bare = cond.replace(/^Boolean\s*\(([\s\S]*)\)$/, "$1").replace(/^!!/, "").trim();
+  if (envParam && bare === envParam) return { env: envVar };
+  const fn = cond.match(/^is([A-Za-z0-9_$]*)Enabled\(\s*(?:['"]([\w-]+)['"]\s*)?\)$/);
+  const name = fn && (fn[2] || (fn[1] && fn[1][0].toLowerCase() + fn[1].slice(1)));
+  if (name) {
+    if (!flags || typeof flags[name] !== "boolean") throw new Error(`admin map: ${file}: "${id}" shows only when ${cond}, but I have no prod flag "${name}" to read that from`);
+    return { flag: name, on: flags[name] };
+  }
+  throw new Error(`admin map: ${file}: "${id}" shows only when ${cond}, which I can't read`);
+}
+
+// Which ids a list drops and what each one waits for, from predicates written as
+//   .filter((x) => <clause> && <clause> …)      each clause: <cond> || x.id !== 'id'  (either order)
+// A clause with no condition (the old `.filter((x) => x.id !== 'id')`) waits on the env value the
+// list is called with. mio-platform 654baa83f (MIO-9639, 2026-12-14, "Referrals tab"): one filter
+// now carries a gate per section, so read every clause instead of one whole-filter shape. Predicates
+// that don't test <param>.id aren't id filters and are skipped; any id filter I can't read throws.
+function idGates(s, { file, what, envParam, envVar, flags }) {
+  const gates = {};
+  for (let m, re = /\.filter\s*\(/g; (m = re.exec(s)); ) {
+    const args = balanced(s, s.indexOf("(", m.index), "(", ")", file, `${what} filter`);
+    const arrow = args.match(/^\s*\(?\s*([A-Za-z_$][\w$]*)\s*(?::[^=]*)?\)?\s*=>\s*([\s\S]+)$/);
+    if (!arrow) continue;
+    const [, param, body] = arrow;
+    const idRe = new RegExp(`^${param}\\.id\\s*!==\\s*['"]([\\w.-]+)['"]$`);
+    if (!new RegExp(`\\b${param}\\.id\\b`).test(body)) continue;
+    for (const clause of splitTop(unwrap(body), "&&")) {
+      const parts = splitTop(unwrap(clause), "||").map(unwrap);
+      const dropped = parts.filter((p) => idRe.test(p));
+      const conds = parts.filter((p) => !idRe.test(p));
+      const seen = clause.trim().replace(/\s+/g, " ").slice(0, 60);
+      if (dropped.length !== 1 || conds.length > 1) throw new Error(`admin map: ${file}: I can't read which ${what} entry this filter keeps: ${seen}`);
+      const id = idRe.exec(dropped[0])[1];
+      if (gates[id]) throw new Error(`admin map: ${file}: "${id}" is gated more than once and I can only report one condition: ${seen}`);
+      gates[id] = conds.length ? condGate(conds[0], { file, id, envParam, envVar, flags }) : { env: envVar };
+    }
+  }
+  return gates;
+}
+
+// flags: the prod sub-flags from areas.ts, for sections gated on one of them.
+function parseAccount(src, msgs = null, flags = null) {
   const f = FILES.account;
   const s = stripComments(src);
   // Since MIO-6394 (2026-11-10): ACCOUNT_SECTIONS = accountSectionsFor(env.X), and a section dropped
-  // by a .filter(… .id !== '…') shows only when X is set. The full list is ALL_ACCOUNT_SECTIONS
-  // (2026-11-10) or, since MIO-7873 (2026-11-20), an array built inside accountSectionsFor() itself.
+  // by a .filter(… .id !== '…') shows only when X is set (or, since MIO-9639, when a prod flag is on).
+  // The full list is ALL_ACCOUNT_SECTIONS (2026-11-10) or, since MIO-7873 (2026-11-20), an array built
+  // inside accountSectionsFor() itself, whose first parameter is the env value from the call above.
   const gate = s.match(/const\s+ACCOUNT_SECTIONS(?![\w$])[^=]*=\s*(\w+)\(\s*env\.(\w+)\s*\)/);
-  const onlyIf = {};
+  let gates = {};
   if (gate) {
-    for (const x of s.matchAll(/\.filter\(\s*\(?\s*(\w+)\s*\)?\s*=>\s*\1\.id\s*!==\s*['"]([\w-]+)['"]\s*\)/g)) onlyIf[x[2]] = gate[2];
-    if (!Object.keys(onlyIf).length) throw new Error(`admin map: ${f}: ACCOUNT_SECTIONS = ${gate[1]}(env.${gate[2]}) but I can't read which sections its filter drops`);
+    const params = functionParams(s, gate[1], f);
+    const first = params == null ? null : (elements(params)[0] || "").match(/^([A-Za-z_$][\w$]*)/);
+    gates = idGates(s, { file: f, what: "ACCOUNT_SECTIONS", envParam: first && first[1], envVar: gate[2], flags });
+    if (!Object.keys(gates).length) throw new Error(`admin map: ${f}: ACCOUNT_SECTIONS = ${gate[1]}(env.${gate[2]}) but I can't read which sections its filter drops`);
   }
   const body = !gate ? sliceAfter(s, "ACCOUNT_SECTIONS", "[", "]", f)
     : decl("ALL_ACCOUNT_SECTIONS").test(s) ? sliceAfter(s, "ALL_ACCOUNT_SECTIONS", "[", "]", f)
@@ -216,8 +300,14 @@ function parseAccount(src, msgs = null) {
     if (/^[A-Z][A-Z0-9_]*$/.test(e)) return `{${sliceAfter(s, e, "{", "}", f)}}`;
     throw new Error(`admin map: ${f}: ACCOUNT_SECTIONS has an element I cannot resolve: ${e.slice(0, 40)}`);
   });
-  const out = objs.map((o) => { const r = build(o, f, "account section", ["id", "label", "to", "sub"], [], ["sub"], msgs); return onlyIf[r.id] ? { ...r, onlyIf: onlyIf[r.id] } : r; });
+  const out = objs.map((o) => {
+    const r = build(o, f, "account section", ["id", "label", "to", "sub"], [], ["sub"], msgs);
+    const g = gates[r.id];
+    return !g ? r : g.env ? { ...r, onlyIf: g.env } : { ...r, flag: g.flag, flagOn: g.on };
+  });
   if (!out.length) throw new Error(`admin map: ${f}: no account sections parsed`);
+  // A gate for an id the list doesn't have means the filter isn't filtering the list I read.
+  for (const id of Object.keys(gates)) if (!out.some((r) => r.id === id)) throw new Error(`admin map: ${f}: the filter gates a section "${id}" that isn't in ACCOUNT_SECTIONS`);
   return out;
 }
 
@@ -259,7 +349,14 @@ function renderAdminMap({ areas, account, settingsPages, groups = null, sha, gen
     "", "## Account sections", "",
   ];
   if (areas.platformSubFlags.accountV2 === false) L.push("⛔ The sectioned Account area (accountV2) is OFF in prod; Account is one page.", "");
-  L.push("| Section | Path | What it's for |", "|---|---|---|", ...account.map((a) => `| Account → ${a.label} | \`${a.to}\` | ${a.sub || ""}${a.onlyIf ? ` (shown only when the deployment sets ${a.onlyIf})` : ""} |`));
+  // A section the source filters out unless something is true: an env value the deployment sets, or
+  // a prod sub-flag from areas.ts (MIO-9639, the Referrals tab behind platformSubFlags.referrals).
+  const gateNote = (a) =>
+    a.onlyIf ? ` (shown only when the deployment sets ${a.onlyIf})`
+    : !a.flag ? ""
+    : a.flagOn ? ` (behind the ${a.flag} flag, which is ON in prod)`
+    : ` (⛔ NOT in the prod admin: the ${a.flag} flag is off)`;
+  L.push("| Section | Path | What it's for |", "|---|---|---|", ...account.map((a) => `| Account → ${a.label} | \`${a.to}\` | ${a.sub || ""}${gateNote(a)} |`));
   // areas.ts stores the group as an id ('Hub'); its label lives in hub-nav-config.ts since #1117.
   const groupLabel = (g) => {
     if (!g || !groups) return g || "";
@@ -320,7 +417,9 @@ async function buildAdminMap({ gh, outFile, now = Date.now }) {
   if (!areas.platform.length || !areas.hub.length) throw new Error("admin map: no areas parsed");
   const short = sha.slice(0, 9);
   const nav = parseHubNav(navSrc, msgs);
-  fs.writeFileSync(outFile, renderAdminMap({ areas, account: parseAccount(accountSrc, msgs), ...nav, sha: short, generatedAt: new Date(now()).toISOString() }));
+  // The account sections can be gated on a prod sub-flag, which lives in areas.ts.
+  const account = parseAccount(accountSrc, msgs, { ...areas.platformSubFlags, ...areas.subFlags });
+  fs.writeFileSync(outFile, renderAdminMap({ areas, account, ...nav, sha: short, generatedAt: new Date(now()).toISOString() }));
   return { sha: short, platform: areas.platform.length, hub: areas.hub.length };
 }
 
