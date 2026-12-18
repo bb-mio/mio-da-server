@@ -46,7 +46,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | YouTube import | Connected apps → YouTube | unclear | No V3 source since the gap scan (10-08 called it planned) | [gap-scan] |
 | Wistia, OneDrive and Kit connections | Connected apps | missing | Gap scan 10-08: no V3 ticket for these | [gap-scan] |
 | AI Chat (Wisdom) and Copilot | Hub menu → AI Tools; Customize → Wisdom | partial | No general built-in member AI chat; a floating Wisdom chat bubble (legacy V2 chat) shipped for the Alliance account only; other members can connect their own AI app (Claude, ChatGPT) to their hub access, and manage connections from a Connected apps screen | MIO-6188, MIO-6090 |
-| AI Hub Builder | Create a hub with the AI Hub Builder | moved | Dashboard → Connect an AI assistant; build the hub from an AI app over MCP | MIO-5415 |
+| AI Hub Builder | Create a hub with the AI Hub Builder | moved | Home → Connect an AI assistant; build the hub from an AI app over MCP | MIO-5415 |
 
 ## Pages & design
 
@@ -184,7 +184,7 @@ Built 2026-10-27 from admin-map, releases, live/jira, v3-facts, known-gaps, migr
 | Team accounts | Team accounts (1, 5 or 10 by plan) | moved | Account → Team; invite teammates by email | MIO-4629 |
 | Team admin access | Team account roles | partial | Team admins can open the hub, edit pages and customize; money, credentials and access changes stay owner-only, with refusal messages naming the reason | MIO-4575, MIO-6074 |
 | Creator plan billing | Chargebee plan (Start, Grow, Scale) | partial | Account → Billing now has a real page with a checkout card since admin v1.67.0; full plan, seat and invoice detail isn't confirmed yet | PL 1.67.0 |
-| Multiple hubs | Hubs list (1, 3 or 10 by plan) | moved | Dashboard lists the hubs; there is no All hubs page | MIO-5459 |
+| Multiple hubs | Hubs list (1, 3 or 10 by plan) | moved | Home lists the hubs; there is no All hubs page | MIO-5459 |
 | Hub preview as owner | Hub Preview | same | Hub → Preview; **Open hub**, **Open in Preview** and **Open as members see it** sign the owner into the hub | MIO-4344 |
 | Creator sign-up | Self-serve sign-up at app.membership.io | moved | Public sign-up on app.member.dev is closed; creators get accounts from us | MIO-5684 |
 | Admin profile and password | Account settings | same | Account → Profile & security | [admin-map] |

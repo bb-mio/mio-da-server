@@ -16,7 +16,7 @@ Sources are written in brackets:
 ## 1. Where things are (and aren't) in the prod admin
 
 - **Milan's admin redesign shipped (MIO-5252, Live 2026-11-30).** It's meant to give every main screen a new look: dashboard, Apps, Pages, Content, Library, Automations, Contacts, Members, with a Cards/List switch and most edits opening in a side sheet. Check admin-map to confirm what's live before telling a customer [PL 1.33.0].
-- **Left rail:** Dashboard, Search, Library, Contacts, **Apps**, Notifications, Account. **Search** is meant to open a Spotlight search panel, with the same panel opening anywhere with **⌘K**. MIO-6799 shipped (Done, 2026-11-08); check admin-map to confirm it's live. **API keys is not in the rail:** it's Account → **Developer tools** (/api-keys redirects there). There is no "All hubs" page; the Dashboard is the landing page, and you open a hub from it [MIO-5459, PL 68cc8162f]
+- **Left rail:** Home, Search, Library, Contacts, **Apps**, Notifications, Account. The rail's top item was renamed from Dashboard to **Home** [admin-map 12-18]; it's a different screen from a hub's own Home page. **Search** is meant to open a Spotlight search panel, with the same panel opening anywhere with **⌘K**. MIO-6799 shipped (Done, 2026-11-08); check admin-map to confirm it's live. **API keys is not in the rail:** it's Account → **Developer tools** (/api-keys redirects there). There is no "All hubs" page; **Home** is the landing page, and you open a hub from it [MIO-5459, PL 68cc8162f]
 - **Inside a hub:**
   - Hub group: Preview, Home, Content, Pages, Members, Community, Events
   - Business group: Email, Automations, Payments, Analytics (reordered 10-27)

@@ -1,20 +1,21 @@
 # V3 admin guide (app.member.dev)
 
 Built from the production admin source (Searchie-Inc/mio-platform @ 82e19edae, Admin v1.43.0) on 2026-11-08.
-Bold text is the exact on-screen label; → separates clicks; `{hubId}` paths are inside a hub (Dashboard → a hub card).
+Bold text is the exact on-screen label; → separates clicks; `{hubId}` paths are inside a hub (Home → a hub card).
 If generated/admin-map.md or generated/releases.md is newer and disagrees with a line here, they win.
 "Owner only" marks controls only the team owner can use. Team admins can open the hub, edit pages and customize.
 Sequence delivery was held in prod but is live again (admin-map 11-13): Activate, Resume, Add someone and Enroll in sequence work normally [MIO-5018].
 Hub Settings became one page with no separate `settings/…` sub-pages after this build (admin-map 11-24) [MIO-6952].
+The rail's top-level landing screen was renamed from **Dashboard** to **Home** (`/`) [admin-map 12-18]; it's a different screen from a hub's own Home page below.
 
-## Dashboard (`/`)
+## Home (`/`)
 - **What's here:** greeting, a **Mio** box with a line showing when Mio is working, **Connect an AI assistant** card, then **Your hubs** with a **List**/**Cards** switch and **New hub**, and a teams card. A team with no hubs sees **Start your first hub** instead [PL 1.82.0, #1592].
-- **Create a hub:** Dashboard → **New hub** → **Hub name** (the slug fills in) → **Create hub**. The new hub opens on its Home.
-- **Start the first hub from a template:** with no hubs yet, Dashboard → **Start your first hub** → **Blank hub** or a template card (only templates the backend offers) → name it → **Create hub**.
-- **Open a hub's admin:** Dashboard → **Your hubs** → click the hub card, or the **Hubs** row at the top of the rail → pick the hub. There is no All hubs page; **See all hubs** goes back to the Dashboard.
-- **Open a hub as members see it:** Dashboard → the eye button on a hub card (**Open as members see it**) opens the live hub in a new tab, signed in as you.
-- **See every alert:** rail → **Notifications** (failed payments, reports and domain problems). The Dashboard's **Needs you** section was removed [MIO-6675, PL 1.42.1]; a teams card returned to the Dashboard in admin v1.82.0 [#1592].
-- **Connect Claude, ChatGPT or Grok:** Dashboard → **Connect an AI assistant** → pick the assistant tab → **Copy URL** (or **Copy command** / **Copy message**) → follow its steps, then sign in and approve the consent screen.
+- **Create a hub:** Home → **New hub** → **Hub name** (the slug fills in) → **Create hub**. The new hub opens on its Home.
+- **Start the first hub from a template:** with no hubs yet, Home → **Start your first hub** → **Blank hub** or a template card (only templates the backend offers) → name it → **Create hub**.
+- **Open a hub's admin:** Home → **Your hubs** → click the hub card, or the **Hubs** row at the top of the rail → pick the hub. There is no All hubs page; **See all hubs** goes back to **Home**.
+- **Open a hub as members see it:** Home → the eye button on a hub card (**Open as members see it**) opens the live hub in a new tab, signed in as you.
+- **See every alert:** rail → **Notifications** (failed payments, reports and domain problems). The Home page's **Needs you** section was removed [MIO-6675, PL 1.42.1]; a teams card returned to **Home** in admin v1.82.0 [#1592].
+- **Connect Claude, ChatGPT or Grok:** Home → **Connect an AI assistant** → pick the assistant tab → **Copy URL** (or **Copy command** / **Copy message**) → follow its steps, then sign in and approve the consent screen.
 - **Switch team:** rail → **Account** (your avatar) → the team switcher → pick the team. Hubs, Library and Contacts belong to the active team.
 - **Search everything:** rail → **Search**, or **⌘K** anywhere in the admin, is meant to open the Spotlight search panel. MIO-6799 shipped (Done, 2026-11-08); check admin-map to confirm it's live.
 
@@ -195,7 +196,7 @@ Hub Settings became one page with no separate `settings/…` sub-pages after thi
 - **Turn Discussions or DMs off:** **Settings** → **Basics** → **Hub sections**.
 - **Reports and bans:** see **Members** → **Moderation**.
 - **Turn the community on for members:** **Settings** → **Basics** → **Hub sections** → **Discussions** (on by default), then **Community** → **New space**.
-- **Get told about new posts in a space:** the admin has no alert. In the hub (Dashboard → eye button **Open as members see it**) → account menu → **Settings** → **Notifications** → **Space Notifications** → the space → **All posts**. Admin side: **Home** → **Activity** → **Posted**.
+- **Get told about new posts in a space:** the admin has no alert. From **Home** → eye button **Open as members see it** → account menu → **Settings** → **Notifications** → **Space Notifications** → the space → **All posts**. Admin side: hub **Home** → **Activity** → **Posted**.
 
 ## Events (`/hubs/{hubId}/events`)
 - **What's here:** tabs **Upcoming**, **Past**, **Cancelled**, a **Timeline**/**Calendar** switch, **Filters** and **New event**.
