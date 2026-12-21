@@ -84,4 +84,51 @@ const decidedIn = (state, { startMs, endMs }) => Object.entries(state.decided)
   .map(([id, r]) => ({ id, ...r }));
 const pendingCount = (disputes) => disputes.filter((d) => OPEN.has(d.status)).length;
 
-module.exports = { STATE_PATH, OPEN, monthWindow, toDateWindow, prevYm, nextYm, emptyState, capture, decidedIn, pendingCount };
+// ---- the message ---------------------------------------------------------------------------------------------
+const money = (cents) => `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const reasonLabel = (r) => REASONS[r] || String(r || "unknown").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+const verdict = (r) => (r.status === "won" ? "Won" : r.submissions > 0 ? "Lost, evidence sent" : "Lost, no response");
+const toRow = (rec, email) => ({ status: rec.status, amount: rec.amount, email, reason: reasonLabel(rec.reason),
+  verdict: verdict(rec), url: `https://dashboard.stripe.com/disputes/${rec.id}` });
+
+function summary(rows) {
+  const byAmount = (a, b) => b.amount - a.amount;
+  const won = rows.filter((r) => r.status === "won").sort(byAmount);
+  const lost = rows.filter((r) => r.status === "lost").sort(byAmount);
+  const total = won.length + lost.length;
+  const pct = (n) => `${total ? Math.round((100 * n) / total) : 0}%`;
+  const sum = (rs) => money(rs.reduce((s, r) => s + r.amount, 0));
+  return { won, lost, total,
+    winLine: `Win: ${won.length} of ${total} (${pct(won.length)}) - ${sum(won)} recovered`,
+    lossLine: `Loss: ${lost.length} of ${total} (${pct(lost.length)}) - ${sum(lost)} refunded` };
+}
+
+const raw = (text) => ({ type: "raw_text", text });
+const rich = (el) => ({ type: "rich_text", elements: [{ type: "rich_text_section", elements: [el] }] });
+const HEAD = ["Customer", "Amount", "Reason", "Verdict", "Link"].map((h) => rich({ type: "text", text: h, style: { bold: true } }));
+const table = (rs) => ({ type: "table", column_settings: [{ is_wrapped: true }, { align: "right" }, {}, {}, {}],
+  rows: [HEAD, ...rs.map((r) => [raw(r.email), raw(money(r.amount)), raw(r.reason), raw(r.verdict),
+    rich({ type: "link", url: r.url, text: "View in Stripe" })])] });
+// Fallback when Slack refuses tables: one line per dispute, link still clickable.
+const lines = (rs) => ({ type: "section", text: { type: "mrkdwn",
+  text: rs.map((r) => `• ${r.email} · ${money(r.amount)} · ${r.reason} · ${r.verdict} · <${r.url}|View in Stripe>`).join("\n") } });
+const section = (md) => ({ type: "section", text: { type: "mrkdwn", text: md } });
+
+function message({ label, pending, rows }, { tables = true } = {}) {
+  const s = summary(rows);
+  const none = (what) => ({ type: "context", elements: [{ type: "mrkdwn", text: `_No disputes ${what} in this period._` }] });
+  const part = (rs, what) => (rs.length ? (tables ? table(rs) : lines(rs)) : none(what));
+  const title = `Stripe Disputes - ${label}`;
+  return {
+    text: `${title}: ${s.won.length} won, ${s.lost.length} lost, ${pending} pending`,
+    blocks: [
+      { type: "header", text: { type: "plain_text", text: title } },
+      section(`Currently Opened/Pending: ${pending}`),
+      section(`*${s.winLine}*`), part(s.won, "won"),
+      section(`*${s.lossLine}*`), part(s.lost, "lost"),
+    ],
+  };
+}
+
+module.exports = { STATE_PATH, OPEN, monthWindow, toDateWindow, prevYm, nextYm, emptyState, capture, decidedIn, pendingCount,
+  money, reasonLabel, verdict, toRow, summary, message };

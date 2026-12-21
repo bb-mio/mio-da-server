@@ -97,3 +97,48 @@ test("pendingCount counts open disputes and inquiries only", () => {
     .map((st, i) => dispute(`du_${i}`, st, 100));
   assert.strictEqual(dd.pendingCount(ds), 4);
 });
+
+// ---- message ----
+test("labels: verdict, reason, money", () => {
+  assert.strictEqual(dd.verdict({ status: "won", submissions: 1 }), "Won");
+  assert.strictEqual(dd.verdict({ status: "lost", submissions: 1 }), "Lost, evidence sent");
+  assert.strictEqual(dd.verdict({ status: "lost", submissions: 0 }), "Lost, no response");
+  assert.strictEqual(dd.reasonLabel("subscription_canceled"), "Subscription canceled");
+  assert.strictEqual(dd.reasonLabel("brand_new_reason"), "Brand new reason");
+  assert.strictEqual(dd.money(122688), "$1,226.88");
+});
+
+const rows = [
+  dd.toRow({ id: "du_1", status: "won", amount: 11900, reason: "fraudulent", submissions: 1 }, "a@example.com"),
+  dd.toRow({ id: "du_2", status: "won", amount: 49000, reason: "fraudulent", submissions: 1 }, "b@example.com"),
+  dd.toRow({ id: "du_3", status: "lost", amount: 4700, reason: "duplicate", submissions: 0 }, "c@example.com"),
+];
+
+test("message: Brandon's layout, wins and losses sorted by amount, two tables", () => {
+  const m = dd.message({ label: "November 1, 2026 to December 1, 2026", pending: 6, rows });
+  const b = m.blocks;
+  assert.strictEqual(b[0].text.text, "Stripe Disputes - November 1, 2026 to December 1, 2026");
+  assert.strictEqual(b[1].text.text, "Currently Opened/Pending: 6");
+  assert.strictEqual(b[2].text.text, "*Win: 2 of 3 (67%) - $609.00 recovered*");
+  assert.strictEqual(b[3].type, "table");
+  assert.deepStrictEqual(b[3].rows.slice(1).map((r) => r[0].text), ["b@example.com", "a@example.com"]);
+  assert.strictEqual(b[4].text.text, "*Loss: 1 of 3 (33%) - $47.00 refunded*");
+  assert.deepStrictEqual(b[5].rows[1].slice(0, 4).map((c) => c.text), ["c@example.com", "$47.00", "Duplicate", "Lost, no response"]);
+  const link = b[5].rows[1][4].elements[0].elements[0];
+  assert.deepStrictEqual(link, { type: "link", url: "https://dashboard.stripe.com/disputes/du_3", text: "View in Stripe" });
+  assert.match(m.text, /2 won, 1 lost, 6 pending/);
+});
+
+test("message: an empty side says so; an empty month is 0 of 0", () => {
+  const m = dd.message({ label: "x", pending: 5, rows: rows.slice(2) });
+  assert.strictEqual(m.blocks[3].type, "context");
+  assert.match(m.blocks[3].elements[0].text, /No disputes won/);
+  const e = dd.message({ label: "x", pending: 0, rows: [] });
+  assert.strictEqual(e.blocks[2].text.text, "*Win: 0 of 0 (0%) - $0.00 recovered*");
+});
+
+test("message fallback: lines with a clickable link, no tables", () => {
+  const m = dd.message({ label: "x", pending: 1, rows }, { tables: false });
+  assert.ok(!m.blocks.some((b) => b.type === "table"));
+  assert.match(m.blocks[5].text.text, /c@example\.com · \$47\.00 · Duplicate · Lost, no response · <https:\/\/dashboard\.stripe\.com\/disputes\/du_3\|View in Stripe>/);
+});
