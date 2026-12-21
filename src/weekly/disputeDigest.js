@@ -52,4 +52,36 @@ function toDateWindow(nowMs, tz = TZ) {
   return { startMs: zonedMidnightMs(first, tz), endMs: nowMs, label: `${longDate(first)} to ${longDate(today)}` };
 }
 
-module.exports = { STATE_PATH, OPEN, monthWindow, toDateWindow, prevYm, nextYm };
+// ---- state: when each dispute was decided -------------------------------------------------------------------
+const emptyState = (nowMs, tz = TZ) => ({ firstMonth: ymOf(ymdInTz(new Date(nowMs), tz)), seededAt: null,
+  decided: {}, posted: {}, lateAlerted: {}, lastError: null });
+const record = (d, decidedAt) => ({ status: d.status, amount: d.amount, currency: d.currency, reason: d.reason,
+  submissions: (d.evidence_details && d.evidence_details.submission_count) || 0, charge: d.charge, decidedAt });
+function reversalMs(d) {
+  const bt = (d.balance_transactions || []).find((b) => b.reporting_category === "dispute_reversal");
+  return bt ? bt.created * 1000 : null;
+}
+// Merge one read of Stripe into the state. A charge.dispute.closed event dates a decision exactly. A decided dispute
+// with no event in range is dated by its dispute_reversal (wins); otherwise by this run, except on the seeding run,
+// where it's history from before the job existed and stays undated (never counted in any month).
+function capture(state, { events, disputes }, nowMs) {
+  const seeding = !state.seededAt;
+  for (const e of events) {
+    const d = e.data && e.data.object;
+    if (!d || !DECIDED.has(d.status)) continue;
+    const prev = state.decided[d.id];
+    if (!prev || prev.decidedAt == null) state.decided[d.id] = record(d, e.created * 1000);
+  }
+  for (const d of disputes) {
+    if (!DECIDED.has(d.status) || state.decided[d.id]) continue;
+    state.decided[d.id] = record(d, reversalMs(d) ?? (seeding ? null : nowMs));
+  }
+  state.seededAt = state.seededAt || nowMs;
+  return state;
+}
+const decidedIn = (state, { startMs, endMs }) => Object.entries(state.decided)
+  .filter(([, r]) => r.decidedAt != null && r.decidedAt >= startMs && r.decidedAt < endMs)
+  .map(([id, r]) => ({ id, ...r }));
+const pendingCount = (disputes) => disputes.filter((d) => OPEN.has(d.status)).length;
+
+module.exports = { STATE_PATH, OPEN, monthWindow, toDateWindow, prevYm, nextYm, emptyState, capture, decidedIn, pendingCount };
