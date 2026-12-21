@@ -1,0 +1,55 @@
+// disputeDigest: the monthly Stripe dispute digest for the Support Team group DM (C09PUA2AK6G).
+// Design: docs/plans/2026-12-21-stripe-dispute-digest-design.md. Runs daily (launchd com.mioda.dispute-digest, 08:00
+// Eastern): records when each dispute is decided, then posts last month's digest once, through an incoming webhook.
+//   node src/weekly/disputeDigest.js                       → capture, then post last month if it's due (scheduled run)
+//   node src/weekly/disputeDigest.js --capture             → capture only (seeding); never posts
+//   node src/weekly/disputeDigest.js --dry [--month YYYY-MM | --to-date]  → print the message, send nothing
+//   node src/weekly/disputeDigest.js --dm  [--month YYYY-MM | --to-date]  → post to Brandon's DM only (tests)
+// Stripe is read through the billing vault (GET only), membership.io account only. Customer emails are fetched
+// when a message is built and never written to disk.
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const { TZ, ymdInTz, zonedMidnightMs } = require("./dates");
+
+const STATE_PATH = path.join(__dirname, "..", "..", "data", "dispute-digest-state.json");
+const BRANDON = "U07EHN238HZ";
+const OPEN = new Set(["needs_response", "under_review", "warning_needs_response", "warning_under_review"]);
+const DECIDED = new Set(["won", "lost"]);
+const LATE_DAY = 4; // still unposted on this day of the month → DM Brandon once
+const EVENT_DAYS = 30; // Stripe keeps events for 30 days
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const REASONS = {
+  fraudulent: "Fraudulent", subscription_canceled: "Subscription canceled", product_unacceptable: "Product unacceptable",
+  product_not_received: "Product not received", credit_not_processed: "Credit not processed", duplicate: "Duplicate",
+  unrecognized: "Unrecognized", general: "General",
+};
+
+// ---- dates (Eastern) ----------------------------------------------------------------------------------------
+const ymOf = (ymd) => ymd.slice(0, 7);
+function nextYm(ym) {
+  const [y, m] = ym.split("-").map(Number);
+  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
+}
+function prevYm(ym) {
+  const [y, m] = ym.split("-").map(Number);
+  return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
+}
+function longDate(ymd) {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return `${MONTHS[m - 1]} ${d}, ${y}`;
+}
+// A calendar month, half-open: [midnight on the 1st, midnight on the next 1st).
+function monthWindow(ym, tz = TZ) {
+  const end = nextYm(ym);
+  return { startMs: zonedMidnightMs(`${ym}-01`, tz), endMs: zonedMidnightMs(`${end}-01`, tz),
+    label: `${longDate(`${ym}-01`)} to ${longDate(`${end}-01`)}` };
+}
+// This month so far: [midnight on the 1st, now).
+function toDateWindow(nowMs, tz = TZ) {
+  const today = ymdInTz(new Date(nowMs), tz);
+  const first = `${ymOf(today)}-01`;
+  return { startMs: zonedMidnightMs(first, tz), endMs: nowMs, label: `${longDate(first)} to ${longDate(today)}` };
+}
+
+module.exports = { STATE_PATH, OPEN, monthWindow, toDateWindow, prevYm, nextYm };
