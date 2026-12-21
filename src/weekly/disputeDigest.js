@@ -5,12 +5,15 @@
 //   node src/weekly/disputeDigest.js --capture             → capture only (seeding); never posts
 //   node src/weekly/disputeDigest.js --dry [--month YYYY-MM | --to-date]  → print the message, send nothing
 //   node src/weekly/disputeDigest.js --dm  [--month YYYY-MM | --to-date]  → post to Brandon's DM only (tests)
+//   --dry and --dm read Stripe and build in memory; they never write the state file.
 // Stripe is read through the billing vault (GET only), membership.io account only. Customer emails are fetched
 // when a message is built and never written to disk.
 "use strict";
+if (require.main === module) require("../env"); // before ./dates reads WEEKLY_TZ, like the other weekly jobs
 const fs = require("fs");
 const path = require("path");
 const { TZ, ymdInTz, zonedMidnightMs } = require("./dates");
+const { link } = require("../mioStripe");
 
 const STATE_PATH = path.join(__dirname, "..", "..", "data", "dispute-digest-state.json");
 const BRANDON = "U07EHN238HZ";
@@ -18,6 +21,7 @@ const OPEN = new Set(["needs_response", "under_review", "warning_needs_response"
 const DECIDED = new Set(["won", "lost"]);
 const LATE_DAY = 4; // still unposted on this day of the month → DM Brandon once
 const EVENT_DAYS = 30; // Stripe keeps events for 30 days
+const KNOWN = new Set(["--dry", "--dm", "--month", "--to-date", "--capture"]);
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const REASONS = {
   fraudulent: "Fraudulent", subscription_canceled: "Subscription canceled", product_unacceptable: "Product unacceptable",
@@ -90,7 +94,7 @@ const money = (cents) => `$${(cents / 100).toLocaleString("en-US", { minimumFrac
 const reasonLabel = (r) => REASONS[r] || String(r || "unknown").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 const verdict = (r) => (r.status === "won" ? "Won" : r.submissions > 0 ? "Lost, evidence sent" : "Lost, no response");
 const toRow = (rec, email) => ({ status: rec.status, amount: rec.amount, email, reason: reasonLabel(rec.reason),
-  verdict: verdict(rec), url: `https://dashboard.stripe.com/disputes/${rec.id}` });
+  verdict: verdict(rec), url: link.dispute(rec.id) });
 
 function summary(rows) {
   const byAmount = (a, b) => b.amount - a.amount;
@@ -154,21 +158,18 @@ async function deliver(send, msg, fallbackMsg) {
 }
 
 // ---- Stripe (through the vault, GET only) --------------------------------------------------------------------
-function vaultGet(fetchImpl = fetch) {
-  const bv = require("../billingVault");
-  if (!bv.on()) throw new Error("BILLING_VAULT_URL not set: the digest reads Stripe only through the vault");
-  return async function get(p, params = []) {
-    const q = new URLSearchParams(params).toString();
-    const r = await fetchImpl(bv.stripeUrl("mio", `${p}${q ? `?${q}` : ""}`), { method: "GET", signal: AbortSignal.timeout(30000) });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(`stripe ${r.status} on ${p}${j && j.error && j.error.code ? ` (${j.error.code})` : ""}`);
-    return j;
-  };
+// Stripe reads go through mioStripe's vault client (GET only, the mio account). This only turns [key, value] pairs into a query.
+function stripeGet(fetchImpl) {
+  const get = require("../mioStripe").makeGet({ ...(fetchImpl ? { fetchImpl } : {}), timeoutMs: 30000 });
+  return (p, params = []) => get(params.length ? `${p}?${new URLSearchParams(params)}` : p);
 }
+const MAX_PAGES = 50; // 5,000 records, far above this account's volume; stops a runaway loop
 async function listAll(get, p, params = []) {
   const out = [];
-  for (let after = null; ;) {
+  for (let page = 0, after = null; ; page++) {
+    if (page >= MAX_PAGES) throw new Error(`stripe: more than ${MAX_PAGES} pages of ${p}`);
     const j = await get(p, [...params, ["limit", "100"], ...(after ? [["starting_after", after]] : [])]);
+    if (!j || !Array.isArray(j.data)) throw new Error(`stripe: unexpected response on ${p}`);
     out.push(...j.data);
     if (!j.has_more || !j.data.length) return out;
     after = j.data[j.data.length - 1].id;
@@ -206,22 +207,33 @@ function saveState(p, state) {
 // ---- one run -------------------------------------------------------------------------------------------------
 // → { action: "captured" | "skip" | "dry" | "dm" | "posted" | "failed", ... }
 async function run({ args = [], nowMs = Date.now(), get, sendWebhook, sendDm, statePath = STATE_PATH, log = console.log }) {
+  const unknown = args.filter((a, i) => !KNOWN.has(a) && args[i - 1] !== "--month");
+  if (unknown.length) throw new Error(`unknown argument(s): ${unknown.join(" ")}`);
   const has = (f) => args.includes(f);
   const monthArg = has("--month") ? args[args.indexOf("--month") + 1] : null;
   if (has("--month") && !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(monthArg))) throw new Error("--month needs YYYY-MM");
   const manual = has("--dry") || has("--dm");
   if ((has("--to-date") || has("--month")) && !manual) throw new Error("--to-date and --month only go with --dry or --dm");
-  const today = ymdInTz(new Date(nowMs));
-  const ym = has("--to-date") ? null : monthArg || prevYm(ymOf(today));
-  const win = ym ? monthWindow(ym) : toDateWindow(nowMs);
+  const lastMonth = prevYm(ymOf(ymdInTz(new Date(nowMs))));
   const state = loadState(statePath, nowMs);
 
+  // Which month: --month / --to-date for tests. A scheduled run takes the oldest month not yet posted (normally last
+  // month), so a month that failed to post goes out on a later run instead of being lost.
+  function pick() {
+    if (has("--to-date")) return null;
+    if (monthArg) return monthArg;
+    let m = state.firstMonth;
+    while (m <= lastMonth && state.posted[m]) m = nextYm(m);
+    return m <= lastMonth ? m : lastMonth;
+  }
+  let ym = pick();
   // The scheduled run: a month is due once, only after recording has started, and never one from before that.
   const isDue = () => !manual && !has("--capture") && Boolean(state.seededAt) && ym >= state.firstMonth && !state.posted[ym];
   async function failed(error) {
     state.lastError = `${ym}: ${error}`;
-    if (isDue() && Number(today.slice(8, 10)) >= LATE_DAY && !state.lateAlerted[ym]) {
-      const sent = await sendDm({ text: `The dispute digest for ${win.label} hasn't posted yet. Last error: ${state.lastError}` });
+    const lateAt = zonedMidnightMs(`${nextYm(ym)}-${String(LATE_DAY).padStart(2, "0")}`);
+    if (isDue() && nowMs >= lateAt && !state.lateAlerted[ym]) {
+      const sent = await sendDm({ text: `The dispute digest for ${monthWindow(ym).label} hasn't posted yet. Last error: ${state.lastError}` });
       if (sent && sent.ok) state.lateAlerted[ym] = nowMs;
     }
     saveState(statePath, state);
@@ -234,11 +246,12 @@ async function run({ args = [], nowMs = Date.now(), get, sendWebhook, sendDm, st
     const read = await fetchStripe(get, nowMs);
     disputes = read.disputes;
     capture(state, read, nowMs);
-    saveState(statePath, state);
+    if (!manual) saveState(statePath, state); // test runs (--dry / --dm) never write the state file
   } catch (e) {
     if (manual || has("--capture")) throw e;
     return failed(e.message);
   }
+  ym = pick(); // seeding may have moved firstMonth
   if (has("--capture")) {
     log(`captured: ${Object.keys(state.decided).length} decided disputes on record`);
     return { action: "captured" };
@@ -248,6 +261,7 @@ async function run({ args = [], nowMs = Date.now(), get, sendWebhook, sendDm, st
     log(`skip: ${reason}`);
     return { action: "skip", reason };
   }
+  const win = ym ? monthWindow(ym) : toDateWindow(nowMs);
 
   let msg, fallback;
   try {
@@ -279,9 +293,10 @@ async function run({ args = [], nowMs = Date.now(), get, sendWebhook, sendDm, st
 }
 
 async function main() {
-  require("../env");
   const { WebClient } = require("@slack/web-api");
   const web = new WebClient(process.env.SLACK_BOT_TOKEN);
+  const args = process.argv.slice(2);
+  const log = (m) => console.log(args.includes("--dry") ? m : `${new Date().toISOString()} ${m}`); // --dry output stays plain JSON
   const hook = process.env.DISPUTE_DIGEST_WEBHOOK_URL;
   const sendWebhook = (payload) => (hook ? postWebhook(hook, payload)
     : Promise.resolve({ ok: false, status: 0, body: "DISPUTE_DIGEST_WEBHOOK_URL not set" }));
@@ -290,20 +305,29 @@ async function main() {
       await web.chat.postMessage({ channel: BRANDON, unfurl_links: false, unfurl_media: false, ...payload });
       return { ok: true, status: 200, body: "ok" };
     } catch (e) {
-      return { ok: false, status: 400, body: (e.data && e.data.error) || e.message };
+      const slackError = e.data && e.data.error;
+      return { ok: false, status: slackError ? 400 : 0, body: slackError || e.message };
     }
   };
-  const res = await run({ args: process.argv.slice(2), get: vaultGet(), sendWebhook, sendDm });
+  const res = await run({ args, get: stripeGet(), sendWebhook, sendDm, log });
   if (res.action === "failed") process.exitCode = 1;
 }
 
 if (require.main === module) {
-  main().catch((e) => {
-    console.error(`dispute digest: ${e.stack || e}`);
+  main().catch(async (e) => {
+    console.error(`${new Date().toISOString()} dispute digest: ${e.stack || e}`);
     process.exitCode = 1;
+    // A scheduled run that crashes outside run()'s own handling (e.g. an unreadable state file) still reaches
+    // Brandon, once per daily run until it's fixed. A manual run just prints the error.
+    if (process.argv.length > 2) return;
+    try {
+      const { WebClient } = require("@slack/web-api");
+      await new WebClient(process.env.SLACK_BOT_TOKEN).chat.postMessage({ channel: BRANDON,
+        text: `The dispute digest job failed and will try again tomorrow: ${String((e && e.message) || e).slice(0, 300)}` });
+    } catch (_) { /* nothing more to do */ }
   });
 }
 
 module.exports = { STATE_PATH, OPEN, monthWindow, toDateWindow, prevYm, nextYm, emptyState, capture, decidedIn,
   pendingCount, money, reasonLabel, verdict, toRow, summary, message, postWebhook, deliver, listAll, fetchStripe,
-  emailFor, loadState, saveState, run };
+  stripeGet, emailFor, loadState, saveState, run };

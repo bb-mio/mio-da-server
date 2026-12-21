@@ -81,6 +81,15 @@ test("capture, later run: an undated new decision gets this run's time; recorded
   assert.strictEqual(s.decided.du_E.decidedAt, t1);
 });
 
+test("capture: a later event dates a dispute that was recorded undated", () => {
+  const t0 = ms("2026-12-21T13:00:00Z"), t1 = ms("2026-12-22T13:00:00Z");
+  const L = dispute("du_L", "lost", 2500);
+  const s = dd.capture(dd.emptyState(t0), { events: [], disputes: [L] }, t0);
+  assert.strictEqual(s.decided.du_L.decidedAt, null);
+  dd.capture(s, { events: [closed(L, "2026-12-15T15:00:00Z")], disputes: [L] }, t1);
+  assert.strictEqual(s.decided.du_L.decidedAt, ms("2026-12-15T15:00:00Z"));
+});
+
 test("capture: firstMonth is the month recording actually begins, not when the empty state was made", () => {
   const s = dd.capture(dd.emptyState(ms("2026-11-30T13:00:00Z")), { events: [], disputes: [] }, ms("2026-12-01T13:00:00Z"));
   assert.strictEqual(s.firstMonth, "2026-12");
@@ -130,7 +139,7 @@ test("message: Brandon's layout, wins and losses sorted by amount, two tables", 
   assert.strictEqual(b[4].text.text, "*Loss: 1 of 3 (33%) - $47.00 refunded*");
   assert.deepStrictEqual(b[5].rows[1].slice(0, 4).map((c) => c.text), ["c@example.com", "$47.00", "Duplicate", "Lost, no response"]);
   const link = b[5].rows[1][4].elements[0].elements[0];
-  assert.deepStrictEqual(link, { type: "link", url: "https://dashboard.stripe.com/disputes/du_3", text: "View in Stripe" });
+  assert.deepStrictEqual(link, { type: "link", url: "https://dashboard.stripe.com/acct_1F7REYBNy8nQkqEa/disputes/du_3", text: "View in Stripe" });
   assert.match(m.text, /2 won, 1 lost, 6 pending/);
 });
 
@@ -145,7 +154,7 @@ test("message: an empty side says so; an empty month is 0 of 0", () => {
 test("message fallback: lines with a clickable link, no tables", () => {
   const m = dd.message({ label: "x", pending: 1, rows }, { tables: false });
   assert.ok(!m.blocks.some((b) => b.type === "table"));
-  assert.match(m.blocks[5].text.text, /c@example\.com · \$47\.00 · Duplicate · Lost, no response · <https:\/\/dashboard\.stripe\.com\/disputes\/du_3\|View in Stripe>/);
+  assert.match(m.blocks[5].text.text, /c@example\.com · \$47\.00 · Duplicate · Lost, no response · <https:\/\/dashboard\.stripe\.com\/acct_1F7REYBNy8nQkqEa\/disputes\/du_3\|View in Stripe>/);
 });
 
 test("summary: the win and loss percentages always add up to 100", () => {
@@ -208,6 +217,33 @@ test("emailFor: billing email, then the customer's, then the receipt email", asy
   assert.strictEqual(await dd.emailFor(get, "ch_2"), "cust@x.com");
   assert.strictEqual(await dd.emailFor(get, "ch_3"), "rcpt@x.com");
   assert.strictEqual(await dd.emailFor(get, "ch_4"), "unknown");
+});
+
+test("listAll: an unexpected Stripe response is an error", async () => {
+  await assert.rejects(dd.listAll(async () => ({}), "disputes"), /unexpected response on disputes/);
+});
+
+test("stripeGet: vault URLs for both reads; a missing vault is checked on each call, not at creation", async () => {
+  const saved = process.env.BILLING_VAULT_URL;
+  try {
+    process.env.BILLING_VAULT_URL = "http://vault.test";
+    const urls = [];
+    const fakeFetch = async (u) => {
+      urls.push(String(u));
+      return { ok: true, json: async () => ({ data: [], has_more: false }) };
+    };
+    const nowMs = ms("2026-12-21T13:00:00Z");
+    await dd.fetchStripe(dd.stripeGet(fakeFetch), nowMs);
+    const since = Math.floor(nowMs / 1000) - 30 * 86400;
+    assert.ok(urls.includes(`http://vault.test/stripe/mio/v1/events?type=charge.dispute.closed&created%5Bgte%5D=${since}&limit=100`), urls.join("\n"));
+    assert.ok(urls.includes("http://vault.test/stripe/mio/v1/disputes?limit=100"), urls.join("\n"));
+    delete process.env.BILLING_VAULT_URL;
+    const get = dd.stripeGet(fakeFetch); // creating it doesn't throw
+    await assert.rejects(get("disputes"), /billing vault/);
+  } finally {
+    if (saved === undefined) delete process.env.BILLING_VAULT_URL;
+    else process.env.BILLING_VAULT_URL = saved;
+  }
 });
 
 // ---- run ----
@@ -339,4 +375,51 @@ test("run: a first run that fails before recording never makes the month before 
   assert.strictEqual(r2.action, "skip");
   assert.strictEqual(hook.sent.length, 0);
   assert.strictEqual(dd.loadState(statePath).firstMonth, "2026-12");
+});
+
+test("run rejects an unknown argument instead of treating it as a scheduled run", async () => {
+  const statePath = tmpState();
+  seeded(statePath, DEC);
+  const hook = sender();
+  await assert.rejects(dd.run({ args: ["--dry-run"], nowMs: JAN1, get: fakeGet({}), sendWebhook: hook, sendDm: sender(), statePath, log: quiet }), /unknown argument/);
+  assert.strictEqual(hook.sent.length, 0);
+});
+
+test("run: a scheduled run takes the oldest unposted month first, so a missed month isn't lost", async () => {
+  const statePath = tmpState();
+  seeded(statePath, DEC); // December never posted
+  const hook = sender();
+  const at = (day) => dd.run({ nowMs: ms(`${day}T13:00:00Z`), get: fakeGet({}), sendWebhook: hook, sendDm: sender(), statePath, log: quiet });
+  assert.strictEqual((await at("2027-02-01")).action, "posted");
+  assert.strictEqual(hook.sent[0].blocks[0].text.text, "Stripe Disputes - December 1, 2026 to January 1, 2027");
+  assert.strictEqual((await at("2027-02-02")).action, "posted");
+  assert.strictEqual(hook.sent[1].blocks[0].text.text, "Stripe Disputes - January 1, 2027 to February 1, 2027");
+  assert.strictEqual((await at("2027-02-03")).action, "skip");
+  assert.strictEqual(hook.sent.length, 2);
+});
+
+test("run --dry with no state file builds in memory and writes nothing", async () => {
+  const statePath = tmpState(); // nothing written
+  const r = await dd.run({ args: ["--dry"], nowMs: JAN1, get: fakeGet({}), sendWebhook: sender(), sendDm: sender(), statePath, log: quiet });
+  assert.strictEqual(r.action, "dry");
+  assert.strictEqual(fs.existsSync(statePath), false);
+});
+
+test("run: tables refused with a 4xx are posted as lines and recorded as fellBack", async () => {
+  const statePath = tmpState();
+  seeded(statePath, DEC);
+  const hook = sender([{ ok: false, status: 400, body: "invalid_blocks" }, { ok: true, status: 200, body: "ok" }]);
+  const r = await dd.run({ nowMs: JAN1, get: fakeGet({}), sendWebhook: hook, sendDm: sender(), statePath, log: quiet });
+  assert.strictEqual(r.action, "posted");
+  assert.strictEqual(hook.sent.length, 2);
+  assert.strictEqual(dd.loadState(statePath).posted["2026-12"].fellBack, true);
+});
+
+test("run: a corrupt state file is an error, left as it is, and nothing is posted", async () => {
+  const statePath = tmpState();
+  fs.writeFileSync(statePath, "{not json");
+  const hook = sender();
+  await assert.rejects(dd.run({ nowMs: JAN1, get: fakeGet({}), sendWebhook: hook, sendDm: sender(), statePath, log: quiet }), SyntaxError);
+  assert.strictEqual(fs.readFileSync(statePath, "utf8"), "{not json");
+  assert.strictEqual(hook.sent.length, 0);
 });
