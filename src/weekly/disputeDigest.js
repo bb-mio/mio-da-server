@@ -130,5 +130,22 @@ function message({ label, pending, rows }, { tables = true } = {}) {
   };
 }
 
+// ---- delivery ------------------------------------------------------------------------------------------------
+// Incoming webhook: Slack answers 200 "ok", or a 4xx with a short error such as invalid_blocks.
+async function postWebhook(url, payload, fetchImpl = fetch) {
+  const r = await fetchImpl(url, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload), signal: AbortSignal.timeout(20000) });
+  const body = (await r.text()).trim();
+  return { ok: r.ok && body === "ok", status: r.status, body: body.slice(0, 200) };
+}
+// Tables first; if Slack refuses the message (a 4xx), once more as plain lines. No retry on a network error
+// (status 0) or a Slack outage (5xx): the next daily run tries again.
+async function deliver(send, msg, fallbackMsg) {
+  const first = await send(msg);
+  if (first.ok || !first.status || first.status >= 500) return first;
+  const second = await send(fallbackMsg);
+  return { ...second, fellBack: true, firstError: first.body };
+}
+
 module.exports = { STATE_PATH, OPEN, monthWindow, toDateWindow, prevYm, nextYm, emptyState, capture, decidedIn, pendingCount,
-  money, reasonLabel, verdict, toRow, summary, message };
+  money, reasonLabel, verdict, toRow, summary, message, postWebhook, deliver };

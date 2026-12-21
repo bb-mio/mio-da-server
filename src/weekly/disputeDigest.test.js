@@ -142,3 +142,23 @@ test("message fallback: lines with a clickable link, no tables", () => {
   assert.ok(!m.blocks.some((b) => b.type === "table"));
   assert.match(m.blocks[5].text.text, /c@example\.com · \$47\.00 · Duplicate · Lost, no response · <https:\/\/dashboard\.stripe\.com\/disputes\/du_3\|View in Stripe>/);
 });
+
+// ---- delivery ----
+test("deliver: a refused message is sent once more as lines; ok, network errors and 5xx are not", async () => {
+  const s1 = sender([{ ok: false, status: 400, body: "invalid_blocks" }, { ok: true, status: 200, body: "ok" }]);
+  const r1 = await dd.deliver(s1, { n: 1 }, { n: 2 });
+  assert.deepStrictEqual(s1.sent, [{ n: 1 }, { n: 2 }]);
+  assert.ok(r1.ok && r1.fellBack && r1.firstError === "invalid_blocks");
+  for (const first of [{ ok: true, status: 200, body: "ok" }, { ok: false, status: 0, body: "x" }, { ok: false, status: 503, body: "x" }]) {
+    const s = sender([first]);
+    await dd.deliver(s, { n: 1 }, { n: 2 });
+    assert.strictEqual(s.sent.length, 1);
+  }
+});
+
+test("postWebhook: only 200 + 'ok' is success", async () => {
+  const fetchOk = async () => ({ ok: true, status: 200, text: async () => "ok" });
+  const fetchBad = async () => ({ ok: false, status: 400, text: async () => "invalid_blocks" });
+  assert.deepStrictEqual(await dd.postWebhook("https://hooks.example/x", {}, fetchOk), { ok: true, status: 200, body: "ok" });
+  assert.deepStrictEqual(await dd.postWebhook("https://hooks.example/x", {}, fetchBad), { ok: false, status: 400, body: "invalid_blocks" });
+});
