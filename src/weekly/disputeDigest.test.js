@@ -189,3 +189,86 @@ test("emailFor: billing email, then the customer's, then the receipt email", asy
   assert.strictEqual(await dd.emailFor(get, "ch_3"), "rcpt@x.com");
   assert.strictEqual(await dd.emailFor(get, "ch_4"), "unknown");
 });
+
+// ---- run ----
+function seeded(statePath, decided, extra = {}) {
+  dd.saveState(statePath, { ...dd.emptyState(ms("2026-12-21T13:00:00Z")), seededAt: ms("2026-12-21T13:00:00Z"), decided, ...extra });
+}
+const DEC = {
+  du_A: { status: "lost", amount: 4700, reason: "fraudulent", submissions: 1, charge: "ch_A", decidedAt: ms("2026-12-02T15:00:00Z") },
+  du_B: { status: "won", amount: 49000, reason: "fraudulent", submissions: 1, charge: "ch_B", decidedAt: ms("2026-12-10T15:00:00Z") },
+};
+const JAN1 = ms("2027-01-01T13:00:00Z");
+
+test("run, scheduled on the 1st: posts last month once, marks it posted, the next run skips", async () => {
+  const statePath = tmpState();
+  seeded(statePath, DEC);
+  const hook = sender(), dm = sender();
+  const get = fakeGet({ disputes: [dispute("du_P", "under_review", 100)] });
+  const r1 = await dd.run({ nowMs: JAN1, get, sendWebhook: hook, sendDm: dm, statePath, log: quiet });
+  assert.strictEqual(r1.action, "posted");
+  assert.strictEqual(hook.sent.length, 1);
+  assert.strictEqual(hook.sent[0].blocks[0].text.text, "Stripe Disputes - December 1, 2026 to January 1, 2027");
+  assert.strictEqual(hook.sent[0].blocks[1].text.text, "Currently Opened/Pending: 1");
+  assert.ok(dd.loadState(statePath).posted["2026-12"]);
+  const r2 = await dd.run({ nowMs: JAN1 + 3600e3, get, sendWebhook: hook, sendDm: dm, statePath, log: quiet });
+  assert.strictEqual(r2.action, "skip");
+  assert.strictEqual(hook.sent.length, 1);
+  assert.strictEqual(dm.sent.length, 0);
+});
+
+test("run never posts a month from before the job started recording", async () => {
+  const statePath = tmpState(); // no file: the first run seeds; firstMonth = 2026-12
+  const hook = sender();
+  const r = await dd.run({ nowMs: ms("2026-12-22T13:00:00Z"), get: fakeGet({}), sendWebhook: hook, sendDm: sender(), statePath, log: quiet });
+  assert.strictEqual(r.action, "skip");
+  assert.strictEqual(hook.sent.length, 0);
+  assert.strictEqual(dd.loadState(statePath).firstMonth, "2026-12");
+});
+
+test("run: a failed post is not marked posted; from the 4th, Brandon gets one DM", async () => {
+  const statePath = tmpState();
+  seeded(statePath, DEC);
+  const fail = () => sender([{ ok: false, status: 404, body: "no_service" }, { ok: false, status: 404, body: "no_service" }]);
+  const dm = sender();
+  const r1 = await dd.run({ nowMs: JAN1, get: fakeGet({}), sendWebhook: fail(), sendDm: dm, statePath, log: quiet });
+  assert.strictEqual(r1.action, "failed");
+  assert.ok(!dd.loadState(statePath).posted["2026-12"]);
+  assert.strictEqual(dm.sent.length, 0, "not late yet on the 1st");
+  const day4 = ms("2027-01-04T13:00:00Z");
+  await dd.run({ nowMs: day4, get: fakeGet({}), sendWebhook: fail(), sendDm: dm, statePath, log: quiet });
+  await dd.run({ nowMs: day4 + 86400e3, get: fakeGet({}), sendWebhook: fail(), sendDm: dm, statePath, log: quiet });
+  assert.strictEqual(dm.sent.length, 1);
+  assert.match(dm.sent[0].text, /December 1, 2026 to January 1, 2027.*no_service/);
+});
+
+test("run: a Stripe/vault failure on a due month also counts toward the late DM", async () => {
+  const statePath = tmpState();
+  seeded(statePath, DEC);
+  const dm = sender();
+  const r = await dd.run({ nowMs: ms("2027-01-05T13:00:00Z"), get: fakeGet({ fail: "stripe 502 on events" }), sendWebhook: sender(), sendDm: dm, statePath, log: quiet });
+  assert.strictEqual(r.action, "failed");
+  assert.strictEqual(dm.sent.length, 1);
+});
+
+test("run --dry and --dm never touch the webhook or mark a month posted", async () => {
+  const statePath = tmpState();
+  seeded(statePath, DEC);
+  const hook = sender(), dm = sender();
+  const dry = await dd.run({ args: ["--dry", "--month", "2026-12"], nowMs: JAN1, get: fakeGet({}), sendWebhook: hook, sendDm: dm, statePath, log: quiet });
+  assert.strictEqual(dry.action, "dry");
+  const viaDm = await dd.run({ args: ["--dm", "--month", "2026-12"], nowMs: JAN1, get: fakeGet({}), sendWebhook: hook, sendDm: dm, statePath, log: quiet });
+  assert.strictEqual(viaDm.action, "dm");
+  assert.strictEqual(hook.sent.length, 0);
+  assert.strictEqual(dm.sent.length, 1);
+  assert.ok(!dd.loadState(statePath).posted["2026-12"]);
+});
+
+test("run --capture records and never posts; --to-date refuses to run unattended", async () => {
+  const statePath = tmpState();
+  const hook = sender();
+  const r = await dd.run({ args: ["--capture"], nowMs: JAN1, get: fakeGet({ disputes: [dispute("du_X", "lost", 100)] }), sendWebhook: hook, sendDm: sender(), statePath, log: quiet });
+  assert.strictEqual(r.action, "captured");
+  assert.strictEqual(hook.sent.length, 0);
+  await assert.rejects(dd.run({ args: ["--to-date"], nowMs: JAN1, get: fakeGet({}), sendWebhook: hook, sendDm: sender(), statePath, log: quiet }), /--to-date/);
+});

@@ -197,5 +197,107 @@ function saveState(p, state) {
   fs.renameSync(tmp, p);
 }
 
-module.exports = { STATE_PATH, OPEN, monthWindow, toDateWindow, prevYm, nextYm, emptyState, capture, decidedIn, pendingCount,
-  money, reasonLabel, verdict, toRow, summary, message, postWebhook, deliver, listAll, fetchStripe, emailFor, loadState, saveState };
+// ---- one run -------------------------------------------------------------------------------------------------
+// → { action: "captured" | "skip" | "dry" | "dm" | "posted" | "failed", ... }
+async function run({ args = [], nowMs = Date.now(), get, sendWebhook, sendDm, statePath = STATE_PATH, log = console.log }) {
+  const has = (f) => args.includes(f);
+  const monthArg = has("--month") ? args[args.indexOf("--month") + 1] : null;
+  if (has("--month") && !/^\d{4}-\d{2}$/.test(String(monthArg))) throw new Error("--month needs YYYY-MM");
+  const manual = has("--dry") || has("--dm");
+  if (has("--to-date") && !manual) throw new Error("--to-date only goes with --dry or --dm");
+  const today = ymdInTz(new Date(nowMs));
+  const ym = has("--to-date") ? null : monthArg || prevYm(ymOf(today));
+  const win = ym ? monthWindow(ym) : toDateWindow(nowMs);
+  const state = loadState(statePath, nowMs);
+
+  // The scheduled run: a month is due once, and never one from before the job started recording.
+  const due = !manual && !has("--capture") && ym >= state.firstMonth && !state.posted[ym];
+  async function failed(error) {
+    state.lastError = `${ym}: ${error}`;
+    if (due && Number(today.slice(8, 10)) >= LATE_DAY && !state.lateAlerted[ym]) {
+      await sendDm({ text: `The dispute digest for ${win.label} hasn't posted yet. Last error: ${state.lastError}` });
+      state.lateAlerted[ym] = nowMs;
+    }
+    saveState(statePath, state);
+    log(`failed: ${state.lastError}`);
+    return { action: "failed", error: state.lastError };
+  }
+
+  let disputes;
+  try {
+    const read = await fetchStripe(get, nowMs);
+    disputes = read.disputes;
+    capture(state, read, nowMs);
+    saveState(statePath, state);
+  } catch (e) {
+    if (manual || has("--capture")) throw e;
+    return failed(e.message);
+  }
+  if (has("--capture")) {
+    log(`captured: ${Object.keys(state.decided).length} decided disputes on record`);
+    return { action: "captured" };
+  }
+  if (!manual && !due) {
+    const reason = ym < state.firstMonth ? `${ym} is before ${state.firstMonth}, the first month on record` : `${ym} already posted`;
+    log(`skip: ${reason}`);
+    return { action: "skip", reason };
+  }
+
+  let msg, fallback;
+  try {
+    const rows = [];
+    for (const rec of decidedIn(state, win)) rows.push(toRow(rec, await emailFor(get, rec.charge)));
+    const input = { label: win.label, pending: pendingCount(disputes), rows };
+    msg = message(input);
+    fallback = message(input, { tables: false });
+  } catch (e) {
+    if (manual) throw e;
+    return failed(e.message);
+  }
+  if (has("--dry")) {
+    log(JSON.stringify(msg, null, 2));
+    return { action: "dry", msg };
+  }
+  if (has("--dm")) {
+    const res = await deliver(sendDm, msg, fallback);
+    log(`dm: ${JSON.stringify(res)}`);
+    return { action: "dm", res };
+  }
+  const res = await deliver(sendWebhook, msg, fallback);
+  if (!res.ok) return failed(`webhook ${res.status} ${res.body}`);
+  state.posted[ym] = { at: nowMs, fellBack: Boolean(res.fellBack) };
+  state.lastError = null;
+  saveState(statePath, state);
+  log(`posted ${ym}${res.fellBack ? ` (as lines: tables refused with ${res.firstError})` : ""}`);
+  return { action: "posted", res };
+}
+
+async function main() {
+  require("../env");
+  const { WebClient } = require("@slack/web-api");
+  const web = new WebClient(process.env.SLACK_BOT_TOKEN);
+  const hook = process.env.DISPUTE_DIGEST_WEBHOOK_URL;
+  const sendWebhook = (payload) => (hook ? postWebhook(hook, payload)
+    : Promise.resolve({ ok: false, status: 0, body: "DISPUTE_DIGEST_WEBHOOK_URL not set" }));
+  const sendDm = async (payload) => {
+    try {
+      await web.chat.postMessage({ channel: BRANDON, unfurl_links: false, unfurl_media: false, ...payload });
+      return { ok: true, status: 200, body: "ok" };
+    } catch (e) {
+      return { ok: false, status: 400, body: (e.data && e.data.error) || e.message };
+    }
+  };
+  const res = await run({ args: process.argv.slice(2), get: vaultGet(), sendWebhook, sendDm });
+  if (res.action === "failed") process.exitCode = 1;
+}
+
+if (require.main === module) {
+  main().catch((e) => {
+    console.error(`dispute digest: ${e.stack || e}`);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { STATE_PATH, OPEN, monthWindow, toDateWindow, prevYm, nextYm, emptyState, capture, decidedIn,
+  pendingCount, money, reasonLabel, verdict, toRow, summary, message, postWebhook, deliver, listAll, fetchStripe,
+  emailFor, loadState, saveState, run };
