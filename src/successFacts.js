@@ -357,6 +357,8 @@ async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, usage = 
       f.verification.push(`Account: ${email} wrote in, but ${ownState}. Live plans for this request are on ${p.found.map((x) => `${x.email}, ${x.how}`).join("; ")}. Confirm which account this is about; the billing shown is ${email}'s own.`);
     }
   }
+  // What each current plan includes (a downgrade card shows what they'd lose); cached, so nearly free.
+  const plansP = cb && cb.planCatalog ? cb.planCatalog().catch(() => null) : null;
   const [value, mioRaw] = await Promise.all([
     acct ? soft(assess(acct, { ticket: t, stripeBudgetMs: Number(process.env.STRIPE_BUDGET_RUN_MS || 40000) }), "Stripe and HubSpot value lookup") : null,
     acct && mio ? soft(mio([acct]), "Membership.io Stripe") : null,
@@ -461,6 +463,7 @@ async function gatherFacts({ ticketId, hubspot, cb, assess, mio = null, usage = 
       f.verification.push(`Account: ${email} has ${what}, and nothing in the ticket points to the account they write for. Confirm it's their own account; if they write for someone else, an assistant or VA, mention me with the owner's email or hub address to escalate again.`);
     }
   }
+  if (plansP) f.plans = (await plansP) || null;
   if (f.contact) f.matched.hubspotContact = f.contact.id;
   return f;
 }

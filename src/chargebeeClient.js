@@ -245,11 +245,28 @@ function createChargebeeClient({ apiKey, site } = {}) {
 
   // What a subscription's plan includes (Success escalations, 2026-11-26): its entitlements, e.g. Segmenting = true,
   // Team Accounts = 5. Read-only.
+  // What each current plan includes, by plan item: lowercase feature name → value ("true", "50", "Unlimited"). For a
+  // downgrade card, what the customer would lose (Brandon, 2026-12-21). Read through the vault, cached 6 hours; a plan
+  // that can't be read is left out.
+  let planCache = null;
+  async function planCatalog(ids = ["creator", "start", "grow", "scale"]) {
+    if (planCache && Date.now() - planCache.at < 6 * 3600 * 1000) return planCache.plans;
+    const plans = {};
+    await Promise.all(ids.map(async (id) => {
+      try {
+        const d = await get(`items/${encodeURIComponent(id)}/item_entitlements`, { limit: 100 });
+        const rows = (d.list || []).map((x) => x.item_entitlement || x).filter((e) => e && e.feature_name);
+        if (rows.length) plans[id] = Object.fromEntries(rows.map((e) => [String(e.feature_name).toLowerCase(), String(e.value)]));
+      } catch { /* left out */ }
+    }));
+    if (Object.keys(plans).length) planCache = { at: Date.now(), plans };
+    return plans;
+  }
   async function entitlements(subscriptionId) {
     const d = await get(`subscriptions/${encodeURIComponent(subscriptionId)}/subscription_entitlements`, { limit: 100 });
     return (d.list || []).map((x) => x.subscription_entitlement || x);
   }
-  return { lookup, summarize, findCustomersByEmail, getCustomer, isCustomer, consoleUrl, site, recentBilling, valueByEmail, valueByCustomerIds, findCustomersByName, customerCards, billingSnapshot, entitlements, liveSubscriptions };
+  return { lookup, summarize, findCustomersByEmail, getCustomer, isCustomer, consoleUrl, site, recentBilling, valueByEmail, valueByCustomerIds, findCustomersByName, customerCards, billingSnapshot, entitlements, liveSubscriptions, planCatalog };
 }
 
 module.exports = { createChargebeeClient, summarizeSub, DEFAULT_SITE };

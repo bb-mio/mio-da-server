@@ -1488,3 +1488,72 @@ test("check mark: Karleigh's ✅ on a still-open escalation turns its bar blue; 
     assert.equal(se.checkedBy({ test: 0, initiator: "UAGENT" }, [{ name: "heavy_check_mark", users: ["UAGENT"] }]), null);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// ---- downgrade requests (Brandon, 2026-12-21: support uses Escalate to Success for downgrades; "Plan + timing" on
+// Approve; the card shows what they'd lose) ----
+const DG_PLANS = {
+  creator: { hours: "0", hubs: "1", "team accounts": "1" },
+  start: { hours: "50", hubs: "1", "team accounts": "1", "send email": "true", widgets: "Unlimited" },
+  grow: { hours: "250", hubs: "3", "team accounts": "5", segmenting: "true", "send email": "true", widgets: "Unlimited" },
+  scale: { hours: "500", hubs: "10", "team accounts": "5", segmenting: "true", webhooks: "true", "send email": "true", widgets: "Unlimited" },
+};
+async function downgradeEsc({ downgrade_to = "Start", features = true } = {}) {
+  const f = await sf.gatherFacts({ ticketId: "52435462817", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess() });
+  f.plans = DG_PLANS;
+  f.chargebee.plan.link = "https://cb.example/d/subscriptions/s1";
+  f.usage = { ok: true, teams: [{ id: 1, name: "Georgina's team", billed: true, role: "owner", since: Date.parse("2024-01-10"), hoursUsed: 12, hoursPlan: 500, videos: 40, videoSources: [], members: 120, hubs: [{ id: 11, title: "A", contentSeconds: 3600 }, { id: 12, title: "B", contentSeconds: 0 }], moreHubs: 0 }], otherTeams: [], memberOf: [], errors: [] };
+  f.features = features ? { ok: true, hubs: 2, plan: { ...DG_PLANS.scale }, segments: { count: 4, more: false, withMembers: 2, rules: [], drip: 0, last: null }, webhooks: { count: 2, on: 2, to: {}, events: [], last: null }, seats: { count: 3, pending: 0, active30: 2 }, errors: [] } : { ok: false, reason: "the lookup failed" };
+  return { id: "ESC-DG", status: "pending_review", version: 0, initiator: "UAGENT", test: false, created_at: Date.now(), snapshot_at: Date.now(), facts: f, draft: { issue: "plan downgrade questions", request: "r", reason: "x", review_requested: "y", request_type: "downgrade", downgrade_to } };
+}
+
+test("downgrade: the model names the request and the plan; the card has downgrade buttons and what they'd lose on that plan", async () => {
+  const n = sd.parseNarrative('{"issue": "plan downgrade", "request": "The customer asks to move to Start.", "request_type": "downgrade", "downgrade_to": "Start"}');
+  assert.deepStrictEqual([n.request_type, n.downgrade_to], ["downgrade", "Start"]);
+  const esc = await downgradeEsc();
+  assert.match(sd.narrativePrompt({ facts: esc.facts }), /request_type downgrade: the customer asks to move to a lower membership\.io plan/);
+  const post = sd.postMessage(esc);
+  const actions = post.attachments[0].blocks.find((b) => b.type === "actions").elements;
+  assert.deepStrictEqual(actions.slice(0, 3).map((e) => [e.text.text, e.action_id]), [["Approve Downgrade", "succ_approve"], ["Deny Downgrade", "succ_deny"], ["Other", "succ_other"]]);
+  const loss = texts(post.attachments[0].blocks).find((x) => /On Start, they'd lose/.test(x));
+  assert.equal(loss, "*⬇️ On Start, they'd lose*\n• Segments (4 segments, 2 with members)\n• Webhooks (2 webhooks (2 on))\n• Hubs: 2 now, Start allows 1\n• Team seats: 3 people, Start allows 1");
+  // A refund escalation keeps the refund buttons and no loss section.
+  const refund = sd.postMessage({ ...esc, draft: { ...esc.draft, request_type: "refund" } });
+  assert.equal(refund.attachments[0].blocks.find((b) => b.type === "actions").elements[0].text.text, "Approve Refund");
+  assert.ok(!texts(refund.attachments[0].blocks).some((x) => /they'd lose|take away/.test(x)));
+});
+
+test("downgrade: no plan named lists each lower plan; setup unreadable still checks hubs, hours and seats", async () => {
+  const esc = await downgradeEsc({ downgrade_to: "" });
+  assert.deepStrictEqual(sd.targetPlans(esc.facts), ["creator", "start", "grow"]);
+  const all = sd.downgradeBlocks(esc)[0].text.text;
+  assert.match(all, /^\*⬇️ What a lower plan would take away\*\n• \*Creator \(free\):\* Segments; Webhooks; Hubs: 2 now, Creator \(free\) allows 1; Upload hours: 12 used, Creator \(free\) includes 0; Team seats: 3 people, Creator \(free\) allows 1\n• \*Start:\* Segments; Webhooks; Hubs: 2 now, Start allows 1; Team seats: 3 people, Start allows 1\n/);
+  assert.match(all, /\n• \*Grow:\* Webhooks$/);
+  const blind = await downgradeEsc({ features: false });
+  assert.equal(sd.downgradeBlocks(blind)[0].text.text, "*⬇️ On Start, they'd lose*\n• Hubs: 2 now, Start allows 1\n_Their setup couldn't be read, so only hubs, hours and seats are checked._");
+});
+
+test("downgrade: Approve takes the plan and when; the agent gets the subscription link; Deny is a downgrade denial", async () => {
+  const esc = await downgradeEsc();
+  const view = sd.decisionView({ kind: "approve", esc, version: 0 });
+  assert.equal(view.title.text, "Approve downgrade");
+  const plan = view.blocks.find((b) => b.block_id === "f_plan").element;
+  assert.deepStrictEqual(plan.options.map((o) => o.value), ["creator", "start", "grow"]);
+  assert.equal(plan.initial_option.value, "start", "the plan the customer asked for is pre-picked");
+  const when = view.blocks.find((b) => b.block_id === "f_timing").element.options.map((o) => o.text.text);
+  assert.deepStrictEqual(when, ["Now, with credit for the unused time", "At renewal (Dec 4, 2026)"]);
+  const vals = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { v: typeof v === "string" ? { selected_option: { value: v } } : v }]));
+  assert.deepStrictEqual(sd.readDecision("approve", vals({}), esc).errors, { f_plan: "Pick the plan they move to.", f_timing: "Pick when the downgrade happens." });
+  const r = sd.readDecision("approve", vals({ f_plan: "start", f_timing: "renewal" }), esc).decision;
+  assert.deepStrictEqual([r.status_to, r.category, r.scope, r.amount_note, r.refund_link], ["downgrade_approved", "Start", "renewal", "at renewal on Dec 4, 2026", "https://cb.example/d/subscriptions/s1"]);
+  const reply = sd.decisionReply({ ...r, actor: "UKARLEIGH" }, "UAGENT");
+  assert.match(reply, /^✅ \*Downgrade approved\* · <@UAGENT>/);
+  assert.match(reply, /Move to:\* \*Start\*/);
+  assert.match(reply, /When:\* at renewal on Dec 4, 2026/);
+  assert.match(reply, /<https:\/\/cb\.example\/d\/subscriptions\/s1\|the subscription in Chargebee>/);
+  assert.equal(sd.decisionLine({ ...r, actor: "UKARLEIGH" }), "🟢 *Downgrade* to Start approved by <@UKARLEIGH>: at renewal on Dec 4, 2026");
+  assert.equal(sd.decisionView({ kind: "deny", esc, version: 0 }).title.text, "Deny downgrade");
+  const dn = sd.readDecision("deny", { f_reason: { v: { value: "Keep Scale until renewal" } } }, esc).decision;
+  assert.equal(dn.status_to, "downgrade_denied");
+  assert.equal(sd.decisionLine({ ...dn, actor: "UKARLEIGH" }), "🔴 <@UKARLEIGH> denied the downgrade. Reason: Keep Scale until renewal");
+  assert.equal(sd.barColor({ status: "downgrade_approved" }), "#16A34A");
+});

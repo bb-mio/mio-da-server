@@ -18,6 +18,9 @@ const STATUS = {
   refund_denied: { label: "Refund denied", emoji: "🔴", final: true },
   more_info: { label: "More info requested", emoji: "🟠", final: false },
   alternative: { label: "Alternative action proposed", emoji: "🔵", final: true },
+  // 2026-12-21: downgrade requests (Brandon: support uses Escalate to Success for them too).
+  downgrade_approved: { label: "Downgrade approved, pending processing", emoji: "🟢", final: true },
+  downgrade_denied: { label: "Downgrade denied", emoji: "🔴", final: true },
 };
 
 function openStore(file = DB_PATH()) {

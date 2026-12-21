@@ -122,12 +122,13 @@ function narrativePrompt({ facts, dossier = "", note = "" }) {
   const conv = facts.correspondence.slice(-10).map((m) => `[${m.who === "customer" ? "CUSTOMER" : "OUR TEAM"}, ${m.at ? new Date(m.at).toISOString().slice(0, 10) : "date unknown"}, ${m.from}]\n${m.text.slice(0, 1800)}`).join("\n\n");
   return [
     "You write the narrative parts of a Success team escalation for membership.io support. Reply with ONLY one JSON object, no other text:",
-    '{"issue": "", "request": "", "reason_parts": [{"fact": ""}, {"quote": ""}, {"fact": ""}], "review_requested": "", "refund_charges": [{"amount": 0, "date": ""}], "request_type": "refund|cancellation|upgrade|billing_adjustment|app_entitlement|other", "customer_asked_for_refund": false}',
+    '{"issue": "", "request": "", "reason_parts": [{"fact": ""}, {"quote": ""}, {"fact": ""}], "review_requested": "", "refund_charges": [{"amount": 0, "date": ""}], "request_type": "refund|cancellation|downgrade|upgrade|billing_adjustment|app_entitlement|other", "downgrade_to": "", "customer_asked_for_refund": false}',
     "",
     "- issue: a short noun phrase (max 8 words) that completes \"Escalating <name>'s ___ for review\", e.g. \"refund request after the annual renewal\".",
     "- request: one or two short sentences: what the CUSTOMER actually asked for, and any relevant reply from our team. Only from the correspondence. Say who said what (\"The customer says...\", \"Our team replied...\").",
     "- reason_parts: why this needs Success judgment, as 2 to 5 short items that alternate facts and the customer's own words: {\"fact\": \"one short sentence\"} and {\"quote\": \"words copied EXACTLY, character for character, from a CUSTOMER message, at most 25 words\"}. Use 1 or 2 quotes when the customer wrote something relevant, each placed next to the fact it supports. Never paraphrase inside a quote, never quote OUR TEAM or INTERNAL ANALYSIS, never put a quote's words in a fact. At most one fact may start \"Open question:\".",
     "- review_requested: one sentence: the decision Success needs to make. For a refund, name the charge by amount, date and what it was for, as BILLING FACTS gives it.",
+    "- request_type downgrade: the customer asks to move to a lower membership.io plan, or asks what moving to one would mean for them. downgrade_to: the plan they ask to move to, as they name it (e.g. \"Start\"), else \"\". A downgrade is a refund request only if they also ask for money back.",
     "- refund_charges: the charge or charges a refund would cover, each {\"amount\": the number as BILLING FACTS lists it, \"date\": the date exactly as BILLING FACTS writes it, e.g. \"Nov 4, 2026\"}; several for \"the last 3 months\"; [] when no refund is in question or it isn't clear which charge.",
     "Rules: never attribute a refund request the customer didn't make; customer_asked_for_refund is true only if they asked for money back. Use only numbers, dates, coupon and plan names, and billing periods (monthly or yearly) that appear in BILLING FACTS or the correspondence; never invent or calculate one, and never call a monthly plan annual. Never write ids or reference numbers (payment, invoice, subscription, customer). If Usage has an Account role line saying the person writing in is a team member, say so, and never call them the account owner or say they paid unless it says they pay for it. For how much they used the product, use only the Usage and Features lines; never say they didn't use it unless Usage shows 0 hours, 0 videos and no members. Don't say a discount applies to future renewals unless BILLING FACTS says so. A one-time or expired coupon followed by a full-price charge is not a pricing error by itself. INTERNAL ANALYSIS is our team's conclusions, not the customer's words. Plain, short sentences a busy person can scan, no markdown, no em dashes. Each field under 300 characters.",
     "",
@@ -155,7 +156,7 @@ function parseNarrative(out) {
   let j;
   try { j = JSON.parse(s.slice(a, z + 1)); } catch { return null; }
   const str = (k, n) => clip(noDash(typeof j[k] === "string" ? j[k] : ""), n);
-  const r = { issue: str("issue", 80), request: str("request", 2800), reason: str("reason", 2800), reason_parts: Array.isArray(j.reason_parts) ? j.reason_parts : null, review_requested: str("review_requested", 2800), refund_charges: chargePicks(j.refund_charges), request_type: String(j.request_type || "other"), customer_asked_for_refund: j.customer_asked_for_refund === true };
+  const r = { issue: str("issue", 80), request: str("request", 2800), reason: str("reason", 2800), reason_parts: Array.isArray(j.reason_parts) ? j.reason_parts : null, review_requested: str("review_requested", 2800), refund_charges: chargePicks(j.refund_charges), request_type: String(j.request_type || "other"), downgrade_to: str("downgrade_to", 40), customer_asked_for_refund: j.customer_asked_for_refund === true };
   return r.issue && r.request ? r : null;
 }
 
@@ -237,7 +238,7 @@ function templateParts(esc) {
 // ---- the card (Brandon, 2026-11-25: "make it look more like a formatted card"): a status-colored bar, a title,
 // the facts as two-column label / value fields, then the payments as a two-column table. ----
 const SHOWN_PAYMENTS = 6;
-const STATUS_COLOR = { pending_review: "#EAB308", refund_approved: "#16A34A", refund_denied: "#DC2626", more_info: "#F97316", alternative: "#2563EB" };
+const STATUS_COLOR = { pending_review: "#EAB308", refund_approved: "#16A34A", refund_denied: "#DC2626", more_info: "#F97316", alternative: "#2563EB", downgrade_approved: "#16A34A", downgrade_denied: "#DC2626" };
 // Brandon, 2026-12-21: "if karleigh reacts with a check mark because of other reasons just mark the request with a Blue
 // quote block". Only while it's still open: a decided escalation keeps its decision's color (she ticks those too).
 const CHECKED_COLOR = "#2563EB";
@@ -390,7 +391,7 @@ function featureRows(f) {
   const used = [], unused = [];
   const add = (key, label, isUsed, value) => {
     const plan = planCell(x.plan, PLAN_KEYS[key]);
-    if (isUsed) used.push({ label, value, plan });
+    if (isUsed) used.push({ key, label, value, plan });
     else if (plan && !/^✗/.test(plan)) unused.push(label); // in the plan (or plan unknown) and not set up
   };
   const sg = x.segments, pl = x.playlists, sp = x.spaces, wh = x.webhooks, z = x.zapier;
@@ -422,6 +423,60 @@ function featureRows(f) {
   if (x.mobileApp != null) add("mobile", "Mobile app", x.mobileApp > 0, `on ${nOf(x.mobileApp, "hub")}`);
   const gaps = [x.skippedHubs ? `${nOf(x.skippedHubs, "hub")} on another team not read` : null, x.errors && x.errors.length ? `couldn't read ${x.errors.join(", ")}` : null].filter(Boolean);
   return { rows: used, unused, note: gaps.length ? `🧩 ${gaps.join(" · ")}` : null };
+}
+// ---- downgrades (Brandon, 2026-12-21: support uses Escalate to Success for downgrade requests too; Karleigh's form
+// takes the new plan and when; the card shows what they'd lose) ----
+const PLAN_IDS = ["creator", "start", "grow", "scale"];
+const PLAN_NAME = { creator: "Creator (free)", start: "Start", grow: "Grow", scale: "Scale" };
+const isDowngrade = (esc) => !!(esc && esc.draft && esc.draft.request_type === "downgrade");
+const planIdOf = (s) => { const n = String(s || "").toLowerCase(); return PLAN_IDS.find((id) => new RegExp(`\\b${id}\\b`).test(n)) || (/\bfree\b/.test(n) ? "creator" : null); };
+const limitOf = (plan, name) => { const v = plan && plan[name]; return v != null && /^\d+$/.test(String(v)) ? Number(v) : null; };
+const hasFeature = (plan, keys) => keys.some((k) => plan && plan[k] != null && !/^(false|0)$/i.test(String(plan[k])));
+const renewalDate = (f) => { const r = f.chargebee && f.chargebee.ok && f.chargebee.renewalShort; const m = String(r || "").match(/^(?:renews|cancels) (.+)$/); return m ? m[1] : null; };
+// The plans below their current one (by included upload hours); every plan when the current one is unknown.
+function targetPlans(f) {
+  const plans = f.plans || {};
+  const cur = limitOf(f.features && f.features.plan, "hours");
+  const known = PLAN_IDS.filter((id) => plans[id]);
+  if (!known.length) return PLAN_IDS;
+  const lower = known.filter((id) => cur == null || (limitOf(plans[id], "hours") ?? -1) < cur);
+  return lower.length ? lower : known;
+}
+// What moving to a plan would take away: features they use today that it doesn't include, and limits they're over.
+function lossFor(f, id) {
+  const target = (f.plans || {})[id];
+  if (!target) return null;
+  const r = featureRows(f);
+  const cur = f.features && f.features.ok ? f.features.plan : null;
+  const features = ((r && r.rows) || []).filter((x) => (PLAN_KEYS[x.key] || []).length && !hasFeature(target, PLAN_KEYS[x.key]) && (!cur || hasFeature(cur, PLAN_KEYS[x.key]))).map((x) => ({ label: x.label, value: x.value }));
+  const limits = [];
+  const team = f.usage && f.usage.teams && (f.usage.teams.find((t) => t.billed) || f.usage.teams[0]);
+  const name = PLAN_NAME[id];
+  if (team) {
+    const hubs = (team.hubs || []).length + (team.moreHubs || 0), maxHubs = limitOf(target, "hubs");
+    if (maxHubs != null && hubs > maxHubs) limits.push(`Hubs: ${hubs} now, ${name} allows ${maxHubs}`);
+    const hours = limitOf(target, "hours");
+    if (hours != null && team.hoursUsed != null && team.hoursUsed > hours) limits.push(`Upload hours: ${team.hoursUsed} used, ${name} includes ${hours}`);
+  }
+  const seats = f.features && f.features.ok && f.features.seats, maxSeats = limitOf(target, "team accounts");
+  if (seats && maxSeats != null && seats.count > maxSeats) limits.push(`Team seats: ${seats.count} people, ${name} allows ${maxSeats}`);
+  return { id, name, features, limits, unread: !(f.features && f.features.ok) };
+}
+function downgradeBlocks(esc) {
+  if (!isDowngrade(esc) || !esc.facts.plans) return [];
+  const f = esc.facts;
+  const want = planIdOf(esc.draft.downgrade_to);
+  const ids = want && f.plans[want] ? [want] : targetPlans(f);
+  const losses = ids.map((id) => lossFor(f, id)).filter(Boolean);
+  if (!losses.length) return [];
+  const unread = losses[0].unread ? "\n_Their setup couldn't be read, so only hubs, hours and seats are checked._" : "";
+  if (losses.length === 1) {
+    const l = losses[0];
+    const lines = [...l.features.map((x) => `• ${x.label} (${x.value})`), ...l.limits.map((x) => `• ${x}`)];
+    return [section(`*⬇️ On ${l.name}, they'd lose*\n${lines.length ? lines.join("\n") : `Nothing they use today is outside ${l.name}.`}${unread}`)];
+  }
+  const lines = losses.map((l) => `• *${l.name}:* ${[...l.features.map((x) => x.label), ...l.limits].join("; ") || "nothing they use today"}`);
+  return [section(`*⬇️ What a lower plan would take away*\n${lines.join("\n")}${unread}`)];
 }
 function featureTables(f) {
   const r = featureRows(f);
@@ -514,7 +569,7 @@ function summaryBlocks(esc, { table = false } = {}) {
     ...rows.map((r) => ({ type: "section", fields: r })),
     // Coupons, failed payments, disputes and the like sit under the purchase history, below Slack's fold: above it
     // they pushed the Show more prompt out of sight (Brandon, 2026-11-26).
-    ...(table ? [context(SHOW_MORE), { type: "divider" }, ...usageTables(f), ...featureTables(f), ...subscriptionTable(subscriptionRows(f)), section("*🧾 Purchase history*"), ...historyTable(b.rows, { value: b.totalValue, gaps: b.totalGaps }), ...couponTable(b.couponRows)] : [{ type: "divider" }, ...paymentSections(b.rows, { value: b.totalValue, gaps: b.totalGaps })]),
+    ...(table ? [context(SHOW_MORE), { type: "divider" }, ...usageTables(f), ...featureTables(f), ...downgradeBlocks(esc), ...subscriptionTable(subscriptionRows(f)), section("*🧾 Purchase history*"), ...historyTable(b.rows, { value: b.totalValue, gaps: b.totalGaps }), ...couponTable(b.couponRows)] : [{ type: "divider" }, ...paymentSections(b.rows, { value: b.totalValue, gaps: b.totalGaps })]),
     ...(small.length ? [context(small.join("\n"))] : []),
     ...(!table && usageRows(f) ? [section(`*📊 Usage*\n${usageRows(f).rows.map((r) => `${r.label}: ${r.value}`).join("\n")}`)] : []),
     ...(!table && featureRows(f) && (featureRows(f).rows.length || featureRows(f).unused.length) ? [section(`*🧩 Features used*\n${[...featureRows(f).rows.map((r) => `${r.label}: ${r.value}`), ...(featureRows(f).unused.length ? [`Not set up: ${featureRows(f).unused.join(", ")}`] : [])].join("\n")}`)] : []),
@@ -646,6 +701,8 @@ function decisionLine(d) {
   // The card's history is a summary (Brandon, 2026-11-26: "Dont need to list the links to the invoices in decision
   // history. Just show number of charges"); the links are in the thread reply and the HubSpot note.
   const n = (chargesOf(d) || [d.charge_ref].filter(Boolean)).length;
+  if (d.status_to === "downgrade_approved") return `🟢 *Downgrade* to ${d.category} approved by ${who}: ${d.amount_note}${d.comment ? `. Note: ${d.comment}` : ""}${over}`;
+  if (d.status_to === "downgrade_denied") return `🔴 ${who} denied the downgrade. Reason: ${d.comment}${over}`;
   if (d.action === "approve") return `🟢 *${d.scope === CANCEL_SCOPE ? "Refund and Cancel" : "Refund"}* approved by ${who}: ${amountText(d)}, ${n} charge${n === 1 ? "" : "s"}${d.scope && d.scope !== CANCEL_SCOPE ? `. ${scopeText(d.scope)}` : ""}${d.comment ? `. Note: ${d.comment}` : ""}${over}`;
   if (d.action === "deny") return `🔴 ${who} denied the refund. Reason: ${d.comment}${over}`;
   if (d.action === "other") return `${d.status_to === "more_info" ? "🟠" : "🔵"} ${who}${d.category ? ` (${d.category})` : ""}: ${d.comment}${over}`;
@@ -669,6 +726,15 @@ function decisionEntries(d) {
   const many = chargesOf(d);
   const over = d.override_reason ? [{ label: "Changed the earlier decision", text: d.override_reason }] : [];
   const note = d.comment ? [{ label: "Note", text: d.comment }] : [];
+  if (d.status_to === "downgrade_approved") {
+    return {
+      emoji: "✅", title: "Downgrade approved",
+      entries: [{ label: "Move to", text: d.category || "not given", bold: true }, { label: "When", text: d.amount_note || "not given" },
+        { label: "Change it here", text: d.charge_ref || "the subscription in Chargebee", url: d.refund_link || null, after: d.refund_link ? "" : " (find it in Chargebee)" },
+        by("Approved by"), ...note, ...over],
+    };
+  }
+  if (d.status_to === "downgrade_denied") return { emoji: "🔴", title: "Downgrade denied", entries: [{ label: "Reason", text: d.comment }, by("Denied by"), ...over] };
   if (d.action === "approve") {
     const amount = d.amount != null ? { label: "Amount", text: amt(d.amount, d.currency || "USD"), bold: true, after: d.amount_note ? ` (${d.amount_note})` : many ? ` (${many.length} charges)` : "" } : { label: "Amount", text: d.amount_note || "not given" };
     const refund = many
@@ -730,7 +796,8 @@ function buildPost(esc, decisions = []) {
   const shown = decisions.filter((d) => d.action !== "update").slice(-6);
   if (shown.length) blocks.push(context(`*Decision history*\n${shown.map((d) => `${etTime(d.at)}: ${decisionLine(d)}`).join("\n")}`));
   const btn = (text, action_id, style) => ({ type: "button", text: { type: "plain_text", text, emoji: true }, action_id, value: esc.id, ...(style ? { style } : {}) });
-  const actions = [btn("Approve Refund", "succ_approve", "primary"), btn("Deny Refund", "succ_deny", "danger"), btn("Other", "succ_other")];
+  const dg = isDowngrade(esc);
+  const actions = [btn(dg ? "Approve Downgrade" : "Approve Refund", "succ_approve", "primary"), btn(dg ? "Deny Downgrade" : "Deny Refund", "succ_deny", "danger"), btn("Other", "succ_other")];
   if (esc.status === "more_info") actions.push(btn("↩️ Re-open review", "succ_reopen"));
   actions.push({ type: "button", text: { type: "plain_text", text: "Open in HubSpot" }, action_id: "succ_open_hubspot", url: esc.facts.ticket.url });
   blocks.push({ type: "actions", block_id: "succ_actions", elements: actions });
@@ -797,6 +864,24 @@ function decisionView({ kind, esc, version, current }) {
   const override = STATUS[esc.status] && STATUS[esc.status].final && kind !== "reopen"
     ? [input("f_override", `This is already decided (${s.label}${current ? ` by ${current}` : ""}). Why change it?`, { max: 800 })] : [];
   const head = section(`*${esc.facts.name || "Customer"}* · ${esc.draft.issue} · ${esc.id}`);
+  if (kind === "approve" && isDowngrade(esc)) {
+    // Brandon, 2026-12-21: the new plan and when ("Plan + timing"). The agent makes the change in Chargebee.
+    const f = esc.facts, cur = f.chargebee && f.chargebee.ok && f.chargebee.plan;
+    const ids = targetPlans(f);
+    const options = ids.map((id) => ({ text: plain(PLAN_NAME[id]), value: id }));
+    const want = planIdOf(esc.draft.downgrade_to);
+    const init = options.find((o) => o.value === want);
+    const renews = renewalDate(f);
+    return {
+      type: "modal", callback_id: "succ_decision", private_metadata: meta, title: plain("Approve downgrade"), submit: plain("Approve downgrade"), close: plain("Cancel"),
+      blocks: [head,
+        context(`Current plan: *${cur ? [cur.label, f.chargebee.renewalShort].filter(Boolean).join(", ") : "unknown"}*. This records the decision; the agent makes the change in Chargebee. Nothing is sent to the customer.`),
+        { type: "input", block_id: "f_plan", label: plain("Move them to"), element: { type: "static_select", action_id: "v", placeholder: plain("Pick the plan"), options, ...(init ? { initial_option: init } : {}) } },
+        { type: "input", block_id: "f_timing", label: plain("When"), element: { type: "radio_buttons", action_id: "v", options: [radio("Now, with credit for the unused time", "now"), radio(`At renewal${renews ? ` (${renews})` : ""}`, "renewal")] } },
+        input("f_note", "Note for the agent (optional)", { optional: true, max: 800 }),
+        ...override],
+    };
+  }
   if (kind === "approve") {
     // The charges, grouped by where the refund is done. Each shows what's left to refund after earlier refunds;
     // a fully refunded charge isn't offered.
@@ -831,7 +916,7 @@ function decisionView({ kind, esc, version, current }) {
     };
   }
   if (kind === "deny") {
-    return { type: "modal", callback_id: "succ_decision", private_metadata: meta, title: { type: "plain_text", text: "Deny refund" }, submit: { type: "plain_text", text: "Record denial" }, close: { type: "plain_text", text: "Cancel" },
+    return { type: "modal", callback_id: "succ_decision", private_metadata: meta, title: { type: "plain_text", text: isDowngrade(esc) ? "Deny downgrade" : "Deny refund" }, submit: { type: "plain_text", text: "Record denial" }, close: { type: "plain_text", text: "Cancel" },
       blocks: [head, context("This records the decision only. Nothing is sent to the customer."), input("f_reason", "Reason"), ...override] };
   }
   if (kind === "other") {
@@ -870,7 +955,20 @@ function readDecision(kind, values, esc) {
   const v = (b) => { const x = values[b] && values[b].v; return x ? (x.value != null ? String(x.value).trim() : x.selected_option ? x.selected_option.value : null) : null; };
   const errors = {};
   const d = { action: kind, override_reason: v("f_override") || null };
-  if (kind === "approve") {
+  if (kind === "approve" && isDowngrade(esc)) {
+    const plan = v("f_plan"), timing = v("f_timing");
+    if (!plan) errors.f_plan = "Pick the plan they move to.";
+    if (!timing) errors.f_timing = "Pick when the downgrade happens.";
+    const renews = renewalDate(esc.facts);
+    const curPlan = esc.facts.chargebee && esc.facts.chargebee.ok && esc.facts.chargebee.plan;
+    d.category = PLAN_NAME[plan] || plan || null;
+    d.scope = timing === "now" ? "now" : "renewal";
+    d.amount_note = timing === "now" ? "now, with credit for the unused time" : `at renewal${renews ? ` on ${renews}` : ""}`;
+    d.charge_ref = "the subscription in Chargebee";
+    d.refund_link = (curPlan && curPlan.link) || null;
+    d.comment = v("f_note") || null;
+    d.status_to = "downgrade_approved";
+  } else if (kind === "approve") {
     const mode = v("f_amount_mode") || "full", partial = v("f_amount") || "", note = v("f_note");
     // One or more charges (Brandon, 2026-11-26: a single pick "only covers one case, one charge gets refunded").
     const x = values.f_charge && values.f_charge.v;
@@ -916,7 +1014,7 @@ function readDecision(kind, values, esc) {
     d.status_to = "refund_approved";
   } else if (kind === "deny") {
     d.comment = v("f_reason"); if (!d.comment) errors.f_reason = "A reason is required.";
-    d.status_to = "refund_denied";
+    d.status_to = isDowngrade(esc) ? "downgrade_denied" : "refund_denied";
   } else if (kind === "other") {
     d.comment = v("f_response"); if (!d.comment) errors.f_response = "A response is required.";
     d.category = v("f_category") || null;
@@ -955,4 +1053,4 @@ function noteHtml(kind, esc, { decision = null, names = {}, permalink = null } =
     `<p><i>${INTERNAL}</i></p>`,
   ].join("");
 }
-module.exports = { barColor, CHECKED_COLOR, suggestedCharges, refundCandidates, featureRows, previewReply, payerLine, duplicateReply, fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, usageRows, noteHtml, ownWords, etTime, clip };
+module.exports = { isDowngrade, lossFor, targetPlans, downgradeBlocks, planIdOf, barColor, CHECKED_COLOR, suggestedCharges, refundCandidates, featureRows, previewReply, payerLine, duplicateReply, fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, usageRows, noteHtml, ownWords, etTime, clip };
