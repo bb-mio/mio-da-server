@@ -328,3 +328,15 @@ test("run: the late DM counts as sent only when Slack accepts it", async () => {
   }
   assert.strictEqual(dm.sent.length, 2); // Jan 4 failed and was retried, Jan 5 succeeded, Jan 6 sent nothing
 });
+
+test("run: a first run that fails before recording never makes the month before recording due", async () => {
+  const statePath = tmpState(); // no file
+  const hook = sender(), dm = sender();
+  const r1 = await dd.run({ nowMs: ms("2026-11-30T13:00:00Z"), get: fakeGet({ fail: "stripe 502" }), sendWebhook: hook, sendDm: dm, statePath, log: quiet });
+  assert.strictEqual(r1.action, "failed");
+  assert.strictEqual(dm.sent.length, 0);
+  const r2 = await dd.run({ nowMs: ms("2026-12-01T13:00:00Z"), get: fakeGet({}), sendWebhook: hook, sendDm: dm, statePath, log: quiet });
+  assert.strictEqual(r2.action, "skip");
+  assert.strictEqual(hook.sent.length, 0);
+  assert.strictEqual(dd.loadState(statePath).firstMonth, "2026-12");
+});

@@ -216,11 +216,11 @@ async function run({ args = [], nowMs = Date.now(), get, sendWebhook, sendDm, st
   const win = ym ? monthWindow(ym) : toDateWindow(nowMs);
   const state = loadState(statePath, nowMs);
 
-  // The scheduled run: a month is due once, and never one from before the job started recording.
-  const due = !manual && !has("--capture") && ym >= state.firstMonth && !state.posted[ym];
+  // The scheduled run: a month is due once, only after recording has started, and never one from before that.
+  const isDue = () => !manual && !has("--capture") && Boolean(state.seededAt) && ym >= state.firstMonth && !state.posted[ym];
   async function failed(error) {
     state.lastError = `${ym}: ${error}`;
-    if (due && Number(today.slice(8, 10)) >= LATE_DAY && !state.lateAlerted[ym]) {
+    if (isDue() && Number(today.slice(8, 10)) >= LATE_DAY && !state.lateAlerted[ym]) {
       const sent = await sendDm({ text: `The dispute digest for ${win.label} hasn't posted yet. Last error: ${state.lastError}` });
       if (sent && sent.ok) state.lateAlerted[ym] = nowMs;
     }
@@ -243,7 +243,7 @@ async function run({ args = [], nowMs = Date.now(), get, sendWebhook, sendDm, st
     log(`captured: ${Object.keys(state.decided).length} decided disputes on record`);
     return { action: "captured" };
   }
-  if (!manual && !due) {
+  if (!manual && !isDue()) {
     const reason = ym < state.firstMonth ? `${ym} is before ${state.firstMonth}, the first month on record` : `${ym} already posted`;
     log(`skip: ${reason}`);
     return { action: "skip", reason };
