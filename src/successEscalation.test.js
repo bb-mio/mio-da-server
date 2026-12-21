@@ -1445,3 +1445,46 @@ test("mention on an escalated ticket: the agent's ask rides along to Update, whe
     assert.equal(seen.dossier, "DA analysis\n\nTHE AGENT ASKED: update it, the owner is jane@coach.com");
   } finally { r.done(); }
 });
+
+// ---- Karleigh's check mark (Brandon, 2026-12-21: "if karleigh reacts with a check mark because of other reasons just
+// mark the request with a Blue quote block") ----
+test("check mark: Karleigh's ✅ on a still-open escalation turns its bar blue; removing it, or a decided one, keeps the status color", async () => {
+  const { file, dir } = storeFile();
+  const s = openStore(file);
+  se.useStore(s);
+  try {
+    const base = { draft: { issue: "plan downgrade" }, facts: { ticket: { url: "https://app.hubspot.com/x" }, warnings: [], verification: [], correspondence: [] }, initiator: "UAGENT", snapshot_at: Date.now() };
+    s.create({ ...base, id: "E1", draft_id: "d1", ticket_id: "T1", created_at: Date.now() - 3000 });
+    s.setFields("E1", { target_channel: "CSUCC", message_ts: "100.1" });
+    s.create({ ...base, id: "E2", draft_id: "d2", ticket_id: "T2", created_at: Date.now() - 2000 });
+    s.setFields("E2", { target_channel: "CSUCC", message_ts: "100.2" });
+    s.create({ ...base, id: "E3", draft_id: "d3", ticket_id: "T3", created_at: Date.now() - 1000 });
+    s.setFields("E3", { target_channel: "CSUCC", message_ts: "100.3" });
+    s.transition("E3", 0, "refund_approved", { actor: "UKARLEIGH", action: "approve" });
+    let reactions = { "100.1": [{ name: "white_check_mark", users: ["U044W8RLJ0K"] }], "100.2": [{ name: "white_check_mark", users: ["U252RG108"] }], "100.3": [{ name: "white_check_mark", users: ["U044W8RLJ0K"] }] };
+    const updates = [], reads = [];
+    const client = {
+      conversations: { history: async (a) => { reads.push(a); return { messages: Object.entries(reactions).filter(([ts]) => Number(ts) >= Number(a.oldest) && Number(ts) <= Number(a.latest)).map(([ts, r]) => ({ ts, reactions: r })), has_more: false }; } },
+      chat: { update: async (a) => { updates.push(a); return {}; } },
+    };
+    const d = { log: () => {} };
+    assert.equal(await se.sweepChecks(client, d), 1);
+    assert.equal(reads.length, 1, "one history read for the channel");
+    assert.deepStrictEqual([reads[0].channel, reads[0].oldest, reads[0].latest], ["CSUCC", "99.1", "101.2"], "only the open escalations' range (E3 is decided)");
+    assert.equal(s.get("E1").checked_by, "U044W8RLJ0K");
+    assert.equal(s.get("E2").checked_by, null, "someone else's check mark doesn't count");
+    assert.deepStrictEqual([updates[0].ts, updates[0].attachments[0].color], ["100.1", sd.CHECKED_COLOR]);
+    // Nothing changed: nothing re-posted.
+    assert.equal(await se.sweepChecks(client, d), 0);
+    // She takes it back: the bar returns to pending yellow.
+    reactions = { ...reactions, "100.1": [] };
+    assert.equal(await se.sweepChecks(client, d), 1);
+    assert.equal(s.get("E1").checked_by, null);
+    assert.equal(updates.slice(-1)[0].attachments[0].color, "#EAB308");
+    // A decided escalation keeps its decision's color even if ticked.
+    assert.equal(sd.barColor({ ...s.get("E3"), checked_by: "U044W8RLJ0K" }), "#16A34A");
+    // A test escalation in a DM: the initiator's check mark counts, so it can be tried there.
+    assert.equal(se.checkedBy({ test: 1, initiator: "UAGENT" }, [{ name: "heavy_check_mark", users: ["UAGENT"] }]), "UAGENT");
+    assert.equal(se.checkedBy({ test: 0, initiator: "UAGENT" }, [{ name: "heavy_check_mark", users: ["UAGENT"] }]), null);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

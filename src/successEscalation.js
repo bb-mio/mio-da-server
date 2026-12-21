@@ -33,6 +33,12 @@ const TARGET = () => process.env.SUCCESS_ESCALATION_CHANNEL || "C075KKQHSHW";
 const MODE = () => require("./successMode").mode(); // "on" or "test": the switch in #mio-agent-logs
 const NOTE_RETRY_MS = 5 * 60 * 1000;
 const MAX_NOTE_TRIES = 10;
+// The check-mark sweep (Brandon, 2026-12-21): Karleigh's ✅ on a still-open escalation means it was handled another
+// way, and its bar turns blue. Read from the posts' reactions (the bot has history scopes, not reactions:read).
+const CHECK_POLL_MS = Number(process.env.SUCCESS_CHECK_POLL_MS || 2 * 60 * 1000);
+const CHECK_WINDOW_MS = 60 * 86400000;
+const CHECK_NAMES = ["white_check_mark", "heavy_check_mark", "ballot_box_with_check"];
+const CHECKERS = () => String(process.env.SUCCESS_CHECK_USERS || "U044W8RLJ0K").split(",").map((s) => s.trim()).filter(Boolean);
 const LOADING = "Gathering the ticket, the billing (Chargebee, Stripe) and their usage. This takes about a minute; you can keep working, the preview appears here.";
 const newId = () => `ESC-${Date.now().toString(36).toUpperCase()}${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
 
@@ -272,6 +278,43 @@ async function flushNote(key, d, client = d.client) {
 }
 async function retryNotes(d) { for (const n of store().pendingNotes(MAX_NOTE_TRIES)) await flushNote(n.key, d); }
 
+// Who ticked a post: a checker's check mark (a test escalation's initiator counts too, so it can be tried in a DM).
+function checkedBy(esc, reactions) {
+  const who = [...CHECKERS(), ...(esc.test ? [esc.initiator] : [])];
+  for (const r of reactions || []) if (CHECK_NAMES.includes(r.name)) { const u = (r.users || []).find((x) => who.includes(x)); if (u) return u; }
+  return null;
+}
+// Read the reactions on open escalations' posts (one history read per channel and page) and re-color the ones whose
+// check mark came or went.
+async function sweepChecks(client, d, now = Date.now()) {
+  const open = store().openPosted(now - CHECK_WINDOW_MS);
+  const byChannel = {};
+  for (const e of open) (byChannel[e.target_channel] = byChannel[e.target_channel] || []).push(e);
+  let changed = 0;
+  for (const [channel, list] of Object.entries(byChannel)) {
+    const tss = list.map((e) => Number(e.message_ts));
+    const reactions = {};
+    let cursor;
+    try {
+      for (let page = 0; page < 10; page++) {
+        const h = await client.conversations.history({ channel, oldest: String(Math.min(...tss) - 1), latest: String(Math.max(...tss) + 1), inclusive: true, limit: 200, ...(cursor ? { cursor } : {}) });
+        for (const m of h.messages || []) reactions[m.ts] = m.reactions || [];
+        cursor = h.response_metadata && h.response_metadata.next_cursor;
+        if (!h.has_more || !cursor) break;
+      }
+    } catch (e) { d.log(`success check sweep ${channel}: ${e.data ? e.data.error : e.message}`); continue; }
+    for (const e of list) {
+      if (!(e.message_ts in reactions)) continue; // not read (deleted, or beyond the pages): leave it as it is
+      const by = checkedBy(e, reactions[e.message_ts]);
+      if ((by || null) === (e.checked_by || null)) continue;
+      store().setFields(e.id, { checked_by: by, checked_at: by ? now : null });
+      try { await refreshPost(client, store().get(e.id)); changed++; d.log(`success escalation ${e.id}: ${by ? `checked by ${by}, bar blue` : "check mark removed, bar back to its status"}`); }
+      catch (err) { d.log(`success check re-color ${e.id}: ${err.data ? err.data.error : err.message}`); }
+    }
+  }
+  return changed;
+}
+
 // ---- decisions (PRD 8) ----
 async function afterDecision(client, esc, dec, d) {
   try { await refreshPost(client, esc); } catch (e) { d.log(`success post update (${esc.id}): ${e.data ? e.data.error : e.message}`); }
@@ -471,6 +514,12 @@ function register(app, { hubspot, log = () => {}, overrides = {} } = {}) {
 
   const timer = setInterval(() => { retryNotes(d).catch((e) => log(`HubSpot note retry: ${e.message}`)); }, NOTE_RETRY_MS);
   if (timer.unref) timer.unref();
+  if (app.client && CHECK_POLL_MS > 0) {
+    const sweep = () => sweepChecks(app.client, d).catch((e) => log(`success check sweep: ${e.message}`));
+    const first = setTimeout(sweep, 30000), checks = setInterval(sweep, CHECK_POLL_MS);
+    if (first.unref) first.unref();
+    if (checks.unref) checks.unref();
+  }
   log(`Success escalations: ${MODE() === "on" ? `live → ${TARGET()}` : "test mode (the switch is on the DA's status message in #mio-agent-logs)"}, anyone can decide`);
   return d;
 }
@@ -583,4 +632,4 @@ async function cli(argv) {
 
 if (require.main === module) cli(process.argv.slice(2)).catch((e) => { console.error("FAILED", e.data ? JSON.stringify(e.data) : e.message); process.exit(1); });
 
-module.exports = { escalateIntent, fromMention, submitDraft, register, interceptOldEscalate, cardButton, parseValue, canDecide, canReopen, withStatusBlock, postEscalation, afterDecision, writeNote, retryNotes, flushNote, useStore, makeDeps, MODE, TARGET };
+module.exports = { sweepChecks, checkedBy, escalateIntent, fromMention, submitDraft, register, interceptOldEscalate, cardButton, parseValue, canDecide, canReopen, withStatusBlock, postEscalation, afterDecision, writeNote, retryNotes, flushNote, useStore, makeDeps, MODE, TARGET };

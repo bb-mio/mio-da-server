@@ -58,6 +58,10 @@ function openStore(file = DB_PATH()) {
   if (!cols.includes("cancel_label")) db.exec("ALTER TABLE decisions ADD COLUMN cancel_label TEXT");
   // 2026-11-26: a refund can cover several charges (JSON: ref, link, amount, currency, cancel link and label).
   if (!cols.includes("charges")) db.exec("ALTER TABLE decisions ADD COLUMN charges TEXT");
+  // 2026-12-21: a check-mark reaction from Karleigh on a still-open escalation (handled another way) turns its bar blue.
+  const ecols = db.prepare("PRAGMA table_info(escalations)").all().map((c) => c.name);
+  if (!ecols.includes("checked_by")) db.exec("ALTER TABLE escalations ADD COLUMN checked_by TEXT");
+  if (!ecols.includes("checked_at")) db.exec("ALTER TABLE escalations ADD COLUMN checked_at INTEGER");
   const row = (r) => (r ? { ...r, facts: r.facts ? JSON.parse(r.facts) : null, draft: r.draft ? JSON.parse(r.draft) : null, matched_ids: r.matched_ids ? JSON.parse(r.matched_ids) : null } : null);
 
   const api = {
@@ -84,6 +88,10 @@ function openStore(file = DB_PATH()) {
     // The live (not superseded) escalation for a ticket, newest first.
     forTicket(ticketId, test = false) {
       return row(db.prepare("SELECT * FROM escalations WHERE ticket_id = ? AND test = ? AND superseded_by IS NULL ORDER BY created_at DESC LIMIT 1").get(String(ticketId), test ? 1 : 0));
+    },
+    // Posted escalations still waiting on a decision, newest first (the check-mark sweep reads their reactions).
+    openPosted(sinceMs = 0) {
+      return db.prepare("SELECT * FROM escalations WHERE status IN ('pending_review', 'more_info') AND message_ts IS NOT NULL AND superseded_by IS NULL AND created_at >= ? ORDER BY created_at DESC").all(sinceMs).map(row);
     },
     // A record whose Slack post failed: drop it so the next click isn't treated as a duplicate.
     remove(id) { db.prepare("DELETE FROM escalations WHERE id = ? AND message_ts IS NULL").run(id); },

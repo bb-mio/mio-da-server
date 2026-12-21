@@ -238,6 +238,11 @@ function templateParts(esc) {
 // the facts as two-column label / value fields, then the payments as a two-column table. ----
 const SHOWN_PAYMENTS = 6;
 const STATUS_COLOR = { pending_review: "#EAB308", refund_approved: "#16A34A", refund_denied: "#DC2626", more_info: "#F97316", alternative: "#2563EB" };
+// Brandon, 2026-12-21: "if karleigh reacts with a check mark because of other reasons just mark the request with a Blue
+// quote block". Only while it's still open: a decided escalation keeps its decision's color (she ticks those too).
+const CHECKED_COLOR = "#2563EB";
+const OPEN = ["pending_review", "more_info"];
+const barColor = (esc) => (esc.checked_by && OPEN.includes(esc.status) ? CHECKED_COLOR : STATUS_COLOR[esc.status] || "#9CA3AF");
 const field = (label, value) => ({ type: "mrkdwn", text: clip(`*${label}*\n${value}`, 1990) });
 const cap = (s) => String(s || "").replace(/^\w/, (c) => c.toUpperCase());
 const amountCell = (r) => {
@@ -730,7 +735,7 @@ function buildPost(esc, decisions = []) {
   actions.push({ type: "button", text: { type: "plain_text", text: "Open in HubSpot" }, action_id: "succ_open_hubspot", url: esc.facts.ticket.url });
   blocks.push({ type: "actions", block_id: "succ_actions", elements: actions });
   const text = `${esc.test ? "🧪 *Test* (your DM only; nothing is written to HubSpot). " : ""}Hi Karleigh and Success Team, escalating ${p.name}'s ${p.issue} for review.`;
-  return { text, attachments: [{ color: STATUS_COLOR[esc.status] || "#9CA3AF", fallback: `Success escalation | ${p.name} | ${p.issue}`, blocks }] };
+  return { text, attachments: [{ color: barColor(esc), fallback: `Success escalation | ${p.name} | ${p.issue}`, blocks }] };
 }
 
 // ---- decision modals (PRD 8) ----
@@ -950,4 +955,4 @@ function noteHtml(kind, esc, { decision = null, names = {}, permalink = null } =
     `<p><i>${INTERNAL}</i></p>`,
   ].join("");
 }
-module.exports = { suggestedCharges, refundCandidates, featureRows, previewReply, payerLine, duplicateReply, fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, usageRows, noteHtml, ownWords, etTime, clip };
+module.exports = { barColor, CHECKED_COLOR, suggestedCharges, refundCandidates, featureRows, previewReply, payerLine, duplicateReply, fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, usageRows, noteHtml, ownWords, etTime, clip };
