@@ -423,3 +423,18 @@ test("run: a corrupt state file is an error, left as it is, and nothing is poste
   assert.strictEqual(fs.readFileSync(statePath, "utf8"), "{not json");
   assert.strictEqual(hook.sent.length, 0);
 });
+
+test("run: a month that stays stuck DMs Brandon once per month, not once ever", async () => {
+  const statePath = tmpState();
+  seeded(statePath, DEC);
+  const fail = () => sender([{ ok: false, status: 404, body: "no_service" }, { ok: false, status: 404, body: "no_service" }]);
+  const dm = sender();
+  for (const day of ["2027-01-01", "2027-01-04", "2027-01-05", "2027-02-01", "2027-02-04", "2027-02-05"]) {
+    await dd.run({ nowMs: ms(`${day}T13:00:00Z`), get: fakeGet({}), sendWebhook: fail(), sendDm: dm, statePath, log: quiet });
+  }
+  assert.strictEqual(dm.sent.length, 2);
+  assert.match(dm.sent[1].text, /December 1, 2026 to January 1, 2027.*waiting behind it/);
+  const s = dd.loadState(statePath);
+  assert.deepStrictEqual(s.posted, {});
+  assert.deepStrictEqual(Object.keys(s.lateAlerted).sort(), ["2026-12", "2027-01"]);
+});

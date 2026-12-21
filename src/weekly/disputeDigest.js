@@ -6,6 +6,7 @@
 //   node src/weekly/disputeDigest.js --dry [--month YYYY-MM | --to-date]  → print the message, send nothing
 //   node src/weekly/disputeDigest.js --dm  [--month YYYY-MM | --to-date]  → post to Brandon's DM only (tests)
 //   --dry and --dm read Stripe and build in memory; they never write the state file.
+// A month that can never post blocks later ones; to give up on it, add "YYYY-MM": { "skipped": true } under "posted" in data/dispute-digest-state.json.
 // Stripe is read through the billing vault (GET only), membership.io account only. Customer emails are fetched
 // when a message is built and never written to disk.
 "use strict";
@@ -19,7 +20,7 @@ const STATE_PATH = path.join(__dirname, "..", "..", "data", "dispute-digest-stat
 const BRANDON = "U07EHN238HZ";
 const OPEN = new Set(["needs_response", "under_review", "warning_needs_response", "warning_under_review"]);
 const DECIDED = new Set(["won", "lost"]);
-const LATE_DAY = 4; // still unposted on this day of the month → DM Brandon once
+const LATE_DAY = 4; // from the 4th of a month, an unposted digest DMs Brandon (once per month while it stays stuck)
 const EVENT_DAYS = 30; // Stripe keeps events for 30 days
 const KNOWN = new Set(["--dry", "--dm", "--month", "--to-date", "--capture"]);
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -160,7 +161,7 @@ async function deliver(send, msg, fallbackMsg) {
 // ---- Stripe (through the vault, GET only) --------------------------------------------------------------------
 // Stripe reads go through mioStripe's vault client (GET only, the mio account). This only turns [key, value] pairs into a query.
 function stripeGet(fetchImpl) {
-  const get = require("../mioStripe").makeGet({ ...(fetchImpl ? { fetchImpl } : {}), timeoutMs: 30000 });
+  const get = require("../mioStripe").makeGet({ fetchImpl, timeoutMs: 30000 });
   return (p, params = []) => get(params.length ? `${p}?${new URLSearchParams(params)}` : p);
 }
 const MAX_PAGES = 50; // 5,000 records, far above this account's volume; stops a runaway loop
@@ -231,10 +232,11 @@ async function run({ args = [], nowMs = Date.now(), get, sendWebhook, sendDm, st
   const isDue = () => !manual && !has("--capture") && Boolean(state.seededAt) && ym >= state.firstMonth && !state.posted[ym];
   async function failed(error) {
     state.lastError = `${ym}: ${error}`;
-    const lateAt = zonedMidnightMs(`${nextYm(ym)}-${String(LATE_DAY).padStart(2, "0")}`);
-    if (isDue() && nowMs >= lateAt && !state.lateAlerted[ym]) {
-      const sent = await sendDm({ text: `The dispute digest for ${monthWindow(ym).label} hasn't posted yet. Last error: ${state.lastError}` });
-      if (sent && sent.ok) state.lateAlerted[ym] = nowMs;
+    const lateAt = zonedMidnightMs(`${ymOf(ymdInTz(new Date(nowMs)))}-${String(LATE_DAY).padStart(2, "0")}`);
+    if (isDue() && nowMs >= lateAt && !state.lateAlerted[lastMonth]) {
+      const queue = ym < lastMonth ? ` Months after it (through ${lastMonth}) are waiting behind it.` : "";
+      const sent = await sendDm({ text: `The dispute digest for ${monthWindow(ym).label} hasn't posted yet.${queue} Last error: ${state.lastError}` });
+      if (sent && sent.ok) state.lateAlerted[lastMonth] = nowMs;
     }
     saveState(statePath, state);
     log(`failed: ${state.lastError}`);
@@ -323,7 +325,7 @@ if (require.main === module) {
     try {
       const { WebClient } = require("@slack/web-api");
       await new WebClient(process.env.SLACK_BOT_TOKEN).chat.postMessage({ channel: BRANDON,
-        text: `The dispute digest job failed and will try again tomorrow: ${String((e && e.message) || e).slice(0, 300)}` });
+        text: `The dispute digest job failed and will run again tomorrow: ${String((e && e.message) || e).slice(0, 300)}` });
     } catch (_) { /* nothing more to do */ }
   });
 }
