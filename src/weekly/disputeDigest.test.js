@@ -81,6 +81,11 @@ test("capture, later run: an undated new decision gets this run's time; recorded
   assert.strictEqual(s.decided.du_E.decidedAt, t1);
 });
 
+test("capture: firstMonth is the month recording actually begins, not when the empty state was made", () => {
+  const s = dd.capture(dd.emptyState(ms("2026-11-30T13:00:00Z")), { events: [], disputes: [] }, ms("2026-12-01T13:00:00Z"));
+  assert.strictEqual(s.firstMonth, "2026-12");
+});
+
 test("decidedIn: 23:30 ET on the last day is that month; 00:10 ET on the 1st is the next", () => {
   const s = dd.emptyState(ms("2026-12-21T13:00:00Z"));
   s.decided = {
@@ -143,13 +148,23 @@ test("message fallback: lines with a clickable link, no tables", () => {
   assert.match(m.blocks[5].text.text, /c@example\.com · \$47\.00 · Duplicate · Lost, no response · <https:\/\/dashboard\.stripe\.com\/disputes\/du_3\|View in Stripe>/);
 });
 
+test("summary: the win and loss percentages always add up to 100", () => {
+  const won = dd.toRow({ id: "du_w", status: "won", amount: 100, reason: "fraudulent", submissions: 1 }, "w@example.com");
+  const lost = Array.from({ length: 7 }, (_, i) =>
+    dd.toRow({ id: `du_l${i}`, status: "lost", amount: 100, reason: "fraudulent", submissions: 1 }, `l${i}@example.com`));
+  const s = dd.summary([won, ...lost]);
+  assert.match(s.winLine, /^Win: 1 of 8 \(13%\) - /);
+  assert.match(s.lossLine, /^Loss: 7 of 8 \(87%\) - /);
+});
+
 // ---- delivery ----
 test("deliver: a refused message is sent once more as lines; ok, network errors and 5xx are not", async () => {
   const s1 = sender([{ ok: false, status: 400, body: "invalid_blocks" }, { ok: true, status: 200, body: "ok" }]);
   const r1 = await dd.deliver(s1, { n: 1 }, { n: 2 });
   assert.deepStrictEqual(s1.sent, [{ n: 1 }, { n: 2 }]);
   assert.ok(r1.ok && r1.fellBack && r1.firstError === "invalid_blocks");
-  for (const first of [{ ok: true, status: 200, body: "ok" }, { ok: false, status: 0, body: "x" }, { ok: false, status: 503, body: "x" }]) {
+  for (const first of [{ ok: true, status: 200, body: "ok" }, { ok: false, status: 0, body: "x" }, { ok: false, status: 503, body: "x" },
+    { ok: false, status: 200, body: "" }]) {
     const s = sender([first]);
     await dd.deliver(s, { n: 1 }, { n: 2 });
     assert.strictEqual(s.sent.length, 1);
@@ -161,6 +176,11 @@ test("postWebhook: only 200 + 'ok' is success", async () => {
   const fetchBad = async () => ({ ok: false, status: 400, text: async () => "invalid_blocks" });
   assert.deepStrictEqual(await dd.postWebhook("https://hooks.example/x", {}, fetchOk), { ok: true, status: 200, body: "ok" });
   assert.deepStrictEqual(await dd.postWebhook("https://hooks.example/x", {}, fetchBad), { ok: false, status: 400, body: "invalid_blocks" });
+});
+
+test("postWebhook: a network error or timeout is a failed send (status 0), not a throw", async () => {
+  const fetchThrows = async () => { throw new Error("fetch failed"); };
+  assert.deepStrictEqual(await dd.postWebhook("https://hooks.example/x", {}, fetchThrows), { ok: false, status: 0, body: "fetch failed" });
 });
 
 // ---- Stripe reads ----
@@ -271,4 +291,40 @@ test("run --capture records and never posts; --to-date refuses to run unattended
   assert.strictEqual(r.action, "captured");
   assert.strictEqual(hook.sent.length, 0);
   await assert.rejects(dd.run({ args: ["--to-date"], nowMs: JAN1, get: fakeGet({}), sendWebhook: hook, sendDm: sender(), statePath, log: quiet }), /--to-date/);
+});
+
+test("run --month alone refuses: it would post a test month to the team and mark it posted", async () => {
+  const statePath = tmpState();
+  seeded(statePath, DEC);
+  const hook = sender();
+  await assert.rejects(dd.run({ args: ["--month", "2026-12"], nowMs: JAN1, get: fakeGet({}), sendWebhook: hook, sendDm: sender(), statePath, log: quiet }), /only go with --dry or --dm/);
+  assert.strictEqual(hook.sent.length, 0);
+});
+
+test("run --month rejects a month that doesn't exist", async () => {
+  const statePath = tmpState();
+  await assert.rejects(dd.run({ args: ["--dry", "--month", "2026-13"], nowMs: JAN1, get: fakeGet({}), sendWebhook: sender(), sendDm: sender(), statePath, log: quiet }), /YYYY-MM/);
+});
+
+test("run: a network error on the webhook is a failed send and counts toward the late DM", async () => {
+  const statePath = tmpState();
+  seeded(statePath, DEC);
+  const dm = sender();
+  // The real webhook path, with fetch rejecting: it must come back as { ok: false, status: 0, body: "fetch failed" }.
+  const hook = (payload) => dd.postWebhook("https://hooks.example/x", payload, async () => { throw new Error("fetch failed"); });
+  const r = await dd.run({ nowMs: ms("2027-01-05T13:00:00Z"), get: fakeGet({}), sendWebhook: hook, sendDm: dm, statePath, log: quiet });
+  assert.strictEqual(r.action, "failed");
+  assert.match(r.error, /webhook 0 fetch failed/);
+  assert.strictEqual(dm.sent.length, 1);
+});
+
+test("run: the late DM counts as sent only when Slack accepts it", async () => {
+  const statePath = tmpState();
+  seeded(statePath, DEC);
+  const fail = () => sender([{ ok: false, status: 404, body: "no_service" }, { ok: false, status: 404, body: "no_service" }]);
+  const dm = sender([{ ok: false, status: 400, body: "x" }]); // the first DM fails, later ones succeed
+  for (const day of ["2027-01-04", "2027-01-05", "2027-01-06"]) {
+    await dd.run({ nowMs: ms(`${day}T13:00:00Z`), get: fakeGet({}), sendWebhook: fail(), sendDm: dm, statePath, log: quiet });
+  }
+  assert.strictEqual(dm.sent.length, 2); // Jan 4 failed and was retried, Jan 5 succeeded, Jan 6 sent nothing
 });

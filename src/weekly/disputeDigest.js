@@ -66,6 +66,7 @@ function reversalMs(d) {
 // where it's history from before the job existed and stays undated (never counted in any month).
 function capture(state, { events, disputes }, nowMs) {
   const seeding = !state.seededAt;
+  if (seeding) state.firstMonth = ymOf(ymdInTz(new Date(nowMs)));
   for (const e of events) {
     const d = e.data && e.data.object;
     if (!d || !DECIDED.has(d.status)) continue;
@@ -96,11 +97,12 @@ function summary(rows) {
   const won = rows.filter((r) => r.status === "won").sort(byAmount);
   const lost = rows.filter((r) => r.status === "lost").sort(byAmount);
   const total = won.length + lost.length;
-  const pct = (n) => `${total ? Math.round((100 * n) / total) : 0}%`;
+  const winPct = total ? Math.round((100 * won.length) / total) : 0;
+  const lossPct = total ? 100 - winPct : 0;
   const sum = (rs) => money(rs.reduce((s, r) => s + r.amount, 0));
   return { won, lost, total,
-    winLine: `Win: ${won.length} of ${total} (${pct(won.length)}) - ${sum(won)} recovered`,
-    lossLine: `Loss: ${lost.length} of ${total} (${pct(lost.length)}) - ${sum(lost)} refunded` };
+    winLine: `Win: ${won.length} of ${total} (${winPct}%) - ${sum(won)} recovered`,
+    lossLine: `Loss: ${lost.length} of ${total} (${lossPct}%) - ${sum(lost)} refunded` };
 }
 
 const raw = (text) => ({ type: "raw_text", text });
@@ -133,16 +135,20 @@ function message({ label, pending, rows }, { tables = true } = {}) {
 // ---- delivery ------------------------------------------------------------------------------------------------
 // Incoming webhook: Slack answers 200 "ok", or a 4xx with a short error such as invalid_blocks.
 async function postWebhook(url, payload, fetchImpl = fetch) {
-  const r = await fetchImpl(url, { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload), signal: AbortSignal.timeout(20000) });
-  const body = (await r.text()).trim();
-  return { ok: r.ok && body === "ok", status: r.status, body: body.slice(0, 200) };
+  try {
+    const r = await fetchImpl(url, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload), signal: AbortSignal.timeout(20000) });
+    const body = (await r.text()).trim();
+    return { ok: r.ok && body === "ok", status: r.status, body: body.slice(0, 200) };
+  } catch (e) {
+    return { ok: false, status: 0, body: String((e && e.message) || e).slice(0, 200) };
+  }
 }
-// Tables first; if Slack refuses the message (a 4xx), once more as plain lines. No retry on a network error
-// (status 0) or a Slack outage (5xx): the next daily run tries again.
+// Tables first; only if Slack refuses the message (a 4xx), once more as plain lines. Anything else (network error =
+// status 0, 5xx, an odd 200) is left for the next daily run.
 async function deliver(send, msg, fallbackMsg) {
   const first = await send(msg);
-  if (first.ok || !first.status || first.status >= 500) return first;
+  if (first.ok || !(first.status >= 400 && first.status < 500)) return first;
   const second = await send(fallbackMsg);
   return { ...second, fellBack: true, firstError: first.body };
 }
@@ -202,9 +208,9 @@ function saveState(p, state) {
 async function run({ args = [], nowMs = Date.now(), get, sendWebhook, sendDm, statePath = STATE_PATH, log = console.log }) {
   const has = (f) => args.includes(f);
   const monthArg = has("--month") ? args[args.indexOf("--month") + 1] : null;
-  if (has("--month") && !/^\d{4}-\d{2}$/.test(String(monthArg))) throw new Error("--month needs YYYY-MM");
+  if (has("--month") && !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(monthArg))) throw new Error("--month needs YYYY-MM");
   const manual = has("--dry") || has("--dm");
-  if (has("--to-date") && !manual) throw new Error("--to-date only goes with --dry or --dm");
+  if ((has("--to-date") || has("--month")) && !manual) throw new Error("--to-date and --month only go with --dry or --dm");
   const today = ymdInTz(new Date(nowMs));
   const ym = has("--to-date") ? null : monthArg || prevYm(ymOf(today));
   const win = ym ? monthWindow(ym) : toDateWindow(nowMs);
@@ -215,8 +221,8 @@ async function run({ args = [], nowMs = Date.now(), get, sendWebhook, sendDm, st
   async function failed(error) {
     state.lastError = `${ym}: ${error}`;
     if (due && Number(today.slice(8, 10)) >= LATE_DAY && !state.lateAlerted[ym]) {
-      await sendDm({ text: `The dispute digest for ${win.label} hasn't posted yet. Last error: ${state.lastError}` });
-      state.lateAlerted[ym] = nowMs;
+      const sent = await sendDm({ text: `The dispute digest for ${win.label} hasn't posted yet. Last error: ${state.lastError}` });
+      if (sent && sent.ok) state.lateAlerted[ym] = nowMs;
     }
     saveState(statePath, state);
     log(`failed: ${state.lastError}`);
