@@ -147,5 +147,55 @@ async function deliver(send, msg, fallbackMsg) {
   return { ...second, fellBack: true, firstError: first.body };
 }
 
+// ---- Stripe (through the vault, GET only) --------------------------------------------------------------------
+function vaultGet(fetchImpl = fetch) {
+  const bv = require("../billingVault");
+  if (!bv.on()) throw new Error("BILLING_VAULT_URL not set: the digest reads Stripe only through the vault");
+  return async function get(p, params = []) {
+    const q = new URLSearchParams(params).toString();
+    const r = await fetchImpl(bv.stripeUrl("mio", `${p}${q ? `?${q}` : ""}`), { method: "GET", signal: AbortSignal.timeout(30000) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(`stripe ${r.status} on ${p}${j && j.error && j.error.code ? ` (${j.error.code})` : ""}`);
+    return j;
+  };
+}
+async function listAll(get, p, params = []) {
+  const out = [];
+  for (let after = null; ;) {
+    const j = await get(p, [...params, ["limit", "100"], ...(after ? [["starting_after", after]] : [])]);
+    out.push(...j.data);
+    if (!j.has_more || !j.data.length) return out;
+    after = j.data[j.data.length - 1].id;
+  }
+}
+async function fetchStripe(get, nowMs) {
+  const since = Math.floor(nowMs / 1000) - EVENT_DAYS * 86400;
+  const [events, disputes] = await Promise.all([
+    listAll(get, "events", [["type", "charge.dispute.closed"], ["created[gte]", String(since)]]),
+    listAll(get, "disputes"),
+  ]);
+  return { events, disputes };
+}
+async function emailFor(get, chargeId) {
+  const ch = await get(`charges/${chargeId}`, [["expand[]", "customer"]]);
+  const cust = ch.customer && typeof ch.customer === "object" ? ch.customer : {};
+  return (ch.billing_details && ch.billing_details.email) || cust.email || ch.receipt_email || "unknown";
+}
+
+// ---- state file ----------------------------------------------------------------------------------------------
+function loadState(p, nowMs) {
+  try {
+    return JSON.parse(fs.readFileSync(p, "utf8"));
+  } catch (e) {
+    if (e.code === "ENOENT") return emptyState(nowMs);
+    throw e;
+  }
+}
+function saveState(p, state) {
+  const tmp = `${p}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
+  fs.renameSync(tmp, p);
+}
+
 module.exports = { STATE_PATH, OPEN, monthWindow, toDateWindow, prevYm, nextYm, emptyState, capture, decidedIn, pendingCount,
-  money, reasonLabel, verdict, toRow, summary, message, postWebhook, deliver };
+  money, reasonLabel, verdict, toRow, summary, message, postWebhook, deliver, listAll, fetchStripe, emailFor, loadState, saveState };

@@ -162,3 +162,30 @@ test("postWebhook: only 200 + 'ok' is success", async () => {
   assert.deepStrictEqual(await dd.postWebhook("https://hooks.example/x", {}, fetchOk), { ok: true, status: 200, body: "ok" });
   assert.deepStrictEqual(await dd.postWebhook("https://hooks.example/x", {}, fetchBad), { ok: false, status: 400, body: "invalid_blocks" });
 });
+
+// ---- Stripe reads ----
+test("listAll follows has_more with starting_after", async () => {
+  const pages = { "": { data: [{ id: "a" }, { id: "b" }], has_more: true }, b: { data: [{ id: "c" }], has_more: false } };
+  const seen = [];
+  const get = async (p, params) => {
+    const after = (params.find(([k]) => k === "starting_after") || [, ""])[1];
+    seen.push(after);
+    return pages[after];
+  };
+  assert.deepStrictEqual((await dd.listAll(get, "disputes")).map((d) => d.id), ["a", "b", "c"]);
+  assert.deepStrictEqual(seen, ["", "b"]);
+});
+
+test("emailFor: billing email, then the customer's, then the receipt email", async () => {
+  const charges = {
+    ch_1: { billing_details: { email: "bill@x.com" }, customer: { email: "cust@x.com" } },
+    ch_2: { billing_details: { email: null }, customer: { email: "cust@x.com" } },
+    ch_3: { billing_details: {}, customer: "cus_123", receipt_email: "rcpt@x.com" },
+    ch_4: { billing_details: {}, customer: null },
+  };
+  const get = fakeGet({ charges });
+  assert.strictEqual(await dd.emailFor(get, "ch_1"), "bill@x.com");
+  assert.strictEqual(await dd.emailFor(get, "ch_2"), "cust@x.com");
+  assert.strictEqual(await dd.emailFor(get, "ch_3"), "rcpt@x.com");
+  assert.strictEqual(await dd.emailFor(get, "ch_4"), "unknown");
+});
