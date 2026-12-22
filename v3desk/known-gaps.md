@@ -7,7 +7,7 @@ These are things support will run into, with the Jira ticket (MIO- prefix) so a 
 | MIO-2865 | A custom domain stays "Not verified" forever when the customer's Cloudflare CNAME is proxied (orange cloud). No error is shown. | Open | Set the CNAME to DNS-only (grey cloud). |
 | MIO-4013 | A creator disconnects Stripe, but members on existing subscriptions keep being charged. | Open | Cancel the subscriptions before disconnecting. Disconnecting alone doesn't stop renewals. |
 | MIO-5512 | Connecting a Stripe account that another team used before fails with "That Stripe account is already connected to a different team." | Open | Escalate to eng. The old team's link has to be cleared. |
-| MIO-5474 | A member who made a one-time purchase finds no receipt or invoice in Plan & Billing. Subscriptions have one. | Open | Stripe's own receipt email, or the creator sends one from Stripe. |
+| MIO-5474 | A member who made a one-time purchase finds no receipt or invoice in Plan & Billing. Shipped 2026-12-22 (Live); check the admin. | Live 2026-12-22 | Check Plan & Billing for the one-time purchase receipt or invoice link. |
 | MIO-5251 | Trial start and end dates don't appear on V3 subscriptions. | Open | Check the trial dates in Stripe. |
 | MIO-5260 | A buyer with two checkout tabs open can pay for two subscriptions on the same hub. | Fix held for review | Refund the duplicate. |
 | MIO-5257 | Some podcast episodes (mp3 without an ID3 tag) won't play in Safari or on iPhone. | Open | Play in Chrome, or re-upload the file normally. |

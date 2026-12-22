@@ -140,7 +140,7 @@ Sources are written in brackets:
   - A second live subscription on the same hub is refused [MIO-5020].
   - A paid price link sells even when free sign-up is off [MIO-5587].
 - **✅ Receipt emails:** the button goes to the member's Plan & Billing page after sign-in [MIO-5518].
-- **❌ One-time purchases get no receipt or invoice link** in Plan & Billing; subscriptions do [MIO-5474].
+- **One-time purchase receipts:** shipped (MIO-5474, Live 2026-12-22); check Plan & Billing for the receipt or invoice link.
 - **Coupons:**
   - They exist under the hub's Payments, and the screen is cramped on phones [MIO-5805].
   - They moved to Stripe promotion codes [MIO-5236, Done 2026-10-28]: Stripe checks the code at checkout. They're created in the admin, never in Stripe. The admin's **New coupon** form has no duration field (Code, Discount, Works on, Ends, Uses, First purchase only) [PL 68cc8162f].
