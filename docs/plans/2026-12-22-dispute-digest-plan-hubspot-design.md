@@ -44,3 +44,13 @@ Everything here is best effort, like the loss reasons. A failed Chargebee or Hub
 ## Volume
 
 That's about 6 reads per decided dispute, so a typical month of 3 to 10 rows takes well under a minute. The table cells stay far under Slack's 10,000-character cap at that volume, and the split fallback covers anything larger.
+
+## Changes after review (shipped in 5e83ea9, 2026-12-22)
+
+- **Ticket associations are paged,** up to 1,000 ids per contact, and batch-read 100 at a time.
+- **Subjects have their whitespace collapsed** before clipping.
+- **The contact search uses the lowercase email.**
+- **Generic Stripe descriptions are skipped** ("Subscription creation", "Subscription update", "Subscription cycle"), so the Plan falls through to the metadata name or the Checkout line item.
+- **For Chargebee,** an exact `plan` / `plan_item_price` line is picked before any other "plan" line, so a `plan_setup` fee can't show as the plan.
+- **Best-effort read failures are logged to stderr** (status only, never an email).
+- **Checked on 2026-12-22:** every 2026 direct-sale dispute charge has a real product name as its description.

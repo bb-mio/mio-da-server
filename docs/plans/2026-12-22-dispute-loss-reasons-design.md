@@ -59,3 +59,11 @@ When the message is built, each lost dispute is read once with `GET disputes/{id
 ## Unchanged
 
 - Threading. It stays a single webhook message unless the Support Team DM becomes a private channel.
+
+## Changes after review (shipped in 5e83ea9, 2026-12-22)
+
+- **Rule 3 needs at least one filled field.** A dispute with no fields filled no longer reads as "Only the auto-filled details were sent."
+- **A dispute that can't be read** (a failed GET, or a response without `evidence_details`) shows "Couldn't read the evidence from Stripe." in its cell, and the digest still posts.
+- **The line-by-line fallback** is split into sections of at most 2,900 characters, under Slack's 3,000 limit.
+- **An empty reasons cell** shows "-".
+- **Read failures are logged to stderr** (status only, never an email).
