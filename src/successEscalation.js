@@ -39,6 +39,14 @@ const CHECK_POLL_MS = Number(process.env.SUCCESS_CHECK_POLL_MS || 2 * 60 * 1000)
 const CHECK_WINDOW_MS = 60 * 86400000;
 const CHECK_NAMES = ["white_check_mark", "heavy_check_mark", "ballot_box_with_check"];
 const CHECKERS = () => String(process.env.SUCCESS_CHECK_USERS || "U044W8RLJ0K").split(",").map((s) => s.trim()).filter(Boolean);
+// Decisions written as thread replies (Brandon, 2026-12-22: "can be marked according to comment + check mark ... use a
+// touch of Grok"): the same sweep reads the threads of open escalations; a new reply from a checker is read by Grok
+// (successReplies.js) and recorded as their decision. SUCCESS_REPLY_READ=0 turns it off. A reply read long after it
+// was written (the DA was down, or the first backfill) is marked quietly: the card and status lines change, nobody is
+// pinged and no HubSpot note is written. A Grok failure is retried 10 minutes later.
+const READ_REPLIES = () => process.env.SUCCESS_REPLY_READ !== "0";
+const QUIET_AFTER_MS = 6 * 3600000;
+const REPLY_RETRY_MS = 10 * 60 * 1000;
 const LOADING = "Gathering the ticket, the billing (Chargebee, Stripe) and their usage. This takes about a minute; you can keep working, the preview appears here.";
 const newId = () => `ESC-${Date.now().toString(36).toUpperCase()}${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
 
@@ -286,19 +294,20 @@ function checkedBy(esc, reactions) {
 }
 // Read the reactions on open escalations' posts (one history read per channel and page) and re-color the ones whose
 // check mark came or went.
-async function sweepChecks(client, d, now = Date.now()) {
-  const open = store().openPosted(now - CHECK_WINDOW_MS);
+// Then, for posts whose thread has a reply not read yet, what the decider wrote there (readReplies).
+async function sweepChecks(client, d, now = Date.now(), { replies = READ_REPLIES(), quiet = false, dry = false, classify, results = null, only = null } = {}) {
+  const open = store().openPosted(now - CHECK_WINDOW_MS).filter((e) => !only || e.id === only);
   const byChannel = {};
   for (const e of open) (byChannel[e.target_channel] = byChannel[e.target_channel] || []).push(e);
   let changed = 0;
   for (const [channel, list] of Object.entries(byChannel)) {
     const tss = list.map((e) => Number(e.message_ts));
-    const reactions = {};
+    const reactions = {}, threads = {};
     let cursor;
     try {
       for (let page = 0; page < 10; page++) {
         const h = await client.conversations.history({ channel, oldest: String(Math.min(...tss) - 1), latest: String(Math.max(...tss) + 1), inclusive: true, limit: 200, ...(cursor ? { cursor } : {}) });
-        for (const m of h.messages || []) reactions[m.ts] = m.reactions || [];
+        for (const m of h.messages || []) { reactions[m.ts] = m.reactions || []; threads[m.ts] = { count: m.reply_count || 0, latest: m.latest_reply || null }; }
         cursor = h.response_metadata && h.response_metadata.next_cursor;
         if (!h.has_more || !cursor) break;
       }
@@ -306,17 +315,99 @@ async function sweepChecks(client, d, now = Date.now()) {
     for (const e of list) {
       if (!(e.message_ts in reactions)) continue; // not read (deleted, or beyond the pages): leave it as it is
       const by = checkedBy(e, reactions[e.message_ts]);
-      if ((by || null) === (e.checked_by || null)) continue;
+      if ((by || null) === (e.checked_by || null) || dry) continue;
       store().setFields(e.id, { checked_by: by, checked_at: by ? now : null });
       try { await refreshPost(client, store().get(e.id)); changed++; d.log(`success escalation ${e.id}: ${by ? `checked by ${by}, bar blue` : "check mark removed, bar back to its status"}`); }
       catch (err) { d.log(`success check re-color ${e.id}: ${err.data ? err.data.error : err.message}`); }
+    }
+    if (!replies) continue;
+    for (const e of list) {
+      const t = threads[e.message_ts];
+      if (!t || !t.count || (e.reply_read_ts && t.latest && Number(t.latest) <= Number(e.reply_read_ts))) continue;
+      try {
+        const r = await readReplies(client, d, store().get(e.id), { now, quiet, dry, ...(classify ? { classify } : {}) });
+        if (results) results.push({ id: e.id, ...r });
+        if (r.outcome === "marked") changed++;
+      } catch (err) { d.log(`success reply read ${e.id}: ${err.data ? err.data.error : err.message}`); }
     }
   }
   return changed;
 }
 
+// ---- decisions written as thread replies (successReplies.js) ----
+const replyRetry = new Map();
+let botUser = null;
+async function botUserId(client) {
+  if (!botUser) { try { botUser = (await client.auth.test()).user_id; } catch {} }
+  return botUser;
+}
+// Read one open escalation's thread. A new reply from a decider → Grok's reading → their decision, recorded like a
+// click (via "thread"). → { outcome, verdict?, dec?, at? }. Nothing is written on a dry run.
+async function readReplies(client, d, e, { now = Date.now(), quiet = false, dry = false, classify = (x) => require("./successReplies").classify(x) } = {}) {
+  if ((replyRetry.get(e.id) || 0) > now) return { outcome: "waiting to retry" };
+  const sr = require("./successReplies");
+  const msgs = [];
+  let cursor;
+  for (let page = 0; page < 5; page++) {
+    const r = await client.conversations.replies({ channel: e.target_channel, ts: e.message_ts, limit: 200, ...(cursor ? { cursor } : {}) });
+    msgs.push(...(r.messages || []));
+    cursor = r.response_metadata && r.response_metadata.next_cursor;
+    if (!r.has_more || !cursor) break;
+  }
+  const me = await botUserId(client);
+  const replies = msgs.filter((m) => m.ts !== e.message_ts);
+  const newest = replies.reduce((a, m) => (Number(m.ts) > Number(a || 0) ? m.ts : a), e.reply_read_ts || null);
+  const markRead = () => { if (!dry && newest && newest !== e.reply_read_ts) store().setFields(e.id, { reply_read_ts: newest }); };
+  const deciders = [...CHECKERS(), ...(e.test ? [e.initiator] : [])];
+  const people = replies.filter((m) => m.user && m.user !== me && String(m.text || "").trim());
+  const fresh = people.filter((m) => deciders.includes(m.user) && Number(m.ts) > Number(e.reply_read_ts || 0));
+  if (!fresh.length) { markRead(); return { outcome: "no new reply from the decider" }; }
+
+  const nm = {};
+  for (const m of people) for (const id of [m.user, ...[...String(m.text).matchAll(/<@([A-Z0-9]+)/g)].map((x) => x[1])]) if (!(id in nm)) nm[id] = await nameOf(client, id);
+  const lines = people.map((m, i) => ({ n: i + 1, ts: m.ts, user: m.user, raw: m.text, who: nm[m.user] || m.user, decider: deciders.includes(m.user), isNew: fresh.includes(m), at: draft.etTime(Number(m.ts) * 1000), text: sr.plainText(m.text, (id) => nm[id] || "someone") }));
+  const cb = e.facts && e.facts.chargebee;
+  const r = await classify({
+    request: { type: (e.draft && e.draft.request_type) || "", downgradeTo: e.draft && e.draft.downgrade_to, issue: e.draft && e.draft.issue, review: draft.templateParts(e).review, plan: cb && cb.ok && cb.plan ? cb.plan.label : "" },
+    charges: draft.replyCandidates(e).map((c) => c.text),
+    checked: !!(e.checked_by && deciders.includes(e.checked_by)),
+    status: (STATUS[e.status] || {}).label,
+    lines,
+  });
+  if (r.error) {
+    replyRetry.set(e.id, now + REPLY_RETRY_MS);
+    d.log(`success escalation ${e.id}: the decider's reply wasn't read (${r.error}); trying again in 10 minutes`);
+    return { outcome: "not read", error: r.error };
+  }
+  replyRetry.delete(e.id);
+  const v = r.verdict;
+  // The reply the decision rests on: the one Grok named if it's the decider's, else their newest.
+  const at = lines.find((l) => l.n === v.message && l.decider) || [...lines].reverse().find((l) => l.isNew);
+  const sure = v.confidence >= sr.MIN_CONFIDENCE();
+  const dec = sure ? draft.replyDecision(v, e, { text: at.text }) : null;
+  const base = { verdict: v, at: { ts: at.ts, who: at.who, text: at.text } };
+  if (!dec) {
+    markRead();
+    d.log(`success escalation ${e.id}: ${at.who}'s reply read, ${!sure ? `not sure enough to mark (${v.decision}, ${v.confidence}%)` : "no decision yet"}: ${v.summary}`);
+    return { outcome: sure ? "no decision" : "unsure", ...base };
+  }
+  if (dec.status_to === e.status) { markRead(); return { outcome: "unchanged", ...base, dec }; }
+  if (dry) return { outcome: "would mark", ...base, dec, quiet: quiet || now - Number(at.ts) * 1000 > QUIET_AFTER_MS };
+  const t = store().transition(e.id, e.version, dec.status_to, { ...dec, actor: at.user, via_ts: at.ts });
+  if (!t.ok) return { outcome: "changed meanwhile", ...base };
+  markRead();
+  const record = store().decisions(e.id).slice(-1)[0];
+  const silent = quiet || now - Number(at.ts) * 1000 > QUIET_AFTER_MS;
+  if (silent) {
+    try { await refreshPost(client, t.esc); } catch (err) { d.log(`success post update (${e.id}): ${err.data ? err.data.error : err.message}`); }
+    await syncStatus(client, t.esc, d);
+  } else await afterDecision(client, t.esc, record, d, { mentioned: new RegExp(`<@${e.initiator}[|>]`).test(at.raw || "") });
+  d.log(`success escalation ${e.id}: ${(STATUS[dec.status_to] || {}).label} from ${at.who}'s reply in the thread (Grok ${v.confidence}%${silent ? ", marked quietly" : ""}): ${v.summary}`);
+  return { outcome: "marked", ...base, dec, quiet: silent };
+}
+
 // ---- decisions (PRD 8) ----
-async function afterDecision(client, esc, dec, d) {
+async function afterDecision(client, esc, dec, d, { mentioned = false } = {}) {
   try { await refreshPost(client, esc); } catch (e) { d.log(`success post update (${esc.id}): ${e.data ? e.data.error : e.message}`); }
   // Who's pinged: an approval always pings the agent who escalated (they process it); a re-open pings whoever
   // asked for more information; anything else pings the agent unless they decided it themselves.
@@ -326,7 +417,11 @@ async function afterDecision(client, esc, dec, d) {
     const asker = store().decisions(esc.id).filter((x) => x.status_to === "more_info").slice(-1)[0];
     if (!esc.test && asker && asker.actor !== dec.actor) ping = asker.actor;
   } else if (esc.initiator !== dec.actor) ping = esc.initiator;
-  await client.chat.postMessage({ channel: esc.target_channel, thread_ts: esc.message_ts, text: draft.decisionReply(dec, ping), unfurl_links: false }).catch((e) => d.log(`success decision reply (${esc.id}): ${e.message}`));
+  // Read from the decider's reply: an agent that reply already @-mentions has been told, unless it's an approval (this
+  // reply carries the refund link). The decider is named, not pinged: it's their own reply.
+  if (dec.via === "thread" && mentioned && dec.action !== "approve") ping = null;
+  const who = dec.via === "thread" ? await nameOf(client, dec.actor) : null;
+  await client.chat.postMessage({ channel: esc.target_channel, thread_ts: esc.message_ts, text: draft.decisionReply(dec, ping, who ? (id) => (id === dec.actor ? who : id) : null), unfurl_links: false }).catch((e) => d.log(`success decision reply (${esc.id}): ${e.message}`));
   await syncStatus(client, esc, d);
   await writeNote(client, esc, dec.action === "update" ? "updated" : "decision", dec, d);
 }
@@ -515,7 +610,13 @@ function register(app, { hubspot, log = () => {}, overrides = {} } = {}) {
   const timer = setInterval(() => { retryNotes(d).catch((e) => log(`HubSpot note retry: ${e.message}`)); }, NOTE_RETRY_MS);
   if (timer.unref) timer.unref();
   if (app.client && CHECK_POLL_MS > 0) {
-    const sweep = () => sweepChecks(app.client, d).catch((e) => log(`success check sweep: ${e.message}`));
+    // One sweep at a time: reading replies waits on Grok (about 30 s each), longer than the gap between sweeps.
+    let busy = false;
+    const sweep = async () => {
+      if (busy) return;
+      busy = true;
+      try { await sweepChecks(app.client, d); } catch (e) { log(`success check sweep: ${e.message}`); } finally { busy = false; }
+    };
     const first = setTimeout(sweep, 30000), checks = setInterval(sweep, CHECK_POLL_MS);
     if (first.unref) first.unref();
     if (checks.unref) checks.unref();
@@ -602,8 +703,21 @@ async function cli(argv) {
   const [cmd, ticketId] = argv;
   const ui = argv.indexOf("--user");
   const user = ui >= 0 ? argv[ui + 1] : "U07EHN238HZ";
-  if (!["test-card", "test-post"].includes(cmd) || !ticketId) { console.error("usage: node src/successEscalation.js test-card|test-post <ticketId> [--user <slackId>]"); process.exit(2); }
   const { WebClient } = require("@slack/web-api");
+  // Mark the open escalations from the decider's thread replies, quietly (the first backfill): `--dry` only prints
+  // what Grok reads, `--id ESC-…` does one.
+  if (cmd === "mark-replies") {
+    const client = new WebClient(process.env.SLACK_BOT_TOKEN, { timeout: 30000 });
+    const results = [];
+    const ii = argv.indexOf("--id");
+    await sweepChecks(client, { log: (m) => console.log(m), alert: () => {} }, Date.now(), { replies: true, quiet: true, dry: argv.includes("--dry"), results, only: ii >= 0 ? argv[ii + 1] : null });
+    for (const r of results) {
+      const v = r.verdict;
+      console.log(`${r.id}: ${r.outcome}${v ? ` | ${v.decision} ${v.confidence}% | ${v.summary}` : ""}${r.dec ? ` | → ${r.dec.status_to}${r.dec.amount != null ? ` $${r.dec.amount}` : ""}${r.dec.amount_note ? ` (${r.dec.amount_note})` : ""}${r.dec.scope ? ` [${r.dec.scope}]` : ""}${r.dec.category ? ` {${r.dec.category}}` : ""}${r.dec.charge_ref ? ` <${r.dec.charge_ref}>` : ""}` : ""}${r.error ? ` | ${r.error}` : ""}`);
+    }
+    process.exit(0);
+  }
+  if (!["test-card", "test-post"].includes(cmd) || !ticketId) { console.error("usage: node src/successEscalation.js test-card|test-post <ticketId> [--user <slackId>] | mark-replies [--dry] [--id ESC-…]"); process.exit(2); }
   const client = new WebClient(process.env.SLACK_BOT_TOKEN, { timeout: 30000 });
   const hubspot = require("./hubspotClient").createHubspotClient();
   const im = (await client.conversations.open({ users: user })).channel.id;
@@ -632,4 +746,4 @@ async function cli(argv) {
 
 if (require.main === module) cli(process.argv.slice(2)).catch((e) => { console.error("FAILED", e.data ? JSON.stringify(e.data) : e.message); process.exit(1); });
 
-module.exports = { sweepChecks, checkedBy, escalateIntent, fromMention, submitDraft, register, interceptOldEscalate, cardButton, parseValue, canDecide, canReopen, withStatusBlock, postEscalation, afterDecision, writeNote, retryNotes, flushNote, useStore, makeDeps, MODE, TARGET };
+module.exports = { readReplies, sweepChecks, checkedBy, escalateIntent, fromMention, submitDraft, register, interceptOldEscalate, cardButton, parseValue, canDecide, canReopen, withStatusBlock, postEscalation, afterDecision, writeNote, retryNotes, flushNote, useStore, makeDeps, MODE, TARGET };

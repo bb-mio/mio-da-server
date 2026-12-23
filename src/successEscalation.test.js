@@ -1557,3 +1557,157 @@ test("downgrade: Approve takes the plan and when; the agent gets the subscriptio
   assert.equal(sd.decisionLine({ ...dn, actor: "UKARLEIGH" }), "🔴 <@UKARLEIGH> denied the downgrade. Reason: Keep Scale until renewal");
   assert.equal(sd.barColor({ status: "downgrade_approved" }), "#16A34A");
 });
+
+// ---- decisions written as thread replies (Brandon, 2026-12-22: "can be marked according to comment + check mark ...
+// use a touch of Grok to help you identify") ----
+const sr = require("./successReplies");
+
+test("thread replies: Grok's answer is checked; Slack text becomes plain words without emails or links", () => {
+  const v = sr.parseVerdict('Here you go:\n```json\n{"decision":"refund_approved","confidence":"92","message":2,"summary":"Refund $109 and cancel.","charges":[1,1,"x",99],"amount":"$1,225.50","fee":true,"cancel":true,"downgrade_to":"Grow yearly","timing":"soon","category":""}\n```');
+  assert.deepStrictEqual([v.decision, v.confidence, v.message, v.charges, v.amount, v.fee, v.cancel, v.downgrade_to, v.timing], ["refund_approved", 92, 2, [1], 1225.5, true, true, "grow", "unknown"]);
+  assert.equal(sr.parseVerdict('{"decision":"approve"}'), null, "only the listed decisions");
+  assert.equal(sr.parseVerdict("no json here"), null);
+  assert.equal(sr.plainText("<@U01J778ALH1> Refund approved for Kevin ($109), see <https://searchie.chargebee.com/d/x|searchie.chargebee.com/d/…> and <mailto:k@x.com|k@x.com> &amp; k@x.com *Sent using* <@U0BSDRHD4V9>", (id) => (id === "U01J778ALH1" ? "Sam" : "Build")),
+    "@Sam Refund approved for Kevin ($109), see [link] and [email] & [email]");
+  const prompt = sr.buildPrompt({ request: { type: "refund", issue: "refund after renewal" }, charges: ["$109.00 · Dec 18, 2026 · Pro"], checked: true, status: "Pending review",
+    lines: [{ n: 1, who: "Karleigh", decider: true, isNew: true, at: "Dec 21, 3:54 PM ET", text: "Refund approved" }] });
+  assert.match(prompt, /\[1\] \$109\.00 · Dec 18, 2026 · Pro/);
+  assert.match(prompt, /The decider's check mark on the post: yes/);
+  assert.match(prompt, /\[1\] Karleigh \(DECIDER\) \[NEW\], Dec 21, 3:54 PM ET: Refund approved/);
+  assert.match(prompt, /Do not search the web/);
+});
+
+test("thread replies: Karleigh's reply is read by Grok and recorded as her decision; the card, the thread and the read mark follow", async () => {
+  const { file, dir } = storeFile();
+  const s = openStore(file);
+  se.useStore(s);
+  try {
+    const f = await sf.gatherFacts({ ticketId: "52435462817", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess() });
+    const now = Date.now(), sec = (ms) => (ms / 1000).toFixed(6);
+    const base = { facts: f, draft: { issue: "refund after renewal", request: "r", reason: "x", review_requested: "Approve a refund?", request_type: "refund" }, initiator: "UAGENT", snapshot_at: now };
+    const mk = (id, ts, n) => { s.create({ ...base, id, draft_id: `d${id}`, ticket_id: `T${id}`, created_at: now - n * 1000 }); s.setFields(id, { target_channel: "CSUCC", message_ts: ts }); };
+    mk("E1", "100.1", 5); mk("E2", "100.2", 4); mk("E3", "100.3", 3); mk("E4", "100.4", 2); mk("E5", "100.5", 1);
+    const K = "U044W8RLJ0K";
+    const recent = sec(now - 60000), r2 = sec(now - 59000), r3 = sec(now - 58000), r4 = sec(now - 57000), old = sec(now - 2 * 86400000);
+    const threads = {
+      // Approved, with a cancel, by Karleigh via the Build app.
+      "100.1": [{ ts: "100.1", user: "UDA" }, { ts: "100.11", user: "UDA", text: "📝 Note sent to HubSpot" }, { ts: recent, user: K, bot_id: "BBUILD", text: "Refund approved for Kevin ($119). Please also cancel his subscription *Sent using* <@U0BSDRHD4V9>" }],
+      // A question to the agent: more information.
+      "100.2": [{ ts: "100.2", user: "UDA" }, { ts: r2, user: K, text: "<@UAGENT> did she ask for a refund?" }],
+      // Only an agent wrote: Grok isn't asked.
+      "100.3": [{ ts: "100.3", user: "UDA" }, { ts: r3, user: "UAGENT", text: "marking as approved for full $119" }],
+      // Grok isn't sure: nothing changes.
+      "100.4": [{ ts: "100.4", user: "UDA" }, { ts: r4, user: K, text: "hmm let me think" }],
+      // An old reply (the backfill): marked without a ping or a thread reply.
+      "100.5": [{ ts: "100.5", user: "UDA" }, { ts: old, user: K, text: "no refund, they used the account all year" }],
+    };
+    const latest = (ts) => threads[ts].slice(-1)[0].ts;
+    const asked = [], posted = [], updates = [], replyReads = [];
+    const client = {
+      auth: { test: async () => ({ user_id: "UDA" }) },
+      users: { info: async ({ user }) => ({ user: { profile: { real_name: { [K]: "Karleigh", UAGENT: "Sam", U0BSDRHD4V9: "Build" }[user] || user } } }) },
+      conversations: {
+        history: async () => ({ messages: Object.keys(threads).map((ts) => ({ ts, reactions: ts === "100.1" ? [{ name: "white_check_mark", users: [K] }] : [], reply_count: threads[ts].length - 1, latest_reply: latest(ts) })), has_more: false }),
+        replies: async ({ ts }) => { replyReads.push(ts); return { messages: threads[ts], has_more: false }; },
+      },
+      chat: { update: async (a) => { updates.push(a); return {}; }, postMessage: async (a) => { posted.push(a); return { ts: "200.1" }; } },
+    };
+    const verdicts = {
+      "100.1": { decision: "refund_approved", confidence: 95, message: 1, summary: "Refund $119 and cancel.", charges: [1], amount: 119, fee: false, cancel: true, downgrade_to: "", timing: "unknown", category: "" },
+      "100.2": { decision: "more_info", confidence: 90, message: 1, summary: "Asks if she asked for a refund.", charges: [], amount: null, fee: false, cancel: false, downgrade_to: "", timing: "unknown", category: "" },
+      "100.4": { decision: "refund_approved", confidence: 40, message: 1, summary: "Unclear.", charges: [], amount: null, fee: false, cancel: false, downgrade_to: "", timing: "unknown", category: "" },
+      "100.5": { decision: "refund_denied", confidence: 88, message: 1, summary: "No refund.", charges: [], amount: null, fee: false, cancel: false, downgrade_to: "", timing: "unknown", category: "" },
+    };
+    const classify = async (input) => { asked.push(input); const ts = Object.keys(threads).find((t) => threads[t].some((m) => input.lines.some((l) => l.ts === m.ts && m.ts !== t))); return { verdict: verdicts[ts] }; };
+    const d = { log: () => {} };
+    await se.sweepChecks(client, d, now, { classify });
+
+    assert.equal(asked.length, 4, "Grok reads only threads with a reply from Karleigh");
+    const a1 = asked.find((x) => x.lines[0].text.startsWith("Refund approved"));
+    assert.deepStrictEqual([a1.checked, a1.lines.length, a1.lines[0].who, a1.lines[0].decider, a1.lines[0].isNew], [true, 1, "Karleigh", true, true], "the DA's own replies aren't sent; her check mark is");
+    assert.equal(a1.lines[0].text, "Refund approved for Kevin ($119). Please also cancel his subscription");
+    assert.equal(a1.charges[0], "$119 · Nov 4, 2026 · membership.io plan");
+
+    const e1 = s.get("E1"), d1 = s.decisions("E1")[0];
+    assert.equal(e1.status, "refund_approved");
+    assert.deepStrictEqual([d1.actor, d1.action, d1.via, d1.via_ts, d1.amount, d1.scope], [K, "approve", "thread", recent, 119, "Cancel subscription"]);
+    assert.match(d1.charge_ref, /Nov 4, 2026 \(Chargebee\)$/);
+    assert.equal(e1.reply_read_ts, recent);
+    const card = updates.find((u) => u.ts === "100.1" && u.attachments[0].color === "#16A34A");
+    assert.ok(card, "the card turns green");
+    assert.ok(texts(card.attachments[0].blocks).some((t) => /Refund and Cancel\* approved by <@U044W8RLJ0K> in the thread: \*\$119\*, 1 charge/.test(t)));
+    const r1 = posted.find((p) => p.thread_ts === "100.1" && /Refund and Cancel approved/.test(p.text));
+    assert.match(r1.text, /^✅ \*Refund and Cancel approved\* · <@UAGENT>/, "the agent is pinged with the refund link");
+    assert.match(r1.text, /\*Approved by:\* Karleigh \(reply in the thread\)/, "Karleigh is named, not pinged");
+    assert.ok(!/<@U044W8RLJ0K>/.test(r1.text));
+    assert.match(r1.text, /Marked from the reply above/);
+
+    assert.equal(s.get("E2").status, "more_info");
+    const reply2 = posted.find((p) => p.thread_ts === "100.2" && /More information needed/.test(p.text));
+    assert.ok(reply2 && !/<@UAGENT>/.test(reply2.text.split("\n")[0]), "her reply already @-mentions the agent: no second ping");
+
+    assert.equal(s.get("E3").status, "pending_review");
+    assert.equal(s.get("E3").reply_read_ts, r3, "read, nothing to decide");
+    assert.equal(s.get("E4").status, "pending_review", "not sure enough: unchanged");
+    assert.equal(s.get("E4").reply_read_ts, r4);
+
+    assert.equal(s.get("E5").status, "refund_denied");
+    assert.ok(!posted.some((p) => p.thread_ts === "100.5"), "an old reply is marked quietly");
+    assert.ok(updates.some((u) => u.ts === "100.5" && u.attachments[0].color === "#DC2626"));
+
+    // Next sweep: nothing new, no thread is read again.
+    replyReads.length = 0; asked.length = 0;
+    await se.sweepChecks(client, d, now + 1000, { classify });
+    assert.deepStrictEqual([replyReads.length, asked.length], [0, 0]);
+
+    // A later reply on the more-info one: read again, and it moves on.
+    const later = sec(now + 5000);
+    threads["100.2"].push({ ts: later, user: K, text: "ok yes refund minus 5%" });
+    verdicts["100.2"] = { ...verdicts["100.2"], decision: "refund_approved", message: 2, charges: [1], fee: true, summary: "Refund minus 5%." };
+    await se.sweepChecks(client, d, now + 6000, { classify });
+    const e2 = s.get("E2"), d2 = s.decisions("E2").slice(-1)[0];
+    assert.equal(e2.status, "refund_approved");
+    assert.deepStrictEqual([d2.amount, d2.amount_note, d2.comment], [113.05, "full $119 minus 5% fee of $5.95", "ok yes refund minus 5%"]);
+    assert.equal(asked.slice(-1)[0].lines.filter((l) => l.isNew).length, 1, "only the new reply is marked new");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("thread replies: Grok down leaves it unread and retries later; a dry run writes nothing; a downgrade reply takes the plan", async () => {
+  const { file, dir } = storeFile();
+  const s = openStore(file);
+  se.useStore(s);
+  try {
+    const now = Date.now(), recent = ((now - 1000) / 1000).toFixed(6);
+    const esc = await downgradeEsc();
+    s.create({ ...esc, id: "G1", draft_id: "dG1", ticket_id: "TG1" });
+    s.setFields("G1", { target_channel: "CSUCC", message_ts: "300.1" });
+    const client = {
+      auth: { test: async () => ({ user_id: "UDA" }) },
+      users: { info: async () => ({ user: { profile: { real_name: "Karleigh" } } }) },
+      conversations: {
+        history: async () => ({ messages: [{ ts: "300.1", reactions: [], reply_count: 1, latest_reply: recent }], has_more: false }),
+        replies: async () => ({ messages: [{ ts: "300.1", user: "UDA" }, { ts: recent, user: "U044W8RLJ0K", text: "Downgrade approved, move them to Grow at renewal" }] }),
+      },
+      chat: { update: async () => ({}), postMessage: async () => ({ ts: "1" }) },
+    };
+    let calls = 0;
+    const logs = [];
+    await se.sweepChecks(client, { log: (m) => logs.push(m) }, now, { classify: async () => { calls++; return { error: "Grok: timed out after 120s" }; } });
+    assert.equal(s.get("G1").reply_read_ts, null, "not marked read");
+    assert.ok(logs.some((l) => /wasn't read \(Grok: timed out/.test(l)));
+    await se.sweepChecks(client, { log: () => {} }, now + 60000, { classify: async () => { calls++; return { error: "x" }; } });
+    assert.equal(calls, 1, "no retry within 10 minutes");
+    const v = { decision: "downgrade_approved", confidence: 90, message: 1, summary: "Grow at renewal.", charges: [], amount: null, fee: false, cancel: false, downgrade_to: "grow", timing: "renewal", category: "" };
+    const results = [];
+    await se.sweepChecks(client, { log: () => {} }, now + 11 * 60000, { dry: true, results, classify: async () => ({ verdict: v }) });
+    assert.equal(results[0].outcome, "would mark");
+    assert.deepStrictEqual([s.get("G1").status, s.get("G1").reply_read_ts], ["pending_review", null], "a dry run writes nothing");
+    await se.sweepChecks(client, { log: () => {} }, now + 12 * 60000, { classify: async () => ({ verdict: v }) });
+    const dec = s.decisions("G1").slice(-1)[0];
+    assert.deepStrictEqual([s.get("G1").status, dec.category, dec.scope, dec.amount_note, dec.refund_link, dec.via], ["downgrade_approved", "Grow", "renewal", "at renewal on Dec 4, 2026", "https://cb.example/d/subscriptions/s1", "thread"]);
+    // Alternative and more-info readings map to Other, with her words as the response.
+    const alt = sd.replyDecision({ decision: "alternative", category: "Reactivate legacy plan", charges: [] }, esc, { text: "let's reactivate her" });
+    assert.deepStrictEqual([alt.action, alt.status_to, alt.category, alt.comment], ["other", "alternative", "Reactivate legacy plan", "let's reactivate her"]);
+    assert.equal(sd.replyDecision({ decision: "none" }, esc), null);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

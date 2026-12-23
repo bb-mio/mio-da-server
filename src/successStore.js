@@ -65,6 +65,11 @@ function openStore(file = DB_PATH()) {
   const ecols = db.prepare("PRAGMA table_info(escalations)").all().map((c) => c.name);
   if (!ecols.includes("checked_by")) db.exec("ALTER TABLE escalations ADD COLUMN checked_by TEXT");
   if (!ecols.includes("checked_at")) db.exec("ALTER TABLE escalations ADD COLUMN checked_at INTEGER");
+  // 2026-12-22: decisions written as thread replies (successReplies.js): the newest reply already read, and on a decision
+  // where it came from ("thread") and which reply.
+  if (!ecols.includes("reply_read_ts")) db.exec("ALTER TABLE escalations ADD COLUMN reply_read_ts TEXT");
+  if (!cols.includes("via")) db.exec("ALTER TABLE decisions ADD COLUMN via TEXT");
+  if (!cols.includes("via_ts")) db.exec("ALTER TABLE decisions ADD COLUMN via_ts TEXT");
   const row = (r) => (r ? { ...r, facts: r.facts ? JSON.parse(r.facts) : null, draft: r.draft ? JSON.parse(r.draft) : null, matched_ids: r.matched_ids ? JSON.parse(r.matched_ids) : null } : null);
 
   const api = {
@@ -110,8 +115,8 @@ function openStore(file = DB_PATH()) {
         const cur = db.prepare("SELECT status, version FROM escalations WHERE id = ?").get(id);
         if (!cur || cur.version !== version) return false;
         db.prepare("UPDATE escalations SET status = ?, version = version + 1 WHERE id = ? AND version = ?").run(toStatus, id, version);
-        db.prepare(`INSERT INTO decisions (escalation_id, at, actor, action, status_from, status_to, comment, category, charge_ref, amount, currency, scope, override_reason, refund_link, amount_note, cancel_link, cancel_label, charges)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, now, d.actor, d.action, cur.status, toStatus, d.comment || null, d.category || null, d.charge_ref || null, d.amount == null ? null : Number(d.amount), d.currency || null, d.scope || null, d.override_reason || null, d.refund_link || null, d.amount_note || null, d.cancel_link || null, d.cancel_label || null, Array.isArray(d.charges) ? JSON.stringify(d.charges) : d.charges || null);
+        db.prepare(`INSERT INTO decisions (escalation_id, at, actor, action, status_from, status_to, comment, category, charge_ref, amount, currency, scope, override_reason, refund_link, amount_note, cancel_link, cancel_label, charges, via, via_ts)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, now, d.actor, d.action, cur.status, toStatus, d.comment || null, d.category || null, d.charge_ref || null, d.amount == null ? null : Number(d.amount), d.currency || null, d.scope || null, d.override_reason || null, d.refund_link || null, d.amount_note || null, d.cancel_link || null, d.cancel_label || null, Array.isArray(d.charges) ? JSON.stringify(d.charges) : d.charges || null, d.via || null, d.via_ts || null);
         return true;
       });
       const ok = tx();

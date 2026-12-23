@@ -696,7 +696,9 @@ function moneyIn(text) {
 const amountText = (d) => (d.amount != null ? `*${amt(d.amount, d.currency || "USD")}*${d.amount_note ? ` (${d.amount_note})` : ""}` : d.amount_note || "amount not given");
 const scopeText = (s) => (s === CANCEL_SCOPE ? "Also cancel the subscription" : `Scope: ${s}`);
 function decisionLine(d) {
-  const who = `<@${d.actor}>`;
+  // A decision read from a thread reply says so, and its words are cut short on the card (the reply is right there).
+  const who = `<@${d.actor}>${d.via === "thread" ? " in the thread" : ""}`;
+  if (d.via === "thread" && d.comment) d = { ...d, comment: clip(d.comment, 160) };
   const over = d.override_reason ? ` (changed the earlier decision: ${d.override_reason})` : "";
   // The card's history is a summary (Brandon, 2026-11-26: "Dont need to list the links to the invoices in decision
   // history. Just show number of charges"); the links are in the thread reply and the HubSpot note.
@@ -722,7 +724,7 @@ function chargesOf(d) {
   return Array.isArray(c) && c.length > 1 ? c : null;
 }
 function decisionEntries(d) {
-  const by = (label) => ({ label, user: d.actor });
+  const by = (label) => ({ label, user: d.actor, ...(d.via === "thread" ? { after: " (reply in the thread)" } : {}) });
   const many = chargesOf(d);
   const over = d.override_reason ? [{ label: "Changed the earlier decision", text: d.override_reason }] : [];
   const note = d.comment ? [{ label: "Note", text: d.comment }] : [];
@@ -759,9 +761,12 @@ function entrySlack(e, nameOf = null) {
   return `*${e.label}:* ${e.bold ? `*${val}*` : val}${e.after ? esc_(e.after) : ""}`;
 }
 // The thread reply: the decision first, then one line per detail with space between (ping: who should see it).
-function decisionReply(d, ping = null) {
+// A decision read from a thread reply names the decider without pinging them (it's their own reply) and says how to
+// correct it.
+function decisionReply(d, ping = null, nameOf = null) {
   const { emoji, title, entries } = decisionEntries(d);
-  return [`${emoji} *${title}*${ping ? ` · <@${ping}>` : ""}`, ...entries.map((e) => entrySlack(e))].join("\n\n");
+  const tail = d.via === "thread" ? ["_Marked from the reply above. If that's not right, change it with the buttons on the escalation._"] : [];
+  return [`${emoji} *${title}*${ping ? ` · <@${ping}>` : ""}`, ...entries.map((e) => entrySlack(e, nameOf)), ...tail].join("\n\n");
 }
 
 // Slack refuses a message whose table cells total over 10,000 characters: count them (text and links).
@@ -1027,6 +1032,58 @@ function readDecision(kind, values, esc) {
   return Object.keys(errors).length ? { errors } : { decision: d };
 }
 
+// ---- decisions written as thread replies (successReplies.js; Brandon, 2026-12-22) ----
+// The charges Grok picks from, newest first (at most 12), in the order it numbers them back.
+const replyCandidates = (esc) => [...refundCandidates(esc)].sort((a, b) => b.date - a.date).slice(0, 12);
+// Grok's reading of the decider's reply → the record a button click makes (status_to and its details), or null for
+// "none". `text` is the reply itself, kept as the decision's note: the decider's own words, not the model's summary.
+const REPLY_WHEN = { now: "now", renewal: null, unknown: "when isn't said; see the reply" };
+function replyDecision(v, esc, { text = "" } = {}) {
+  if (!v || !v.decision || v.decision === "none") return null;
+  const words = clip(text, 700) || null;
+  const d = { status_to: v.decision, comment: words, via: "thread" };
+  if (v.decision === "refund_approved") {
+    const cands = replyCandidates(esc);
+    let picked = v.charges.map((n) => cands[n - 1]).filter(Boolean).map((c) => c.value);
+    if (!picked.length && v.amount) picked = matchCharges([{ amount: v.fee ? round2(v.amount / 0.95) : v.amount }, { amount: v.amount }], cands).slice(0, 1);
+    const items = picked.map((x) => chargeOf(x, esc));
+    const cur = (items[0] && items[0].currency) || "USD";
+    const full = round2(items.reduce((t, c) => t + c.amount, 0));
+    d.action = "approve";
+    d.currency = cur;
+    if (v.amount) { d.amount = v.amount; d.amount_note = v.fee ? (items.length ? `full ${amt(full, cur)} minus 5% fee` : "minus the 5% fee") : null; }
+    else if (v.fee && items.length) { const fee = round2(full * 0.05); d.amount = round2(full - fee); d.amount_note = `full ${amt(full, cur)} minus 5% fee of ${amt(fee, cur)}`; }
+    else if (items.length) d.amount = full;
+    else d.amount_note = v.fee ? "minus the 5% fee; amount not given" : "amount not given";
+    if (items.length === 1) { d.charge_ref = items[0].ref; d.refund_link = items[0].link; }
+    else if (items.length > 1) {
+      d.charge_ref = items.map((c) => c.ref).join("; ");
+      d.refund_link = items[0].link;
+      d.charges = items.map((c) => ({ ref: c.ref, link: c.link, amount: c.amount, currency: c.currency, cancelLink: c.cancelLink, cancelLabel: c.cancelLabel }));
+    } else { d.charge_ref = "the charge in the reply"; d.refund_link = null; }
+    if (v.cancel) {
+      d.scope = CANCEL_SCOPE;
+      if (items[0] && items[0].cancelLink) { d.cancel_link = items[0].cancelLink; d.cancel_label = items[0].cancelLabel; }
+    }
+  } else if (v.decision === "downgrade_approved") {
+    const id = v.downgrade_to || planIdOf(esc.draft && esc.draft.downgrade_to);
+    const curPlan = esc.facts.chargebee && esc.facts.chargebee.ok && esc.facts.chargebee.plan;
+    const renews = renewalDate(esc.facts);
+    d.action = "approve";
+    d.category = PLAN_NAME[id] || "the plan in the reply";
+    d.scope = v.timing === "unknown" ? null : v.timing;
+    d.amount_note = REPLY_WHEN[v.timing] || `at renewal${renews ? ` on ${renews}` : ""}`;
+    d.charge_ref = "the subscription in Chargebee";
+    d.refund_link = (curPlan && curPlan.link) || null;
+  } else if (v.decision === "refund_denied" || v.decision === "downgrade_denied") {
+    d.action = "deny";
+  } else {
+    d.action = "other";
+    d.category = v.decision === "more_info" ? "Need More Information" : v.category || "Other response";
+  }
+  return d;
+}
+
 // ---- HubSpot private notes (PRD 9) ----
 const esc_ = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 // A HubSpot note's content: a title and the same labelled lines as the Slack reply, the Slack link, the warning.
@@ -1053,4 +1110,4 @@ function noteHtml(kind, esc, { decision = null, names = {}, permalink = null } =
     `<p><i>${INTERNAL}</i></p>`,
   ].join("");
 }
-module.exports = { isDowngrade, lossFor, targetPlans, downgradeBlocks, planIdOf, barColor, CHECKED_COLOR, suggestedCharges, refundCandidates, featureRows, previewReply, payerLine, duplicateReply, fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, usageRows, noteHtml, ownWords, etTime, clip };
+module.exports = { replyDecision, replyCandidates, CANCEL_SCOPE, isDowngrade, lossFor, targetPlans, downgradeBlocks, planIdOf, barColor, CHECKED_COLOR, suggestedCharges, refundCandidates, featureRows, previewReply, payerLine, duplicateReply, fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, usageRows, noteHtml, ownWords, etTime, clip };
