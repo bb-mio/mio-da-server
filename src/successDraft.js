@@ -1065,6 +1065,7 @@ function replyDecision(v, esc, { text = "" } = {}) {
       d.scope = CANCEL_SCOPE;
       if (items[0] && items[0].cancelLink) { d.cancel_link = items[0].cancelLink; d.cancel_label = items[0].cancelLabel; }
     }
+    return withLinks(d, esc);
   } else if (v.decision === "downgrade_approved") {
     const id = v.downgrade_to || planIdOf(esc.draft && esc.draft.downgrade_to);
     const curPlan = esc.facts.chargebee && esc.facts.chargebee.ok && esc.facts.chargebee.plan;
@@ -1075,6 +1076,7 @@ function replyDecision(v, esc, { text = "" } = {}) {
     d.amount_note = REPLY_WHEN[v.timing] || `at renewal${renews ? ` on ${renews}` : ""}`;
     d.charge_ref = "the subscription in Chargebee";
     d.refund_link = (curPlan && curPlan.link) || null;
+    return withLinks(d, esc);
   } else if (v.decision === "refund_denied" || v.decision === "downgrade_denied") {
     d.action = "deny";
   } else {
@@ -1082,6 +1084,29 @@ function replyDecision(v, esc, { text = "" } = {}) {
     d.category = v.decision === "more_info" ? "Need More Information" : v.category || "Other response";
   }
   return d;
+}
+
+// Every approval read from a reply carries direct links (Brandon, 2026-12-23: "When Karleigh approves via message the
+// thread should ping the person with direct links to where they need to proceed with cancellation or refunds"). No
+// matched charge: the customer in Chargebee, where the charge is found. A cancel or downgrade with no link: the live
+// plan's subscription, else the customer. Only for reply decisions: a button decision names its charge itself.
+function withLinks(d, esc) {
+  if (!d || d.via !== "thread" || d.action !== "approve") return d;
+  const cb = esc.facts && esc.facts.chargebee;
+  const plan = cb && cb.ok && cb.plan && cb.plan.link ? cb.plan : null;
+  const cust = cb && cb.ok ? (cb.customers || []).find((c) => c.url) : null;
+  const custText = cust ? `${cust.name || cust.email || "the customer"} in Chargebee` : null;
+  const out = { ...d };
+  if (out.status_to === "refund_approved" && !out.refund_link && !chargesOf(out) && cust) {
+    out.refund_link = cust.url;
+    out.charge_ref = `${custText} (find the charge there)`;
+  }
+  if (out.status_to === "downgrade_approved" && !out.refund_link && cust) { out.refund_link = cust.url; out.charge_ref = custText; }
+  if (out.scope === CANCEL_SCOPE && !out.cancel_link && !chargesOf(out)) {
+    if (plan) { out.cancel_link = plan.link; out.cancel_label = `${plan.name || "membership.io plan"} subscription (Chargebee)`; }
+    else if (cust) { out.cancel_link = cust.url; out.cancel_label = custText; }
+  }
+  return out;
 }
 
 // ---- HubSpot private notes (PRD 9) ----
@@ -1110,4 +1135,4 @@ function noteHtml(kind, esc, { decision = null, names = {}, permalink = null } =
     `<p><i>${INTERNAL}</i></p>`,
   ].join("");
 }
-module.exports = { replyDecision, replyCandidates, CANCEL_SCOPE, isDowngrade, lossFor, targetPlans, downgradeBlocks, planIdOf, barColor, CHECKED_COLOR, suggestedCharges, refundCandidates, featureRows, previewReply, payerLine, duplicateReply, fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, usageRows, noteHtml, ownWords, etTime, clip };
+module.exports = { withLinks, replyDecision, replyCandidates, CANCEL_SCOPE, isDowngrade, lossFor, targetPlans, downgradeBlocks, planIdOf, barColor, CHECKED_COLOR, suggestedCharges, refundCandidates, featureRows, previewReply, payerLine, duplicateReply, fixPeriod, narrate, narrativePrompt, parseNarrative, templateParts, billingParts, plainLines, loadingView, messageView, previewView, duplicateView, postMessage, summaryBlocks, composeReason, mrkdwnSafe, decisionView, readDecision, decisionLine, decisionReply, decisionEntries, paymentRows, subscriptionRows, usageRows, noteHtml, ownWords, etTime, clip };

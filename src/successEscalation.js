@@ -41,11 +41,10 @@ const CHECK_NAMES = ["white_check_mark", "heavy_check_mark", "ballot_box_with_ch
 const CHECKERS = () => String(process.env.SUCCESS_CHECK_USERS || "U044W8RLJ0K").split(",").map((s) => s.trim()).filter(Boolean);
 // Decisions written as thread replies (Brandon, 2026-12-22: "can be marked according to comment + check mark ... use a
 // touch of Grok"): the same sweep reads the threads of open escalations; a new reply from a checker is read by Grok
-// (successReplies.js) and recorded as their decision. SUCCESS_REPLY_READ=0 turns it off. A reply read long after it
-// was written (the DA was down, or the first backfill) is marked quietly: the card and status lines change, nobody is
-// pinged and no HubSpot note is written. A Grok failure is retried 10 minutes later.
+// (successReplies.js) and recorded as their decision. SUCCESS_REPLY_READ=0 turns it off. Every decision read this way
+// gets the usual thread reply, however late it's read: an approval pings the agent with direct refund and cancel links
+// (Brandon, 2026-12-23). Only the CLI backfill marks quietly. A Grok failure is retried 10 minutes later.
 const READ_REPLIES = () => process.env.SUCCESS_REPLY_READ !== "0";
-const QUIET_AFTER_MS = 6 * 3600000;
 const REPLY_RETRY_MS = 10 * 60 * 1000;
 const LOADING = "Gathering the ticket, the billing (Chargebee, Stripe) and their usage. This takes about a minute; you can keep working, the preview appears here.";
 const newId = () => `ESC-${Date.now().toString(36).toUpperCase()}${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
@@ -392,12 +391,12 @@ async function readReplies(client, d, e, { now = Date.now(), quiet = false, dry 
     return { outcome: sure ? "no decision" : "unsure", ...base };
   }
   if (dec.status_to === e.status) { markRead(); return { outcome: "unchanged", ...base, dec }; }
-  if (dry) return { outcome: "would mark", ...base, dec, quiet: quiet || now - Number(at.ts) * 1000 > QUIET_AFTER_MS };
+  if (dry) return { outcome: "would mark", ...base, dec, quiet };
   const t = store().transition(e.id, e.version, dec.status_to, { ...dec, actor: at.user, via_ts: at.ts });
   if (!t.ok) return { outcome: "changed meanwhile", ...base };
   markRead();
   const record = store().decisions(e.id).slice(-1)[0];
-  const silent = quiet || now - Number(at.ts) * 1000 > QUIET_AFTER_MS;
+  const silent = quiet;
   if (silent) {
     try { await refreshPost(client, t.esc); } catch (err) { d.log(`success post update (${e.id}): ${err.data ? err.data.error : err.message}`); }
     await syncStatus(client, t.esc, d);
@@ -706,6 +705,21 @@ async function cli(argv) {
   const { WebClient } = require("@slack/web-api");
   // Mark the open escalations from the decider's thread replies, quietly (the first backfill): `--dry` only prints
   // what Grok reads, `--id ESC-…` does one.
+  // Post the thread reply (agent ping, refund and cancel links) and the HubSpot note for a decision the backfill marked
+  // quietly: node src/successEscalation.js announce --id ESC-… [--dry]
+  if (cmd === "announce") {
+    const client = new WebClient(process.env.SLACK_BOT_TOKEN, { timeout: 30000 });
+    const ii = argv.indexOf("--id");
+    const esc = ii >= 0 ? store().get(argv[ii + 1]) : null;
+    const dec = esc && store().decisions(esc.id).slice(-1)[0];
+    if (!dec || dec.via !== "thread") { console.error("usage: announce --id ESC-… (its latest decision must be one read from a thread reply)"); process.exit(2); }
+    const linked = draft.withLinks(dec, esc);
+    if (argv.includes("--dry")) { console.log(draft.decisionReply(linked, dec.action === "approve" || esc.initiator !== dec.actor ? esc.initiator : null, (id) => id)); process.exit(0); }
+    const d = makeDeps({ hubspot: require("./hubspotClient").createHubspotClient(), log: (m) => console.log(m) });
+    await afterDecision(client, esc, linked, d);
+    console.log(`announced ${esc.id}`);
+    process.exit(0);
+  }
   if (cmd === "mark-replies") {
     const client = new WebClient(process.env.SLACK_BOT_TOKEN, { timeout: 30000 });
     const results = [];
@@ -717,7 +731,7 @@ async function cli(argv) {
     }
     process.exit(0);
   }
-  if (!["test-card", "test-post"].includes(cmd) || !ticketId) { console.error("usage: node src/successEscalation.js test-card|test-post <ticketId> [--user <slackId>] | mark-replies [--dry] [--id ESC-…]"); process.exit(2); }
+  if (!["test-card", "test-post"].includes(cmd) || !ticketId) { console.error("usage: node src/successEscalation.js test-card|test-post <ticketId> [--user <slackId>] | mark-replies [--dry] [--id ESC-…] | announce --id ESC-… [--dry]"); process.exit(2); }
   const client = new WebClient(process.env.SLACK_BOT_TOKEN, { timeout: 30000 });
   const hubspot = require("./hubspotClient").createHubspotClient();
   const im = (await client.conversations.open({ users: user })).channel.id;

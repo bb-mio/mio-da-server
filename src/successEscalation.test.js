@@ -1598,7 +1598,7 @@ test("thread replies: Karleigh's reply is read by Grok and recorded as her decis
       "100.3": [{ ts: "100.3", user: "UDA" }, { ts: r3, user: "UAGENT", text: "marking as approved for full $119" }],
       // Grok isn't sure: nothing changes.
       "100.4": [{ ts: "100.4", user: "UDA" }, { ts: r4, user: K, text: "hmm let me think" }],
-      // An old reply (the backfill): marked without a ping or a thread reply.
+      // An old reply (the DA was down): still answered in the thread, like any other.
       "100.5": [{ ts: "100.5", user: "UDA" }, { ts: old, user: K, text: "no refund, they used the account all year" }],
     };
     const latest = (ts) => threads[ts].slice(-1)[0].ts;
@@ -1652,7 +1652,7 @@ test("thread replies: Karleigh's reply is read by Grok and recorded as her decis
     assert.equal(s.get("E4").reply_read_ts, r4);
 
     assert.equal(s.get("E5").status, "refund_denied");
-    assert.ok(!posted.some((p) => p.thread_ts === "100.5"), "an old reply is marked quietly");
+    assert.ok(posted.some((p) => p.thread_ts === "100.5" && /^🔴 \*Refund denied\* · <@UAGENT>/.test(p.text)), "a reply read late still gets the thread reply");
     assert.ok(updates.some((u) => u.ts === "100.5" && u.attachments[0].color === "#DC2626"));
 
     // Next sweep: nothing new, no thread is read again.
@@ -1710,4 +1710,30 @@ test("thread replies: Grok down leaves it unread and retries later; a dry run wr
     assert.deepStrictEqual([alt.action, alt.status_to, alt.category, alt.comment], ["other", "alternative", "Reactivate legacy plan", "let's reactivate her"]);
     assert.equal(sd.replyDecision({ decision: "none" }, esc), null);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("thread replies: an approval always carries direct links; no matched charge links the customer in Chargebee, a cancel the subscription", async () => {
+  const f = await sf.gatherFacts({ ticketId: "52435462817", hubspot: fakeHubspot(), cb: fakeCb(), assess: fakeAssess() });
+  f.chargebee.plan.link = "https://cb.example/d/subscriptions/s1";
+  const cust = f.chargebee.customers[0].url;
+  assert.ok(cust);
+  const esc = { facts: f, draft: { request_type: "refund" } };
+  const v = { decision: "refund_approved", confidence: 90, message: 1, summary: "", charges: [], amount: 500, fee: false, cancel: true, downgrade_to: "", timing: "unknown", category: "" };
+  const dec = sd.replyDecision(v, esc, { text: "Refund approved, $500, and cancel" });
+  assert.deepStrictEqual([dec.refund_link, dec.cancel_link], [cust, "https://cb.example/d/subscriptions/s1"]);
+  assert.match(dec.charge_ref, / in Chargebee \(find the charge there\)$/);
+  const reply = sd.decisionReply({ ...dec, actor: "UK" }, "UAGENT", () => "Karleigh");
+  assert.match(reply, /^✅ \*Refund and Cancel approved\* · <@UAGENT>/);
+  assert.ok(reply.includes(`*Refund here:* <${cust}|`), "the refund link");
+  assert.ok(reply.includes("*Cancel here:* <https://cb.example/d/subscriptions/s1|"), "the cancel link");
+  assert.ok(!/no direct link|find it in Chargebee or Stripe/.test(reply));
+  // A matched charge keeps its own invoice and subscription links.
+  const matched = sd.replyDecision({ ...v, charges: [1], amount: 119 }, esc, { text: "ok" });
+  assert.match(matched.refund_link, /\/d\/invoices\/105041$/);
+  // A downgrade with no subscription link: the customer.
+  f.chargebee.plan.link = null;
+  const dg = sd.replyDecision({ ...v, decision: "downgrade_approved", downgrade_to: "start", cancel: false }, esc, { text: "ok" });
+  assert.deepStrictEqual([dg.refund_link, dg.category], [cust, "Start"]);
+  // A button decision is left as it is (it names its charge itself).
+  assert.equal(sd.withLinks({ action: "approve", status_to: "refund_approved", charge_ref: "NR order 1" }, esc).refund_link, undefined);
 });
